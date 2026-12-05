@@ -6,7 +6,7 @@ Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** with one command 
 
 Tested on an **Apple M2 Pro (10-core CPU / 16-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant with SSD lazy-loading for the 20.5B Engram table and built-in MTP speculative decoding.
 
-![Benchmark on Apple M2 Pro 16GB](assets/benchmark.png)
+![Benchmark on Apple M2 Pro 16GB](assets/benchmark-en.png)
 
 ## One-Line Install & Start
 
@@ -50,7 +50,7 @@ On a 16 GB M2 Pro, macOS caps Metal's `recommendedMaxWorkingSetSize` at **11.84 
 
 > Note: `22.5 tok/s` was measured in direct-output mode via local API (`enable_thinking: false`). With long reasoning chains enabled alongside active browser/GPU workloads, expect ~9–14 tok/s.
 
-![Live Llama Chat WebUI on 16GB M2 Pro](assets/webui.png)
+![Live Llama Chat WebUI on 16GB M2 Pro](assets/webui-en.png)
 
 ## Daily CLI Commands
 
