@@ -1,0 +1,99 @@
+# qwen4-mac
+
+[English](README.md) | **简体中文**
+
+一条命令在 **16 GB 统一内存 Apple Silicon Mac** 上本地跑通 **Qwen4-35B-A3B** —— 实测 **22.5 tok/s**，物理内存仅占 **9.01 GB（56.3%）**，零 OOM。
+
+实测环境：**Apple M2 Pro（10 核 CPU / 16 核 GPU / 16 GB 统一内存）**，使用 `llama.cpp` + Unsloth `UD-IQ2_XXS` 动态量化版，将 20.5B 的 Engram 嵌入表放到 NVMe SSD 按需读取，并开启内置 MTP 投机解码。
+
+![Apple M2 Pro 16GB 实测数据](assets/benchmark.png)
+
+## 一条命令安装并启动
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash
+```
+
+**中国大陆用户可使用镜像加速下载（支持断点续传）：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+```
+
+脚本会自动完成以下 4 步：
+1. 自动识别 Apple Silicon 芯片与统一内存容量（`16 GB` → `UD-IQ2_XXS`，`24 GB` → `UD-IQ3_XXS`，`32 GB+` → `UD-IQ4_XS`）。
+2. 通过 Homebrew 安装或升级 `llama.cpp`（需 `>= 1.1.1` / build `12977` 才原生支持 `qwen4` 与 `--lazy-mode`）。
+3. 双分片并行断点续传下载模型到 `~/models/Qwen4-35B-A3B-<QUANT>/`（`UD-IQ2_XXS` 合计 23.4 GB）。
+4. 安装轻量级管理命令 `qwen4` 到 `~/.local/bin/qwen4`，并自动在后台启动 `http://127.0.0.1:8080`。
+
+## 为什么 16 GB 内存也能稳跑？
+
+Qwen4-35B-A3B 除了 35B MoE 主干（每次激活 3B 参数），还附带了一张 **20.5B 的 per-layer n-gram 嵌入表（Engram / PLE，Q4 约 11.52 GB）** 和 2B 的 MTP 投机头。
+
+在 16 GB M2 Pro 上，macOS 默认的 Metal 工作集上限（`recommendedMaxWorkingSetSize`）是 **11.84 GiB**。直接 `-ngl 99` 或保留默认 `n_slots=4` 都会顶破红线并触发 `kIOGPUCommandBufferCallbackErrorOutOfMemory`。本脚本内置了 4 组调优参数：
+
+| 参数 | 作用 |
+|------|------|
+| `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` | 将 11.52 GB 的 Engram 表留在 SSD 按需读取，几乎不占显存 |
+| `-ngl 35`（M1/M2 基础版默认 `30`） | 40 层里放 35 层到 Metal GPU、5 层走 CPU 统一内存，稳压在 11.84 GiB 以内 |
+| `-np 1 -c 8192 -fa on -ctk q8_0 -ctv q8_0` | 单并发槽 + Flash Attention + Q8 KV 缓存，大幅减少显存开销 |
+| `--spec-type draft-mtp --spec-draft-n-max 2` | 启用内置 MTP 投机解码（实测接受率 ~68.1%，显著拉升生成速度） |
+
+## 同机实测对比（Apple M2 Pro 16 GB）
+
+| 方案 / 参数 | 显存 / 内存占用 | 实测结果 |
+|------------|----------------|---------|
+| Strata 0.1.74 Compact（4K 上下文、关视觉/MTP） | ~16.9 GB Metal | 启动即 OOM |
+| `llama.cpp` `-ngl 99`（默认 4 并发槽） | >11.84 GiB Metal | 请求 OOM（HTTP 500） |
+| `llama.cpp` `-ngl 30 -np 1` | 9.10 GB RSS（56.9%） | **14.2 – 18.4 tok/s**（MTP 65.7% – 73.5%） |
+| **`llama.cpp` `-ngl 35 -np 1`（Pro/Max 默认）** | **9.01 GB RSS（56.3%）** | **22.5 tok/s**（Prefill 21.0 tok/s，MTP 68.1%，加载 4.1 秒） |
+
+> 说明：`22.5 tok/s` 为本地 API 直出模式（`enable_thinking: false`）且前台无重负载时的实测成绩；如果在浏览器开启长思考链并伴随录屏或其他 GPU 应用，速度约为 9–14 tok/s。
+
+![本地 Llama Chat 实时问答截图](assets/webui.png)
+
+## 日常管理命令
+
+```bash
+qwen4 start -d                 # 后台启动服务（http://127.0.0.1:8080）
+qwen4 start --no-thinking -d   # 关闭思考链启动（响应最快）
+qwen4 status                   # 查看运行状态、PID 与实时物理内存占用
+qwen4 bench                    # 跑一遍内置速度与 MTP 命中率测试
+qwen4 logs                     # 查看服务日志
+qwen4 stop                     # 停止后台服务，立刻释放 ~9 GB 内存
+qwen4 uninstall                # 干净卸载 CLI 与配置（会提示模型目录路径供按需删除）
+```
+
+## 接入日常工具与 AI 编程客户端
+
+- **浏览器直接聊**：打开 `http://127.0.0.1:8080`
+- **OpenAI 兼容 API**（支持 Cursor、Chatbox、DeepSeek Harness / DSH、OpenCode、Cline 等）：
+  - **Base URL**：`http://127.0.0.1:8080/v1`
+  - **API Key**：`local`（任意非空字符串）
+  - **Model ID**：`qwen4-35b-a3b`
+
+## 可选环境变量覆盖
+
+```bash
+# M1 / M2 基础版 16G 或后台常驻软件较多时，建议保守用 -ngl 30
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NGL=30 bash
+
+# 需要更大上下文（例如接 Agent 跑多轮任务开到 16K）
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | CONTEXT=16384 bash
+
+# 手动指定量化档位（如 24G/32G Mac）
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | QUANT=UD-IQ3_XXS bash
+
+# 仅下载安装、暂不自动启动服务
+curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NO_START=1 bash
+```
+
+## 致谢与参考
+
+- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- 推理引擎：[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
+- 完整踩坑记录与实战长文：[X Article (@QwenAIFans)](https://x.com/QwenAIFans/status/2129088462376837173)
+
+## License
+
+MIT
