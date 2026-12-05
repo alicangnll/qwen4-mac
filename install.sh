@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# One-line installer for running Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash
+#
+# Optional env overrides:
+#   QUANT=UD-IQ2_XXS              (default auto: UD-IQ2_XXS on 16GB, UD-IQ3_XXS on 24GB, UD-IQ4_XS on 32GB+)
+#   NGL=35                        (GPU layers; try 30 on base M1/M2 16GB)
+#   CONTEXT=8192                  (context window)
+#   PORT=8080                     (HTTP server port)
+#   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads in China)
+#   NO_START=1                    (install & download only, do not start server)
+
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/Lihaila/qwen4-mac/main}"
+HF_ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT="${HF_ENDPOINT%/}"
+HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
+
+say()  { printf "\033[1;36m==>\033[0m %s\n" "$*"; }
+ok()   { printf "\033[1;32m  ✓\033[0m %s\n" "$*"; }
+warn() { printf "\033[1;33m  !\033[0m %s\n" "$*"; }
+die()  { printf "\033[1;31mError:\033[0m %s\n" "$*" >&2; exit 1; }
+
+# 1. Check macOS & Apple Silicon
+[ "$(uname -s)" = "Darwin" ] || die "This installer is built for macOS (Apple Silicon)."
+[ "$(uname -m)" = "arm64" ]  || die "Apple Silicon (M1/M2/M3/M4/M5) is required."
+
+CHIP="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
+MEM_BYTES="$(sysctl -n hw.memsize)"
+MEM_GB="$(( MEM_BYTES / 1073741824 ))"
+
+say "Detected: ${CHIP} (${MEM_GB} GB unified memory)"
+if [ "$MEM_GB" -lt 16 ]; then
+  die "At least 16 GB unified memory is required (detected ${MEM_GB} GB)."
+fi
+
+# 2. Pick safe defaults by memory tier
+if [ -z "${QUANT:-}" ]; then
+  if [ "$MEM_GB" -ge 32 ]; then
+    QUANT="UD-IQ4_XS"
+  elif [ "$MEM_GB" -ge 24 ]; then
+    QUANT="UD-IQ3_XXS"
+  else
+    QUANT="UD-IQ2_XXS"
+  fi
+fi
+
+if [ -z "${NGL:-}" ]; then
+  if [ "$MEM_GB" -ge 24 ]; then
+    NGL="99"
+  elif echo "$CHIP" | grep -qiE "Pro|Max|Ultra"; then
+    NGL="35"
+  else
+    NGL="30"
+  fi
+fi
+
+if [ -z "${CONTEXT:-}" ]; then
+  if [ "$MEM_GB" -ge 32 ]; then
+    CONTEXT="32768"
+  elif [ "$MEM_GB" -ge 24 ]; then
+    CONTEXT="16384"
+  else
+    CONTEXT="8192"
+  fi
+fi
+
+PORT="${PORT:-8080}"
+SLOTS="${SLOTS:-1}"
+MTP="${MTP:-on}"
+MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
+
+ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP}"
+
+# 3. Check free disk space (~26 GB minimum for UD-IQ2_XXS)
+FREE_GB="$(df -g "${HOME}" | awk 'NR==2 {print $4}')"
+if [ "${FREE_GB:-0}" -lt 26 ]; then
+  die "Not enough free disk space (${FREE_GB} GB free). At least 26 GB is needed for ${QUANT}."
+fi
+ok "Disk space ok (${FREE_GB} GB available)"
+
+# 4. Install or upgrade llama.cpp via Homebrew
+if ! command -v brew >/dev/null 2>&1; then
+  die "Homebrew is required. Install it from https://brew.sh and re-run."
+fi
+
+say "Checking llama.cpp..."
+if ! command -v llama-server >/dev/null 2>&1; then
+  say "Installing llama.cpp via Homebrew..."
+  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp
+elif ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+  say "Upgrading llama.cpp for Qwen4 --lazy-mode support..."
+  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
+fi
+
+if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+  die "Your llama-server does not support --lazy-mode yet. Run: brew update && brew upgrade llama.cpp"
+fi
+ok "llama-server ready: $(llama-server --version 2>&1 | head -n 1)"
+
+# 5. Download both GGUF shards in parallel (resumable)
+mkdir -p "$MODEL_DIR"
+SHARD1_NAME="Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
+SHARD2_NAME="Qwen4-35B-A3B-${QUANT}-00002-of-00002.gguf"
+SHARD1_PATH="${MODEL_DIR}/${SHARD1_NAME}"
+SHARD2_PATH="${MODEL_DIR}/${SHARD2_NAME}"
+
+URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
+URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD2_NAME}"
+
+say "Downloading Qwen4-35B-A3B ${QUANT} from ${HF_ENDPOINT} (resumable, 2 shards in parallel)..."
+echo "  Destination: ${MODEL_DIR}"
+echo "  Tip: if HuggingFace is slow in your region, stop (Ctrl+C) and re-run with:"
+echo "       HF_ENDPOINT=https://hf-mirror.com curl -fsSL ${REPO_RAW}/install.sh | HF_ENDPOINT=https://hf-mirror.com bash"
+echo ""
+
+curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$SHARD1_PATH" "$URL1" &
+PID1=$!
+curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$SHARD2_PATH" "$URL2" &
+PID2=$!
+
+FAIL=0
+wait "$PID1" || FAIL=1
+wait "$PID2" || FAIL=1
+[ "$FAIL" -eq 0 ] || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
+
+ok "Shard 1 ready: $(du -h "$SHARD1_PATH" | cut -f1)"
+ok "Shard 2 ready (Engram table): $(du -h "$SHARD2_PATH" | cut -f1)"
+
+# 6. Install qwen4 helper CLI and save config
+BIN_DIR="${HOME}/.local/bin"
+CONF_DIR="${HOME}/.config/qwen4-mac"
+mkdir -p "$BIN_DIR" "$CONF_DIR"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/qwen4" ]; then
+  cp "${SCRIPT_DIR}/qwen4" "${BIN_DIR}/qwen4"
+else
+  curl -fsSL "${REPO_RAW}/qwen4" -o "${BIN_DIR}/qwen4"
+fi
+chmod +x "${BIN_DIR}/qwen4"
+
+cat > "${CONF_DIR}/config.env" <<EOF
+QUANT="${QUANT}"
+MODEL_DIR="${MODEL_DIR}"
+HOST="127.0.0.1"
+PORT="${PORT}"
+CONTEXT="${CONTEXT}"
+NGL="${NGL}"
+SLOTS="${SLOTS}"
+MTP="${MTP}"
+ALIAS="qwen4-35b-a3b"
+EOF
+
+ok "Installed CLI to ${BIN_DIR}/qwen4"
+ok "Saved config to ${CONF_DIR}/config.env"
+
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    warn "${BIN_DIR} is not in your PATH. Add this to ~/.zshrc:"
+    echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+    ;;
+esac
+
+# 7. Start server unless NO_START=1
+if [ "${NO_START:-0}" = "1" ]; then
+  echo ""
+  say "Installation complete! Start anytime with:"
+  echo "  ${BIN_DIR}/qwen4 start -d"
+  exit 0
+fi
+
+echo ""
+"${BIN_DIR}/qwen4" start -d
+echo ""
+say "All set! Quick commands:"
+echo "  qwen4 status      # check RAM usage and server health"
+echo "  qwen4 bench       # run a built-in tok/s benchmark"
+echo "  qwen4 stop        # stop background server"
+echo "  qwen4 uninstall   # cleanly remove CLI & config"

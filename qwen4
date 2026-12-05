@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B via llama.cpp on Apple Silicon
+# Repo: https://github.com/Lihaila/qwen4-mac
+
+CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
+PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
+LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
+
+# Defaults (tuned for 16 GB Apple Silicon Macs)
+QUANT="${QUANT:-UD-IQ2_XXS}"
+MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8080}"
+CONTEXT="${CONTEXT:-8192}"
+NGL="${NGL:-35}"
+SLOTS="${SLOTS:-1}"
+MTP="${MTP:-on}"
+ALIAS="${ALIAS:-qwen4-35b-a3b}"
+EXTRA_ARGS="${EXTRA_ARGS:-}"
+
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+fi
+
+SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
+
+ensure_llama_server() {
+  if ! command -v llama-server >/dev/null 2>&1; then
+    echo "Error: llama-server not found. Run: brew install llama.cpp" >&2
+    exit 1
+  fi
+}
+
+is_running() {
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+build_cmd() {
+  CMD=(
+    llama-server
+    -m "$SHARD1"
+    --load-mode mmap
+    --lazy-mode on
+    -ot "per_layer_token_embd=CPU"
+    -ngl "$NGL"
+    -c "$CONTEXT"
+    -np "$SLOTS"
+    -fa on
+    -ctk q8_0
+    -ctv q8_0
+    --alias "$ALIAS"
+    --host "$HOST"
+    --port "$PORT"
+  )
+  if [ "$MTP" = "on" ]; then
+    CMD+=(--spec-type draft-mtp --spec-draft-n-max 2)
+  fi
+  if [ -n "$EXTRA_ARGS" ]; then
+    # shellcheck disable=SC2206
+    CMD+=($EXTRA_ARGS)
+  fi
+}
+
+cmd_start() {
+  local daemon=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -d|--daemon) daemon=1 ;;
+      --ngl) NGL="$2"; shift ;;
+      --context|-c) CONTEXT="$2"; shift ;;
+      --port|-p) PORT="$2"; shift ;;
+      --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0" ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+    shift
+  done
+
+  ensure_llama_server
+  if [ ! -f "$SHARD1" ]; then
+    echo "Model file not found: $SHARD1" >&2
+    echo "Run the installer first: curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash" >&2
+    exit 1
+  fi
+
+  if is_running; then
+    echo "qwen4 is already running (PID $(cat "$PID_FILE")) at http://${HOST}:${PORT}"
+    exit 0
+  fi
+
+  mkdir -p "$(dirname "$PID_FILE")"
+  build_cmd
+
+  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP})..."
+  if [ "$daemon" -eq 1 ]; then
+    nohup "${CMD[@]}" >"$LOG_FILE" 2>&1 &
+    local pid=$!
+    echo "$pid" >"$PID_FILE"
+    printf "Waiting for http://%s:%s/health " "$HOST" "$PORT"
+    for _ in $(seq 1 40); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo ""
+        echo "Server exited unexpectedly. Check log: $LOG_FILE" >&2
+        tail -n 20 "$LOG_FILE" >&2 || true
+        rm -f "$PID_FILE"
+        exit 1
+      fi
+      if curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+        echo " ready!"
+        echo ""
+        echo "  Web UI:     http://${HOST}:${PORT}"
+        echo "  OpenAI API: http://${HOST}:${PORT}/v1"
+        echo "  Model ID:   ${ALIAS}"
+        echo "  Log:        ${LOG_FILE}"
+        return 0
+      fi
+      printf "."
+      sleep 1
+    done
+    echo ""
+    echo "Timed out waiting for server. Check log: $LOG_FILE" >&2
+    exit 1
+  else
+    echo "  Web UI:     http://${HOST}:${PORT}"
+    echo "  OpenAI API: http://${HOST}:${PORT}/v1"
+    echo "  Model ID:   ${ALIAS}"
+    echo "Press Ctrl+C to stop."
+    exec "${CMD[@]}"
+  fi
+}
+
+cmd_stop() {
+  if is_running; then
+    local pid
+    pid=$(cat "$PID_FILE")
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 10); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    rm -f "$PID_FILE"
+    echo "Stopped qwen4 (PID $pid)."
+  else
+    local pids
+    pids=$(pgrep -f "llama-server.*Qwen4-35B-A3B" || true)
+    if [ -n "$pids" ]; then
+      echo "$pids" | xargs kill 2>/dev/null || true
+      rm -f "$PID_FILE"
+      echo "Stopped running Qwen4 llama-server process(es)."
+    else
+      echo "qwen4 is not running."
+    fi
+  fi
+}
+
+cmd_status() {
+  local pid=""
+  if is_running; then
+    pid=$(cat "$PID_FILE")
+  else
+    pid=$(pgrep -f "llama-server.*Qwen4-35B-A3B" | head -n 1 || true)
+  fi
+
+  if curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+    echo "Status:   RUNNING"
+    echo "Web UI:   http://${HOST}:${PORT}"
+    echo "API:      http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
+    if [ -n "$pid" ]; then
+      local rss_kb rss_gb mem_pct
+      rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
+      mem_pct=$(ps -o %mem= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
+      rss_gb=$(awk "BEGIN {printf \"%.2f\", ${rss_kb}/1048576}")
+      echo "Process:  PID ${pid} | RSS ${rss_gb} GB (${mem_pct}% RAM)"
+    fi
+  else
+    echo "Status:   STOPPED"
+    echo "Config:   ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP}"
+    echo "Start:    qwen4 start -d"
+  fi
+}
+
+cmd_bench() {
+  if ! curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+    echo "Server is not running on http://${HOST}:${PORT}. Start it first with: qwen4 start -d" >&2
+    exit 1
+  fi
+  echo "Running quick benchmark against http://${HOST}:${PORT}/v1/chat/completions ..."
+  python3 - "$HOST" "$PORT" "$ALIAS" <<'PY'
+import json, sys, time, urllib.request
+host, port, model = sys.argv[1], sys.argv[2], sys.argv[3]
+body = {
+    "model": model,
+    "messages": [{"role": "user", "content": "用 Python 写一个支持 TTL 过期时间的 LRU 缓存类（不超过 35 行），并给 2 行示例。"}],
+    "max_tokens": 350,
+    "temperature": 0.6,
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+req = urllib.request.Request(
+    f"http://{host}:{port}/v1/chat/completions",
+    data=json.dumps(body).encode(),
+    headers={"Content-Type": "application/json"},
+)
+t0 = time.perf_counter()
+with urllib.request.urlopen(req, timeout=180) as r:
+    res = json.loads(r.read().decode())
+dt = time.perf_counter() - t0
+t = res.get("timings", {})
+draft_n = t.get("draft_n", 0) or 0
+draft_acc = t.get("draft_n_accepted", 0) or 0
+acc_pct = f"{(draft_acc / draft_n * 100):.1f}% ({draft_acc}/{draft_n})" if draft_n else "off"
+print(f"Elapsed:  {dt:.2f} s")
+print(f"Prefill:  {t.get('prompt_per_second', 0):.2f} tok/s ({t.get('prompt_n', 0)} tokens)")
+print(f"Decode:   {t.get('predicted_per_second', 0):.2f} tok/s ({t.get('predicted_n', 0)} tokens)")
+print(f"MTP:      {acc_pct}")
+PY
+}
+
+cmd_logs() {
+  if [ -f "$LOG_FILE" ]; then
+    tail -n 60 "$LOG_FILE"
+  else
+    echo "No log file at $LOG_FILE"
+  fi
+}
+
+cmd_uninstall() {
+  cmd_stop || true
+  echo "Removing CLI and config..."
+  rm -f "${HOME}/.local/bin/qwen4"
+  rm -rf "${HOME}/.config/qwen4-mac"
+  echo "CLI and config removed."
+  if [ -d "$MODEL_DIR" ]; then
+    echo "Model files are kept at: $MODEL_DIR"
+    echo "To also free disk space (~23.4 GB), run:"
+    echo "  rm -rf \"$MODEL_DIR\""
+  fi
+}
+
+usage() {
+  cat <<EOF
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs
+
+Usage:
+  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--port N] [--no-thinking]
+  qwen4 stop
+  qwen4 status
+  qwen4 bench
+  qwen4 logs
+  qwen4 uninstall
+
+Config file: ${CONFIG_FILE}
+EOF
+}
+
+case "${1:-help}" in
+  start) shift; cmd_start "$@" ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  bench) cmd_bench ;;
+  logs) cmd_logs ;;
+  uninstall) cmd_uninstall ;;
+  -h|--help|help) usage ;;
+  *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
+esac
