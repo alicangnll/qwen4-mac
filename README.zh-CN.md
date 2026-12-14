@@ -52,6 +52,31 @@ Qwen4-35B-A3B 除了 35B MoE 主干（每次激活 3B 参数），还附带了�
 
 ![本地 Llama Chat 实时问答截图](assets/webui.png)
 
+## Cloudflare Tunnel（随时随地公网 HTTPS 访问）
+
+通过 Cloudflare 的 `cloudflared` 把本地 Qwen4 服务以 HTTPS 暴露到公网 —— 无需端口映射、无需路由器配置：
+
+```bash
+qwen4 tunnel on                # 快速隧道：随机分配 https://<slug>.trycloudflare.com 域名
+qwen4 tunnel url               # 打印当前公网 URL
+qwen4 tunnel off               # 停止并禁用隧道
+qwen4 tunnel status            # 查看隧道状态（运行中 / 已停止 / URL）
+```
+
+隧道指向 `http://127.0.0.1:8080`（开启鉴权时指向鉴权代理），因此即使暴露到公网，登录页与 `/v1` API 依然受密码保护。启用后（`TUNNEL=on`），`qwen4 start -d` 会自动拉起隧道。
+
+### 固定域名（命名隧道）
+
+快速隧道每次重启都会换一个随机域名。想要固定域名，请在 [Cloudflare Zero Trust → Networks → Tunnels](https://one.cloudflare.com) 创建一个隧道并复制 Token，然后：
+
+```bash
+qwen4 tunnel token <your-token>            # 保存 Token，切换到命名隧道模式
+qwen4 tunnel hostname ai.example.com       # 设置公网域名
+# 然后在 Cloudflare 控制台：Tunnels → 你的隧道 → Public Hostname → ai.example.com → http://127.0.0.1:8080
+```
+
+`cloudflared` 会由 `install.sh` 自动安装（也可手动安装：`brew install cloudflared`）。
+
 ## 日常管理命令
 
 ```bash
@@ -60,6 +85,7 @@ qwen4 start --no-thinking -d   # 关闭思考链启动（响应最快）
 qwen4 status                   # 查看运行状态、PID 与实时物理内存占用
 qwen4 bench                    # 跑一遍内置速度与 MTP 命中率测试
 qwen4 logs                     # 查看服务日志
+qwen4 tunnel on|off|status     # 通过 Cloudflare Tunnel 将服务暴露到公网（HTTPS）
 qwen4 stop                     # 停止后台服务，立刻释放 ~9 GB 内存
 qwen4 uninstall                # 干净卸载 CLI 与配置（会提示模型目录路径供按需删除）
 ```
