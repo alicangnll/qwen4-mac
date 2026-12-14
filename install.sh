@@ -13,7 +13,7 @@ set -euo pipefail
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (MTP speculative draft depth)
 #   UNCENSORED=on                 (optional: download & attach 190 MB Heretic-v3 Uncensored LoRA; default off)
-#   BOOST=1                       (unlock iogpu.wired_limit_mb=13824 on 16GB Macs for -ngl 99; set BOOST=0 to skip sudo)
+#   BOOST=1                       (unlock iogpu.wired_limit_mb=14336 on 16GB Macs for -ngl 99 + 80K; set BOOST=0 to skip sudo)
 #   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads)
 #   NO_START=1                    (install & download only, do not start server)
 
@@ -43,10 +43,10 @@ fi
 
 # 2. Unlock Metal wired memory on 16 GB Macs for full 40-layer GPU offload (-ngl 99) + 80K context
 WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
-if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 13500 ]; then
-  say "Unlocking Metal GPU wired limit (13824 MB) so all 40 MoE layers + fused top-k run on GPU..."
+if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 14200 ]; then
+  say "Unlocking Metal GPU wired limit (14336 MB) so all 40 MoE layers + fused top-k + 80K context run on GPU..."
   if sudo -n true 2>/dev/null || [ -t 0 ] || [ -e /dev/tty ]; then
-    if sudo sysctl -w iogpu.wired_limit_mb=13824 </dev/tty 2>/dev/null; then
+    if sudo sysctl -w iogpu.wired_limit_mb=14336 </dev/tty 2>/dev/null; then
       sudo tee "$LAUNCH_DAEMON" >/dev/null </dev/tty <<'PLIST' || true
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,7 +57,7 @@ if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 13
   <key>ProgramArguments</key>
   <array>
     <string>/usr/sbin/sysctl</string>
-    <string>iogpu.wired_limit_mb=13824</string>
+    <string>iogpu.wired_limit_mb=14336</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -102,6 +102,8 @@ if [ -z "${CONTEXT:-}" ]; then
     CONTEXT="131072"
   elif [ "$MEM_GB" -ge 24 ]; then
     CONTEXT="98304"
+  elif [ "${WIRED_MB:-0}" -ge 14200 ]; then
+    CONTEXT="81920"
   elif [ "${WIRED_MB:-0}" -ge 13500 ]; then
     if [ "${UNCENSORED:-off}" = "on" ]; then
       CONTEXT="65536"

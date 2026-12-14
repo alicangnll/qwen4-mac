@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 What `install.sh` does:
 1. Detects your Apple Silicon chip and unified memory (`16 GB` → `UD-IQ2_XXS`, `24 GB` → `UD-IQ3_XXS`, `32 GB+` → `UD-IQ4_XS`).
-2. Unlocks macOS Metal GPU wired memory (`iogpu.wired_limit_mb=13824`, persisted across reboots via `/Library/LaunchDaemons/local.iogpu.wired_limit.plist`) on 16 GB Macs so **all 40 MoE layers + hardware `fused top-k mask`** run on Metal GPU (`-ngl 99`) with an **80K (`81920`)** context window.
+2. Unlocks macOS Metal GPU wired memory (`iogpu.wired_limit_mb=14336`, persisted across reboots via `/Library/LaunchDaemons/local.iogpu.wired_limit.plist`) on 16 GB Macs so **all 40 MoE layers + hardware `fused top-k mask`** run on Metal GPU (`-ngl 99`) with an **80K (`81920`)** context window (even with the 190 MB Uncensored LoRA active).
 3. Installs or upgrades `llama.cpp` via Homebrew (requires `>= 1.1.1` / build `12977` for native `qwen4` + `--lazy-mode`).
 4. Downloads both GGUF shards in parallel with resume support (`curl -C -`) to `~/models/Qwen4-35B-A3B-<QUANT>/` (~23.4 GB total for `UD-IQ2_XXS`).
 5. Installs the `qwen4` CLI to `~/.local/bin/qwen4` and starts `llama-server` in the background on `http://0.0.0.0:8080` (accessible locally and across your LAN).
@@ -33,11 +33,11 @@ Qwen4-35B-A3B combines a 35B MoE backbone (3B active parameters per token), a **
 
 By default, macOS caps Metal's wired memory at **~11.84 GiB** on a 16 GB Mac. When `-ngl` is lowered to `30` or `35` to stay under that cap, 5–10 layers fall back to CPU **and `llama.cpp` disables Metal's hardware `fused top-k mask` across the MoE router**, forcing costly CPU↔GPU synchronization on every layer.
 
-Raising `iogpu.wired_limit_mb=13824` (`13.5 GB`) lets **all 40 MoE layers + the MTP head reside 100% on Metal GPU (`-ngl 99`)** while streaming only the 11.52 GB Engram table on demand via `mmap`:
+Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the MTP head reside 100% on Metal GPU (`-ngl 99`)** while streaming only the 11.52 GB Engram table on demand via `mmap`:
 
 | Flag / Setting | What It Does |
 |----------------|--------------|
-| `iogpu.wired_limit_mb=13824` + `-ngl 99` | Offloads all 40 MoE layers to Metal GPU & activates hardware **`fused top-k mask`** |
+| `iogpu.wired_limit_mb=14336` + `-ngl 99` | Offloads all 40 MoE layers to Metal GPU & activates hardware **`fused top-k mask`** |
 | `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` | Streams the 11.52 GB Engram table on-demand from NVMe SSD instead of GPU memory |
 | `-np 1 -c 81920 -fa on -ctk q8_0 -ctv q8_0` | **80K context window** with single slot + Flash Attention + Q8 KV cache |
 | `--spec-type draft-mtp --spec-draft-n-max 3 --no-reasoning-preserve` | 3-token MTP speculative drafting (~80% acceptance) without multi-turn reasoning bloat |
@@ -50,7 +50,7 @@ Raising `iogpu.wired_limit_mb=13824` (`13.5 GB`) lets **all 40 MoE layers + the 
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` (upstream default) | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
-| **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `MTP max=3`)** | **`65,536`** | **12.12 GB (75.8%)** | **`104.3 tok/s`** | **`47.46 tok/s`** (MTP 82.1%) |
+| **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
 
 ## Uncensored Mode (`Heretic-v3` LoRA — Zero Re-Download, Zero IQ Loss)
 
@@ -125,7 +125,7 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 ## Environment Overrides
 
 ```bash
-# Install with Uncensored Heretic-v3 LoRA enabled out of the box (64K context on 16GB)
+# Install with Uncensored Heretic-v3 LoRA enabled out of the box (full 80K context on 16GB)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
 
 # Localhost-only binding (disable LAN exposure)

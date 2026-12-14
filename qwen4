@@ -15,7 +15,7 @@ QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
-CONTEXT="${CONTEXT:-65536}"
+CONTEXT="${CONTEXT:-81920}"
 NGL="${NGL:-99}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
@@ -82,13 +82,13 @@ check_16gb_metal_guard() {
     if [ "${NGL:-0}" -gt 35 ] && [ "${wired_mb:-0}" -lt 13500 ]; then
       echo "Warning: 16 GB Mac detected with -ngl ${NGL}, but iogpu.wired_limit_mb=${wired_mb} (<13500 MB)." >&2
       echo "         Clamping to -ngl 35 and -c 16384 to avoid Metal OOM." >&2
-      echo "         Run 'qwen4 boost' once to unlock all 40 GPU layers (~48 tok/s + 64K/80K context)." >&2
+      echo "         Run 'qwen4 boost' once to unlock all 40 GPU layers (~48 tok/s + 80K context)." >&2
       NGL="35"
       if [ "${CONTEXT:-8192}" -gt 16384 ]; then
         CONTEXT="16384"
       fi
-    elif [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-65536}" -gt 65536 ]; then
-      echo "Note: Clamping 16 GB context from ${CONTEXT} to 65536 (64K) while Heretic-v3 LoRA is active." >&2
+    elif [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 65536 ] && [ "${wired_mb:-0}" -lt 14200 ]; then
+      echo "Note: Clamping 16 GB LoRA context from ${CONTEXT} to 65536 (wired_limit=${wired_mb} < 14336 MB; run 'qwen4 boost' for 80K)." >&2
       CONTEXT="65536"
     fi
   fi
@@ -196,7 +196,7 @@ cmd_boost() {
   mem_bytes=$(sysctl -n hw.memsize)
   mem_gb=$(( mem_bytes / 1073741824 ))
   if [ "$mem_gb" -lt 24 ]; then
-    target_mb=13824
+    target_mb=14336
   else
     target_mb=$(( mem_gb * 1024 * 85 / 100 ))
   fi
