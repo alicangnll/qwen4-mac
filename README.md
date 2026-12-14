@@ -66,26 +66,30 @@ qwen4 uncensored off     # Hot-disables LoRA (scale=0.0) in 5ms without restarti
 qwen4 uncensored status  # Inspect active LoRA adapter state
 ```
 
-## WebUI & OpenAI `/v1` API Authentication (`user:pass`)
+## Web Login UI & OpenAI `/v1` API Authentication (Random Password by Default)
 
-When exposing `qwen4` across your LAN (`0.0.0.0:8080`), enable built-in zero-dependency `user:pass` authentication:
+`install.sh` automatically generates a cryptographically random 24-character password (`secrets.token_urlsafe(18)`) and enables a modern dark-themed **Web Login Screen** + `/v1` API protection out of the box (`AUTH=off` to skip):
 
 ```bash
-qwen4 auth set admin myStrongPass123   # Lock WebUI & /v1 API and restart automatically
-qwen4 auth status                      # Check current auth state
-qwen4 auth off                         # Disable authentication
+qwen4 auth random admin          # Generate/rotate a strong random password & restart
+qwen4 auth show                  # Show active username, password, and OpenAI apiKey
+qwen4 auth set alican            # Set username and auto-generate a random password
+qwen4 auth status                # Check current auth state (hides password)
+qwen4 auth off                   # Disable authentication
 ```
 
 How it works:
 - **`llama-server` isolation**: Binds `llama-server` exclusively to `127.0.0.1:<internal_port>` with a random per-boot 192-bit internal API key so the backend port cannot be bypassed over LAN.
-- **Browser WebUI (`http://<mac-ip>:8080`)**: Prompts with a native HTTP Basic Auth **Username & Password** dialog (`WWW-Authenticate: Basic`) and seamlessly authenticates all SSE chat streams.
-- **OpenAI `/v1` API clients (Orca, Pi, Cursor, OpenCode, Codex, `curl`)**: Accepts **both** HTTP Basic Auth (`-u user:pass`) **and** Bearer token format (`apiKey: "user:pass"` / `Authorization: Bearer user:pass`).
+- **Modern Web Login UI (`http://<mac-ip>:8080`)**: Displays a sleek glassmorphic dark login card (with show/hide password toggle and `/qwen4-logout` route) and issues an HMAC-SHA256 signed `HttpOnly; SameSite=Lax` session cookie — no ugly browser Basic Auth popups.
+- **OpenAI `/v1` API clients (Orca, Pi, Cursor, OpenCode, Codex, `curl`)**: Accepts Bearer token format (`apiKey: "<user>:<password>"` / `Authorization: Bearer <user>:<password>`), `X-API-Key`, and HTTP Basic Auth (`-u <user>:<password>`).
 
 ## Daily CLI Commands
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
-qwen4 auth set <user> <pass>   # Protect WebUI (browser login) & /v1 API with user:pass
+qwen4 auth random [user]       # Generate strong random password + enable modern Web Login UI
+qwen4 auth show                # Display current username, random password, and OpenAI apiKey
+qwen4 auth set <user> [pass]   # Set custom username (omit pass to auto-generate random)
 qwen4 auth off                 # Disable WebUI & API authentication
 qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled

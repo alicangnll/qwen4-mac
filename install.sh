@@ -13,7 +13,8 @@ set -euo pipefail
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (MTP speculative draft depth)
 #   UNCENSORED=on                 (optional: download & attach 190 MB Heretic-v3 Uncensored LoRA; default off)
-#   AUTH_USER=admin AUTH_PASS=... (optional: protect WebUI with Basic Auth & /v1 API with user:pass)
+#   AUTH=on                       (enabled by default on 0.0.0.0: generates random password + modern Web Login UI; set AUTH=off to disable)
+#   AUTH_USER=admin AUTH_PASS=... (optional: override username or password; if AUTH_PASS omitted when AUTH=on, auto-generates random password)
 #   BOOST=1                       (unlock iogpu.wired_limit_mb=14336 on 16GB Macs for -ngl 99 + 80K; set BOOST=0 to skip sudo)
 #   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads)
 #   NO_START=1                    (install & download only, do not start server)
@@ -123,8 +124,15 @@ MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 UNCENSORED="${UNCENSORED:-off}"
+AUTH="${AUTH:-on}"
 AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
+if [ "$AUTH" != "off" ] && [ "$AUTH" != "0" ]; then
+  AUTH_USER="${AUTH_USER:-admin}"
+  if [ -z "$AUTH_PASS" ]; then
+    AUTH_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  fi
+fi
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 
 ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
@@ -239,10 +247,18 @@ fi
 echo ""
 "${BIN_DIR}/qwen4" start -d
 echo ""
+if [ -n "$AUTH_USER" ] && [ -n "$AUTH_PASS" ]; then
+  say "Web Login UI & OpenAI /v1 API Credentials (saved to ${CONF_DIR}/config.env):"
+  echo "  Username:   ${AUTH_USER}"
+  echo "  Password:   ${AUTH_PASS}"
+  echo "  OpenAI Key: ${AUTH_USER}:${AUTH_PASS}"
+  echo ""
+fi
 say "All set! Quick commands:"
-echo "  qwen4 status      # check RAM usage, Metal wired limit, and server health"
+echo "  qwen4 status                 # check RAM usage, Metal wired limit, and server health"
 echo "  qwen4 bench                  # run a built-in tok/s benchmark"
-echo "  qwen4 auth set <user> <pass> # protect WebUI & /v1 API with username/password"
+echo "  qwen4 auth random [user]     # rotate to a new random password"
+echo "  qwen4 auth show              # print current username, password & apiKey"
 echo "  qwen4 uncensored on|off      # hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)"
 echo "  qwen4 boost                  # unlock Metal wired limit (-ngl 99 on 16GB Macs)"
 echo "  qwen4 stop        # stop background server"

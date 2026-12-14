@@ -43,6 +43,10 @@ auth_enabled() {
   [ -n "${AUTH_USER:-}" ] && [ -n "${AUTH_PASS:-}" ]
 }
 
+generate_random_password() {
+  python3 -c 'import secrets; print(secrets.token_urlsafe(18))'
+}
+
 backend_port() {
   if auth_enabled; then
     echo "$(( PORT + 10000 ))"
@@ -59,15 +63,9 @@ backend_host() {
   fi
 }
 
-curl_auth_args() {
-  if auth_enabled; then
-    printf '%s\0%s' "-u" "${AUTH_USER}:${AUTH_PASS}"
-  fi
-}
-
 api_curl() {
   if auth_enabled; then
-    curl -u "${AUTH_USER}:${AUTH_PASS}" "$@"
+    curl -H "Authorization: Bearer ${AUTH_USER}:${AUTH_PASS}" "$@"
   else
     curl "$@"
   fi
@@ -187,8 +185,9 @@ start_auth_proxy() {
   QWEN4_AUTH_USER="$AUTH_USER" \
   QWEN4_AUTH_PASS="$AUTH_PASS" \
   QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY" \
+  QWEN4_MODEL_ALIAS="$ALIAS" \
   nohup python3 - "$listen_host" "$listen_port" "$target_port" "$backend_pid" >"$PROXY_LOG_FILE" 2>&1 <<'PY' &
-import asyncio, base64, hmac, os, socket, sys
+import asyncio, base64, hashlib, hmac, html, http.cookies, os, secrets, socket, sys, time, urllib.parse
 
 LISTEN_HOST = sys.argv[1]
 LISTEN_PORT = int(sys.argv[2])
@@ -198,19 +197,261 @@ BACKEND_PID = int(sys.argv[4])
 USER = os.environ["QWEN4_AUTH_USER"]
 PASS = os.environ["QWEN4_AUTH_PASS"]
 INTERNAL_KEY = os.environ["QWEN4_INTERNAL_KEY"]
+MODEL_ALIAS = os.environ.get("QWEN4_MODEL_ALIAS", "qwen4-35b-a3b")
 
 CRED_PLAIN = f"{USER}:{PASS}"
 CRED_B64 = base64.b64encode(CRED_PLAIN.encode("utf-8")).decode("ascii")
+SESSION_SECRET = secrets.token_bytes(32)
+COOKIE_NAME = "qwen4_session"
+SESSION_TTL = 7 * 24 * 3600
 
-UNAUTH_BODY = b'{"error":{"message":"Authentication required (user:pass)","code":401}}'
-UNAUTH_RESP = (
+def make_session_token():
+    exp = str(int(time.time()) + SESSION_TTL)
+    sig = hmac.new(SESSION_SECRET, f"{USER}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+def verify_session_token(token):
+    if not token or "." not in token:
+        return False
+    exp_s, sig = token.split(".", 1)
+    if not exp_s.isdigit() or int(exp_s) < int(time.time()):
+        return False
+    expected = hmac.new(SESSION_SECRET, f"{USER}:{exp_s}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+def render_login_html(error_msg="", next_path="/"):
+    err_block = ""
+    if error_msg:
+        err_block = f'<div class="err">{html.escape(error_msg)}</div>'
+    safe_next = html.escape(next_path if next_path.startswith("/") else "/")
+    return f"""<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwen4 Gateway · Giriş</title>
+<style>
+  :root {{
+    --bg: #090b10;
+    --card: rgba(18, 22, 31, 0.86);
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #f3f5f9;
+    --muted: #8c95a6;
+    --accent: #6366f1;
+    --accent-hover: #4f46e5;
+    --danger-bg: rgba(239, 68, 68, 0.14);
+    --danger-border: rgba(239, 68, 68, 0.35);
+    --danger-text: #fca5a5;
+  }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(circle at 18% 20%, rgba(99, 102, 241, 0.18), transparent 42%),
+      radial-gradient(circle at 82% 80%, rgba(16, 185, 129, 0.12), transparent 42%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .card {{
+    width: 100%;
+    max-width: 400px;
+    background: var(--card);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 34px 30px 28px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }}
+  .brand {{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 22px;
+  }}
+  .logo {{
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #10b981 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 19px;
+    color: #fff;
+    box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35);
+  }}
+  .brand-text h1 {{
+    font-size: 18px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }}
+  .brand-text p {{
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }}
+  .badge-row {{
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 22px;
+  }}
+  .badge {{
+    font-size: 11px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+  }}
+  .badge.dot::before {{
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #10b981;
+    margin-right: 6px;
+    vertical-align: middle;
+  }}
+  .err {{
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+    font-size: 13px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    margin-bottom: 16px;
+  }}
+  .field {{
+    margin-bottom: 15px;
+  }}
+  label {{
+    display: block;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #cbd5e1;
+    margin-bottom: 6px;
+  }}
+  .input-wrap {{
+    position: relative;
+  }}
+  input {{
+    width: 100%;
+    padding: 11px 13px;
+    border-radius: 11px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: rgba(9, 11, 16, 0.72);
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.16s, box-shadow 0.16s;
+  }}
+  input:focus {{
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+  }}
+  .pw-toggle {{
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 4px 6px;
+  }}
+  .pw-toggle:hover {{ color: var(--text); }}
+  button.submit {{
+    width: 100%;
+    margin-top: 8px;
+    padding: 12px 16px;
+    border: none;
+    border-radius: 11px;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 22px rgba(99, 102, 241, 0.32);
+    transition: transform 0.1s, filter 0.15s;
+  }}
+  button.submit:hover {{ filter: brightness(1.08); }}
+  button.submit:active {{ transform: scale(0.99); }}
+  .foot {{
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: center;
+    line-height: 1.5;
+  }}
+  code {{
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 5px;
+    border-radius: 5px;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <div class="logo">Q4</div>
+      <div class="brand-text">
+        <h1>Qwen4 Private Gateway</h1>
+        <p>Apple Silicon Metal · WebUI &amp; OpenAI API</p>
+      </div>
+    </div>
+    <div class="badge-row">
+      <span class="badge dot">{html.escape(MODEL_ALIAS)}</span>
+      <span class="badge">80K Context</span>
+      <span class="badge">Protected</span>
+    </div>
+    {err_block}
+    <form method="POST" action="/qwen4-login" autocomplete="on">
+      <input type="hidden" name="next" value="{safe_next}">
+      <div class="field">
+        <label for="u">Kullanıcı Adı</label>
+        <input id="u" name="username" type="text" required autofocus autocomplete="username" placeholder="Kullanıcı adınız">
+      </div>
+      <div class="field">
+        <label for="p">Parola</label>
+        <div class="input-wrap">
+          <input id="p" name="password" type="password" required autocomplete="current-password" placeholder="••••••••••••••••" style="padding-right:62px">
+          <button type="button" class="pw-toggle" onclick="const i=document.getElementById('p');const s=i.type==='password';i.type=s?'text':'password';this.textContent=s?'Gizle':'Göster'">Göster</button>
+        </div>
+      </div>
+      <button type="submit" class="submit">Giriş Yap</button>
+    </form>
+    <div class="foot">
+      OpenAI API istemcileri için <code>apiKey</code> alanına <code>kullanici:parola</code> girin.
+    </div>
+  </div>
+</body>
+</html>""".encode("utf-8")
+
+UNAUTH_JSON_BODY = b'{"error":{"message":"Authentication required (Bearer user:pass or Basic Auth)","code":401}}'
+UNAUTH_JSON_RESP = (
     b"HTTP/1.1 401 Unauthorized\r\n"
-    b'WWW-Authenticate: Basic realm="Qwen4 WebUI & API", charset="UTF-8"\r\n'
     b"Content-Type: application/json; charset=utf-8\r\n"
     b"Access-Control-Allow-Origin: *\r\n"
-    + f"Content-Length: {len(UNAUTH_BODY)}\r\n".encode("ascii")
+    + f"Content-Length: {len(UNAUTH_JSON_BODY)}\r\n".encode("ascii")
     + b"Connection: close\r\n\r\n"
-    + UNAUTH_BODY
+    + UNAUTH_JSON_BODY
 )
 
 OPTIONS_RESP = (
@@ -223,6 +464,18 @@ OPTIONS_RESP = (
     b"Connection: close\r\n\r\n"
 )
 
+def build_html_resp(status_line, body_bytes, extra_headers=None):
+    hdrs = [
+        status_line,
+        "Content-Type: text/html; charset=utf-8",
+        "Cache-Control: no-store",
+        f"Content-Length: {len(body_bytes)}",
+        "Connection: close",
+    ]
+    if extra_headers:
+        hdrs.extend(extra_headers)
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body_bytes
+
 def set_nodelay(writer):
     sock = writer.get_extra_info("socket")
     if sock is not None:
@@ -232,19 +485,42 @@ def set_nodelay(writer):
             pass
 
 def check_auth(headers_dict):
+    # 1. Check session cookie (WebUI browser session)
+    raw_cookie = headers_dict.get("cookie", "")
+    if raw_cookie and COOKIE_NAME in raw_cookie:
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(raw_cookie)
+            if COOKIE_NAME in c and verify_session_token(c[COOKIE_NAME].value):
+                return True
+        except Exception:
+            pass
+
+    # 2. Check Authorization header (Bearer user:pass or Basic base64(user:pass))
     auth = headers_dict.get("authorization", "").strip()
-    xkey = headers_dict.get("x-api-key", "").strip()
     if auth:
         parts = auth.split(None, 1)
         if len(parts) == 2:
             scheme, token = parts[0].lower(), parts[1].strip()
-            if scheme == "basic":
-                return hmac.compare_digest(token, CRED_B64)
-            if scheme == "bearer":
-                return hmac.compare_digest(token, CRED_PLAIN) or hmac.compare_digest(token, CRED_B64)
-    if xkey:
-        return hmac.compare_digest(xkey, CRED_PLAIN) or hmac.compare_digest(xkey, CRED_B64)
+            if scheme == "basic" and hmac.compare_digest(token, CRED_B64):
+                return True
+            if scheme == "bearer" and (hmac.compare_digest(token, CRED_PLAIN) or hmac.compare_digest(token, CRED_B64)):
+                return True
+
+    # 3. Check X-API-Key header
+    xkey = headers_dict.get("x-api-key", "").strip()
+    if xkey and (hmac.compare_digest(xkey, CRED_PLAIN) or hmac.compare_digest(xkey, CRED_B64)):
+        return True
+
     return False
+
+def wants_html(method, path, headers_dict):
+    if method not in ("GET", "HEAD"):
+        return False
+    if path.startswith("/v1/") or path.startswith("/api/"):
+        return False
+    accept = headers_dict.get("accept", "").lower()
+    return "text/html" in accept or path in ("/", "/index.html", "/qwen4-login")
 
 async def pipe(reader, writer):
     try:
@@ -279,8 +555,11 @@ async def handle_client(c_reader, c_writer):
 
         head_bytes, rest = buf.split(b"\r\n\r\n", 1)
         lines = head_bytes.decode("latin-1").split("\r\n")
-        req_line = lines[0]
-        method = req_line.split(" ", 1)[0].upper()
+        req_parts = lines[0].split(" ")
+        method = req_parts[0].upper()
+        raw_target = req_parts[1] if len(req_parts) > 1 else "/"
+        parsed_url = urllib.parse.urlsplit(raw_target)
+        path = parsed_url.path or "/"
 
         if method == "OPTIONS":
             c_writer.write(OPTIONS_RESP)
@@ -298,8 +577,67 @@ async def handle_client(c_reader, c_writer):
                 if kl not in ("authorization", "x-api-key", "connection"):
                     kept_headers.append(line)
 
+        # Logout route
+        if path == "/qwen4-logout":
+            clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+            resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /qwen4-login"])
+            c_writer.write(resp)
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        # Explicit login page GET
+        if path == "/qwen4-login" and method == "GET":
+            if check_auth(headers_dict):
+                resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"])
+            else:
+                qs = urllib.parse.parse_qs(parsed_url.query)
+                nxt = qs.get("next", ["/"])[0]
+                resp = build_html_resp("HTTP/1.1 200 OK", render_login_html("", nxt))
+            c_writer.write(resp)
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        # Login form POST
+        if path == "/qwen4-login" and method == "POST":
+            clen = int(headers_dict.get("content-length", "0") or "0")
+            if clen > 32768:
+                c_writer.close()
+                return
+            while len(rest) < clen:
+                more = await asyncio.wait_for(c_reader.read(clen - len(rest)), timeout=15.0)
+                if not more:
+                    break
+                rest += more
+            form = urllib.parse.parse_qs(rest[:clen].decode("utf-8", errors="replace"))
+            u_in = form.get("username", [""])[0]
+            p_in = form.get("password", [""])[0]
+            nxt = form.get("next", ["/"])[0]
+            if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/qwen4-login"):
+                nxt = "/"
+            u_ok = hmac.compare_digest(u_in.encode("utf-8"), USER.encode("utf-8"))
+            p_ok = hmac.compare_digest(p_in.encode("utf-8"), PASS.encode("utf-8"))
+            if u_ok and p_ok:
+                tok = make_session_token()
+                cookie_hdr = f"Set-Cookie: {COOKIE_NAME}={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax"
+                resp = build_html_resp("HTTP/1.1 303 See Other", b"", [cookie_hdr, f"Location: {nxt}"])
+            else:
+                await asyncio.sleep(0.25)
+                body_html = render_login_html("Kullanıcı adı veya parola hatalı.", nxt)
+                resp = build_html_resp("HTTP/1.1 401 Unauthorized", body_html)
+            c_writer.write(resp)
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        # Enforce auth on all other routes
         if not check_auth(headers_dict):
-            c_writer.write(UNAUTH_RESP)
+            if wants_html(method, path, headers_dict):
+                body_html = render_login_html("", raw_target if raw_target.startswith("/") else "/")
+                c_writer.write(build_html_resp("HTTP/1.1 401 Unauthorized", body_html))
+            else:
+                c_writer.write(UNAUTH_JSON_RESP)
             await c_writer.drain()
             c_writer.close()
             return
@@ -309,7 +647,7 @@ async def handle_client(c_reader, c_writer):
 
         kept_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
         kept_headers.append("Connection: close")
-        rebuilt = (req_line + "\r\n" + "\r\n".join(kept_headers) + "\r\n\r\n").encode("latin-1") + rest
+        rebuilt = (lines[0] + "\r\n" + "\r\n".join(kept_headers) + "\r\n\r\n").encode("latin-1") + rest
         b_writer.write(rebuilt)
         await b_writer.drain()
 
@@ -363,23 +701,53 @@ set_config_kv() {
 cmd_auth() {
   local sub="${1:-status}"
   case "$sub" in
+    random|init)
+      local u="${2:-admin}" p
+      p=$(generate_random_password)
+      set_config_kv "AUTH_USER" "$u"
+      set_config_kv "AUTH_PASS" "$p"
+      AUTH_USER="$u"
+      AUTH_PASS="$p"
+      echo "Generated random WebUI & API credentials in ${CONFIG_FILE} (mode 600):"
+      echo "  Username: ${u}"
+      echo "  Password: ${p}"
+      echo "  API Key:  ${u}:${p}"
+      if is_running; then
+        echo "Restarting server to enforce new credentials..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
     set)
       local u="${2:-}" p="${3:-}"
-      if [ -z "$u" ] || [ -z "$p" ]; then
-        echo "Usage: qwen4 auth set <username> <password>" >&2
+      if [ -z "$u" ]; then
+        echo "Usage: qwen4 auth set <username> [password]  (omit password to auto-generate random)" >&2
         exit 1
+      fi
+      if [ -z "$p" ]; then
+        p=$(generate_random_password)
       fi
       set_config_kv "AUTH_USER" "$u"
       set_config_kv "AUTH_PASS" "$p"
       AUTH_USER="$u"
       AUTH_PASS="$p"
-      echo "Saved WebUI & API credentials for user '${u}' in ${CONFIG_FILE} (mode 600)."
-      echo "  - Browser WebUI: prompts for Username '${u}' & Password"
-      echo "  - OpenAI /v1 API: Basic Auth (-u ${u}:<pass>) or Bearer API Key '${u}:<pass>'"
+      echo "Saved WebUI & API credentials in ${CONFIG_FILE} (mode 600):"
+      echo "  Username: ${u}"
+      echo "  Password: ${p}"
+      echo "  API Key:  ${u}:${p}"
       if is_running; then
         echo "Restarting server to enforce authentication..."
         cmd_stop
         cmd_start -d
+      fi
+      ;;
+    show)
+      if auth_enabled; then
+        echo "Username: ${AUTH_USER}"
+        echo "Password: ${AUTH_PASS}"
+        echo "API Key:  ${AUTH_USER}:${AUTH_PASS}"
+      else
+        echo "Auth is currently disabled. Run: qwen4 auth random [username]"
       fi
       ;;
     off|disable)
@@ -397,14 +765,14 @@ cmd_auth() {
     status)
       if auth_enabled; then
         echo "Auth: ENABLED (user: ${AUTH_USER})"
-        echo "  - WebUI login: HTTP Basic Auth (${AUTH_USER} / ********)"
-        echo "  - OpenAI API:  apiKey = \"${AUTH_USER}:<password>\" or Basic Auth"
+        echo "  - WebUI login: Modern web login screen (HttpOnly session cookie) + /qwen4-logout"
+        echo "  - OpenAI API:  apiKey = \"${AUTH_USER}:<password>\" (run 'qwen4 auth show' on host to view)"
       else
         echo "Auth: DISABLED (open access on ${HOST}:${PORT})"
       fi
       ;;
     *)
-      echo "Usage: qwen4 auth [set <user> <pass> | off | status]" >&2
+      echo "Usage: qwen4 auth [random [user] | set <user> [pass] | show | off | status]" >&2
       exit 1
       ;;
   esac
@@ -665,7 +1033,7 @@ cmd_status() {
       echo "Uncensored: OFF"
     fi
     if auth_enabled; then
-      echo "Auth:       ENABLED (user: ${AUTH_USER} | WebUI Basic Auth + API Bearer '${AUTH_USER}:<pass>')"
+      echo "Auth:       ENABLED (user: ${AUTH_USER} | Web Login UI + API Bearer '${AUTH_USER}:<pass>')"
     else
       echo "Auth:       DISABLED"
     fi
@@ -700,7 +1068,7 @@ cmd_bench() {
   fi
   echo "Running quick benchmark against http://${hhost}:${PORT}/v1/chat/completions ..."
   QWEN4_BENCH_AUTH="$auth_pair" python3 - "$hhost" "$PORT" "$ALIAS" <<'PY'
-import base64, json, os, sys, time, urllib.request
+import json, os, sys, time, urllib.request
 host, port, model = sys.argv[1], sys.argv[2], sys.argv[3]
 auth_pair = os.environ.get("QWEN4_BENCH_AUTH", "")
 body = {
@@ -760,11 +1128,13 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Uncensored + Auth)
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Uncensored + Login UI)
 
 Usage:
   qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
-  qwen4 auth set <user> <pass>      # Enable username/password auth for both WebUI & OpenAI /v1 API
+  qwen4 auth random [user]          # Enable Web Login UI & /v1 API auth with a strong random password
+  qwen4 auth set <user> [pass]      # Set custom username & password (or omit pass for random)
+  qwen4 auth show                   # Display active username, password, and OpenAI apiKey string
   qwen4 auth off                    # Disable WebUI & API authentication
   qwen4 auth status                 # Show current authentication state
   qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)
