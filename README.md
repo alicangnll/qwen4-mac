@@ -80,7 +80,7 @@ qwen4 auth off                   # Disable authentication
 
 How it works:
 - **`llama-server` isolation**: Binds `llama-server` exclusively to `127.0.0.1:<internal_port>` with a random per-boot 192-bit internal API key so the backend port cannot be bypassed over LAN.
-- **Modern Web Login UI (`http://<mac-ip>:8080`)**: Displays a sleek glassmorphic dark login card (with show/hide password toggle and `/qwen4-logout` route) and issues an HMAC-SHA256 signed `HttpOnly; SameSite=Lax` session cookie — no ugly browser Basic Auth popups.
+- **Modern Web Login UI (`http://<mac-ip>:8080`)**: Displays a zero-fingerprint glassmorphic dark login card (no model/hardware disclosure prior to login, show/hide password toggle, and `/auth/logout` route) and issues an HMAC-SHA256 signed `HttpOnly; SameSite=Lax` session cookie.
 - **OpenAI `/v1` API clients (Orca, Pi, Cursor, OpenCode, Codex, `curl`)**: Accepts Bearer token format (`apiKey: "<user>:<password>"` / `Authorization: Bearer <user>:<password>`), `X-API-Key`, and HTTP Basic Auth (`-u <user>:<password>`).
 
 ## Daily CLI Commands

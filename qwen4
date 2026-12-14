@@ -185,7 +185,6 @@ start_auth_proxy() {
   QWEN4_AUTH_USER="$AUTH_USER" \
   QWEN4_AUTH_PASS="$AUTH_PASS" \
   QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY" \
-  QWEN4_MODEL_ALIAS="$ALIAS" \
   nohup python3 - "$listen_host" "$listen_port" "$target_port" "$backend_pid" >"$PROXY_LOG_FILE" 2>&1 <<'PY' &
 import asyncio, base64, hashlib, hmac, html, http.cookies, os, secrets, socket, sys, time, urllib.parse
 
@@ -197,12 +196,11 @@ BACKEND_PID = int(sys.argv[4])
 USER = os.environ["QWEN4_AUTH_USER"]
 PASS = os.environ["QWEN4_AUTH_PASS"]
 INTERNAL_KEY = os.environ["QWEN4_INTERNAL_KEY"]
-MODEL_ALIAS = os.environ.get("QWEN4_MODEL_ALIAS", "qwen4-35b-a3b")
 
 CRED_PLAIN = f"{USER}:{PASS}"
 CRED_B64 = base64.b64encode(CRED_PLAIN.encode("utf-8")).decode("ascii")
 SESSION_SECRET = secrets.token_bytes(32)
-COOKIE_NAME = "qwen4_session"
+COOKIE_NAME = "gw_session"
 SESSION_TTL = 7 * 24 * 3600
 
 def make_session_token():
@@ -229,7 +227,7 @@ def render_login_html(error_msg="", next_path="/"):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen4 Gateway · Giriş</title>
+<title>Private Gateway · Giriş</title>
 <style>
   :root {{
     --bg: #090b10;
@@ -410,19 +408,19 @@ def render_login_html(error_msg="", next_path="/"):
 <body>
   <div class="card">
     <div class="brand">
-      <div class="logo">Q4</div>
+      <div class="logo" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
       <div class="brand-text">
-        <h1>Qwen4 Private Gateway</h1>
-        <p>Apple Silicon Metal · WebUI &amp; OpenAI API</p>
+        <h1>Private AI Gateway</h1>
+        <p>Yetkili Erişim · WebUI &amp; API</p>
       </div>
     </div>
-    <div class="badge-row">
-      <span class="badge dot">{html.escape(MODEL_ALIAS)}</span>
-      <span class="badge">80K Context</span>
-      <span class="badge">Protected</span>
-    </div>
     {err_block}
-    <form method="POST" action="/qwen4-login" autocomplete="on">
+    <form method="POST" action="/auth/login" autocomplete="on">
       <input type="hidden" name="next" value="{safe_next}">
       <div class="field">
         <label for="u">Kullanıcı Adı</label>
@@ -437,9 +435,6 @@ def render_login_html(error_msg="", next_path="/"):
       </div>
       <button type="submit" class="submit">Giriş Yap</button>
     </form>
-    <div class="foot">
-      OpenAI API istemcileri için <code>apiKey</code> alanına <code>kullanici:parola</code> girin.
-    </div>
   </div>
 </body>
 </html>""".encode("utf-8")
@@ -520,7 +515,7 @@ def wants_html(method, path, headers_dict):
     if path.startswith("/v1/") or path.startswith("/api/"):
         return False
     accept = headers_dict.get("accept", "").lower()
-    return "text/html" in accept or path in ("/", "/index.html", "/qwen4-login")
+    return "text/html" in accept or path in ("/", "/index.html", "/auth/login")
 
 async def pipe(reader, writer):
     try:
@@ -578,16 +573,16 @@ async def handle_client(c_reader, c_writer):
                     kept_headers.append(line)
 
         # Logout route
-        if path == "/qwen4-logout":
+        if path in ("/auth/logout", "/logout"):
             clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-            resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /qwen4-login"])
+            resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /auth/login"])
             c_writer.write(resp)
             await c_writer.drain()
             c_writer.close()
             return
 
         # Explicit login page GET
-        if path == "/qwen4-login" and method == "GET":
+        if path == "/auth/login" and method == "GET":
             if check_auth(headers_dict):
                 resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"])
             else:
@@ -600,7 +595,7 @@ async def handle_client(c_reader, c_writer):
             return
 
         # Login form POST
-        if path == "/qwen4-login" and method == "POST":
+        if path == "/auth/login" and method == "POST":
             clen = int(headers_dict.get("content-length", "0") or "0")
             if clen > 32768:
                 c_writer.close()
@@ -614,7 +609,7 @@ async def handle_client(c_reader, c_writer):
             u_in = form.get("username", [""])[0]
             p_in = form.get("password", [""])[0]
             nxt = form.get("next", ["/"])[0]
-            if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/qwen4-login"):
+            if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/auth/login"):
                 nxt = "/"
             u_ok = hmac.compare_digest(u_in.encode("utf-8"), USER.encode("utf-8"))
             p_ok = hmac.compare_digest(p_in.encode("utf-8"), PASS.encode("utf-8"))
@@ -765,7 +760,7 @@ cmd_auth() {
     status)
       if auth_enabled; then
         echo "Auth: ENABLED (user: ${AUTH_USER})"
-        echo "  - WebUI login: Modern web login screen (HttpOnly session cookie) + /qwen4-logout"
+        echo "  - WebUI login: Modern web login screen (HttpOnly session cookie) + /auth/logout"
         echo "  - OpenAI API:  apiKey = \"${AUTH_USER}:<password>\" (run 'qwen4 auth show' on host to view)"
       else
         echo "Auth: DISABLED (open access on ${HOST}:${PORT})"
