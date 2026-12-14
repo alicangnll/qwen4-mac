@@ -1,98 +1,132 @@
-# qwen4-mac
+# qwen4-mac (Turbo Edition)
 
 **English** | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** with one command — **22.5 tok/s** decode speed, **9.01 GB** physical RAM (RSS), zero OOM.
+Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** at **47–49 tok/s** decode speed (**86–105 tok/s** prefill) with an **81,920 (`80K`) context window**, **~12.1 GB** physical RAM (RSS), LAN-ready OpenAI `/v1` API, and zero OOM.
 
-Tested on an **Apple M2 Pro (10-core CPU / 16-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant with SSD lazy-loading for the 20.5B Engram table and built-in MTP speculative decoding.
+Benchmarked on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, and 3-step MTP speculative decoding.
 
 ![Benchmark on Apple M2 Pro 16GB](assets/benchmark-en.png)
 
 ## One-Line Install & Start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 ```
 
 If Hugging Face is slow in your region, pass a mirror via `HF_ENDPOINT` (resumable downloads):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
 ```
 
 What `install.sh` does:
 1. Detects your Apple Silicon chip and unified memory (`16 GB` → `UD-IQ2_XXS`, `24 GB` → `UD-IQ3_XXS`, `32 GB+` → `UD-IQ4_XS`).
-2. Installs or upgrades `llama.cpp` via Homebrew (requires `>= 1.1.1` / build `12977` for native `qwen4` + `--lazy-mode`).
-3. Downloads both GGUF shards in parallel with resume support (`curl -C -`) to `~/models/Qwen4-35B-A3B-<QUANT>/` (~23.4 GB total for `UD-IQ2_XXS`).
-4. Installs the lightweight `qwen4` CLI to `~/.local/bin/qwen4` and starts `llama-server` in the background on `http://127.0.0.1:8080`.
+2. Unlocks macOS Metal GPU wired memory (`iogpu.wired_limit_mb=13824`, persisted across reboots via `/Library/LaunchDaemons/local.iogpu.wired_limit.plist`) on 16 GB Macs so **all 40 MoE layers + hardware `fused top-k mask`** run on Metal GPU (`-ngl 99`) with an **80K (`81920`)** context window.
+3. Installs or upgrades `llama.cpp` via Homebrew (requires `>= 1.1.1` / build `12977` for native `qwen4` + `--lazy-mode`).
+4. Downloads both GGUF shards in parallel with resume support (`curl -C -`) to `~/models/Qwen4-35B-A3B-<QUANT>/` (~23.4 GB total for `UD-IQ2_XXS`).
+5. Installs the `qwen4` CLI to `~/.local/bin/qwen4` and starts `llama-server` in the background on `http://0.0.0.0:8080` (accessible locally and across your LAN).
 
-## Why It Fits on a 16 GB Mac
+## Why Turbo Mode Jumps from ~18 tok/s to ~49 tok/s on 16 GB Macs
 
 Qwen4-35B-A3B combines a 35B MoE backbone (3B active parameters per token), a **20.5B per-layer n-gram embedding table (Engram / PLE, ~11.52 GB at Q4)**, and a 2B MTP speculative head.
 
-On a 16 GB M2 Pro, macOS caps Metal's `recommendedMaxWorkingSetSize` at **11.84 GiB**. Naive setups (`-ngl 99` or default `n_slots=4`) exceed that ceiling and fail with `kIOGPUCommandBufferCallbackErrorOutOfMemory`. `qwen4-mac` configures four tuned flags out of the box:
+By default, macOS caps Metal's wired memory at **~11.84 GiB** on a 16 GB Mac. When `-ngl` is lowered to `30` or `35` to stay under that cap, 5–10 layers fall back to CPU **and `llama.cpp` disables Metal's hardware `fused top-k mask` across the MoE router**, forcing costly CPU↔GPU synchronization on every layer.
 
-| Flag | What It Does |
-|------|--------------|
+Raising `iogpu.wired_limit_mb=13824` (`13.5 GB`) lets **all 40 MoE layers + the MTP head reside 100% on Metal GPU (`-ngl 99`)** while streaming only the 11.52 GB Engram table on demand via `mmap`:
+
+| Flag / Setting | What It Does |
+|----------------|--------------|
+| `iogpu.wired_limit_mb=13824` + `-ngl 99` | Offloads all 40 MoE layers to Metal GPU & activates hardware **`fused top-k mask`** |
 | `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` | Streams the 11.52 GB Engram table on-demand from NVMe SSD instead of GPU memory |
-| `-ngl 35` (`30` on base M1/M2) | Offloads 35 of 40 layers to Metal GPU and keeps 5 on CPU unified RAM, staying safely below 11.84 GiB |
-| `-np 1 -c 8192 -fa on -ctk q8_0 -ctv q8_0` | Single slot + Flash Attention + Q8 KV cache cuts memory overhead |
-| `--spec-type draft-mtp --spec-draft-n-max 2` | Activates the baked-in MTP drafter (~68% acceptance rate, pushing speed past 20 tok/s) |
+| `-np 1 -c 81920 -fa on -ctk q8_0 -ctv q8_0` | **80K context window** with single slot + Flash Attention + Q8 KV cache |
+| `--spec-type draft-mtp --spec-draft-n-max 3 --no-reasoning-preserve` | 3-token MTP speculative drafting (~80% acceptance) without multi-turn reasoning bloat |
 
-## Real Benchmarks (Apple M2 Pro, 16 GB Unified Memory)
+## Real Benchmarks (16 GB Unified Memory)
 
-| Setup | Memory / Metal | Result |
-|-------|----------------|--------|
-| Strata 0.1.74 Compact (4K context, no vision/MTP) | ~16.9 GB Metal | OOM on startup |
-| `llama.cpp` `-ngl 99` (default 4 slots) | >11.84 GiB Metal | OOM (HTTP 500) |
-| `llama.cpp` `-ngl 30 -np 1` | 9.10 GB RSS (56.9%) | **14.2 – 18.4 tok/s** (MTP 65.7% – 73.5%) |
-| **`llama.cpp` `-ngl 35 -np 1` (default on Pro/Max)** | **9.01 GB RSS (56.3%)** | **22.5 tok/s** (Prefill 21.0 tok/s, MTP 68.1%, 4.1 s load) |
-
-> Note: `22.5 tok/s` was measured in direct-output mode via local API (`enable_thinking: false`). With long reasoning chains enabled alongside active browser/GPU workloads, expect ~9–14 tok/s.
-
-![Live Llama Chat WebUI on 16GB M2 Pro](assets/webui-en.png)
+| Hardware & Profile | Context | Memory (RSS) | Prefill | Decode Speed |
+|--------------------|---------|--------------|---------|--------------|
+| Apple M4 (16 GB) — `-ngl 30`, `MTP max=2` (stock 16 GB cap) | `44,000` | ~9.1 GB (swapping) | `15.4 tok/s` | `18.7 tok/s` *(10–15 long ctx)* |
+| Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` (upstream default) | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
+| **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
+| **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
 
 ## Daily CLI Commands
 
 ```bash
-qwen4 start -d                 # Start in background (http://127.0.0.1:8080)
-qwen4 start --no-thinking -d   # Start with reasoning chain off (fastest replies)
-qwen4 status                   # Show health, PID, and live RSS memory usage
+qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
+qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
+qwen4 boost                    # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
+qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
-qwen4 stop                     # Stop background server and free ~9 GB RAM
+qwen4 stop                     # Stop background server and free ~12 GB RAM
 qwen4 uninstall                # Remove CLI and config (model path printed if you want to delete it)
 ```
 
-## Connect Your Apps & Coding Agents
+## Connect Orca (`Pi` Agent) & Other Coding Agents
 
-- **Built-in Web Chat UI**: open `http://127.0.0.1:8080` in your browser
-- **OpenAI-Compatible API** (Cursor, Chatbox, DeepSeek Harness / DSH, OpenCode, Cline, etc.):
-  - **Base URL**: `http://127.0.0.1:8080/v1`
-  - **API Key**: `local` (any non-empty string)
-  - **Model ID**: `qwen4-35b-a3b`
+### Orca / Pi (`~/.pi/agent/models.json`)
+Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
+
+```json
+{
+  "providers": {
+    "qwen4-mini": {
+      "baseUrl": "http://192.168.1.21:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "llamacpp",
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false,
+        "maxTokensField": "max_tokens",
+        "thinkingFormat": "qwen-chat-template",
+        "thinkingTokenBudgetField": "thinking_budget_tokens"
+      },
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4 35B-A3B (Mac mini)",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 81920,
+          "maxTokens": 16384,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Other OpenAI-Compatible Clients (Cursor, OpenCode, Codex, Cline, Chatbox)
+- **Built-in Web Chat UI**: `http://<mac-ip>:8080`
+- **Base URL**: `http://<mac-ip>:8080/v1`
+- **API Key**: `llamacpp` (any non-empty string)
+- **Model ID**: `qwen4-35b-a3b`
 
 ## Environment Overrides
 
 ```bash
-# Base M1/M2 16GB Mac (fewer GPU cores or heavy background apps): use -ngl 30
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NGL=30 bash
+# Localhost-only binding (disable LAN exposure)
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HOST=127.0.0.1 bash
 
-# Larger context window (e.g. 16K for multi-turn coding agents)
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | CONTEXT=16384 bash
+# Install without sudo / Metal boost (falls back to -ngl 35/30 and 16K context)
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | BOOST=0 bash
 
 # Override quantization explicitly (e.g. on 24GB/32GB Macs)
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | QUANT=UD-IQ3_XXS bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | QUANT=UD-IQ3_XXS bash
 
 # Download & install without auto-starting the server
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NO_START=1 bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | NO_START=1 bash
 ```
 
 ## Credits
 
+- Upstream project: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - Dynamic GGUF quants: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 - Inference engine: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
-- Full Chinese write-up & walkthrough: [X Article (@QwenAIFans)](https://x.com/QwenAIFans/status/2129088462376837173)
 
 ## License
 

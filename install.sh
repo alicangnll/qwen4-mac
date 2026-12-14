@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line installer for running Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs
+# One-line installer for running Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K context)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 #
 # Optional env overrides:
 #   QUANT=UD-IQ2_XXS              (default auto: UD-IQ2_XXS on 16GB, UD-IQ3_XXS on 24GB, UD-IQ4_XS on 32GB+)
-#   NGL=35                        (GPU layers; try 30 on base M1/M2 16GB)
-#   CONTEXT=8192                  (context window)
+#   NGL=99                        (GPU layers; 99 offloads all 40 layers + activates Metal fused top-k MoE mask)
+#   CONTEXT=81920                 (80K context on 16GB Turbo, 98304 on 24GB, 131072 on 32GB+)
+#   HOST=0.0.0.0                  (bind address; 0.0.0.0 enables LAN & remote Orca/Pi access, 127.0.0.1 for local-only)
 #   PORT=8080                     (HTTP server port)
-#   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads in China)
+#   MTP_MAX=3                     (MTP speculative draft depth)
+#   BOOST=1                       (unlock iogpu.wired_limit_mb=13824 on 16GB Macs for -ngl 99; set BOOST=0 to skip sudo)
+#   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads)
 #   NO_START=1                    (install & download only, do not start server)
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/Lihaila/qwen4-mac/main}"
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/alicangnll/qwen4-mac/main}"
 HF_ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
+LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 
 say()  { printf "\033[1;36m==>\033[0m %s\n" "$*"; }
 ok()   { printf "\033[1;32m  ✓\033[0m %s\n" "$*"; }
@@ -36,7 +40,42 @@ if [ "$MEM_GB" -lt 16 ]; then
   die "At least 16 GB unified memory is required (detected ${MEM_GB} GB)."
 fi
 
-# 2. Pick safe defaults by memory tier
+# 2. Unlock Metal wired memory on 16 GB Macs for full 40-layer GPU offload (-ngl 99) + 80K context
+WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 13500 ]; then
+  say "Unlocking Metal GPU wired limit (13824 MB) so all 40 MoE layers + fused top-k run on GPU..."
+  if sudo -n true 2>/dev/null || [ -t 0 ] || [ -e /dev/tty ]; then
+    if sudo sysctl -w iogpu.wired_limit_mb=13824 </dev/tty 2>/dev/null; then
+      sudo tee "$LAUNCH_DAEMON" >/dev/null </dev/tty <<'PLIST' || true
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.iogpu.wired_limit</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/sbin/sysctl</string>
+    <string>iogpu.wired_limit_mb=13824</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+      sudo chown root:wheel "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
+      sudo chmod 644 "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
+      WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+      ok "Metal GPU wired limit unlocked (${WIRED_MB} MB) and persisted across reboots"
+    else
+      warn "Could not set iogpu.wired_limit_mb automatically; falling back to conservative GPU profile (run 'qwen4 boost' anytime)."
+    fi
+  else
+    warn "Non-interactive shell without passwordless sudo; run 'qwen4 boost' after install for ~48 tok/s + 80K context."
+  fi
+fi
+
+# 3. Pick optimal defaults by memory tier
 if [ -z "${QUANT:-}" ]; then
   if [ "$MEM_GB" -ge 32 ]; then
     QUANT="UD-IQ4_XS"
@@ -48,7 +87,7 @@ if [ -z "${QUANT:-}" ]; then
 fi
 
 if [ -z "${NGL:-}" ]; then
-  if [ "$MEM_GB" -ge 24 ]; then
+  if [ "$MEM_GB" -ge 24 ] || [ "${WIRED_MB:-0}" -ge 13500 ]; then
     NGL="99"
   elif echo "$CHIP" | grep -qiE "Pro|Max|Ultra"; then
     NGL="35"
@@ -59,29 +98,41 @@ fi
 
 if [ -z "${CONTEXT:-}" ]; then
   if [ "$MEM_GB" -ge 32 ]; then
-    CONTEXT="32768"
+    CONTEXT="131072"
   elif [ "$MEM_GB" -ge 24 ]; then
-    CONTEXT="16384"
+    CONTEXT="98304"
+  elif [ "${WIRED_MB:-0}" -ge 13500 ]; then
+    CONTEXT="81920"
   else
-    CONTEXT="8192"
+    CONTEXT="16384"
   fi
 fi
 
+HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
+MTP_MAX="${MTP_MAX:-3}"
+REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 
-ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP}"
+ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
 
-# 3. Check free disk space (~26 GB minimum for UD-IQ2_XXS)
-FREE_GB="$(df -g "${HOME}" | awk 'NR==2 {print $4}')"
-if [ "${FREE_GB:-0}" -lt 26 ]; then
-  die "Not enough free disk space (${FREE_GB} GB free). At least 26 GB is needed for ${QUANT}."
+# 4. Check free disk space (~26 GB minimum if shards not already downloaded)
+SHARD1_NAME="Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
+SHARD2_NAME="Qwen4-35B-A3B-${QUANT}-00002-of-00002.gguf"
+SHARD1_PATH="${MODEL_DIR}/${SHARD1_NAME}"
+SHARD2_PATH="${MODEL_DIR}/${SHARD2_NAME}"
+
+if [ ! -f "$SHARD1_PATH" ] || [ ! -f "$SHARD2_PATH" ]; then
+  FREE_GB="$(df -g "${HOME}" | awk 'NR==2 {print $4}')"
+  if [ "${FREE_GB:-0}" -lt 26 ]; then
+    die "Not enough free disk space (${FREE_GB} GB free). At least 26 GB is needed for ${QUANT}."
+  fi
+  ok "Disk space ok (${FREE_GB} GB available)"
 fi
-ok "Disk space ok (${FREE_GB} GB available)"
 
-# 4. Install or upgrade llama.cpp via Homebrew
+# 5. Install or upgrade llama.cpp via Homebrew
 if ! command -v brew >/dev/null 2>&1; then
   die "Homebrew is required. Install it from https://brew.sh and re-run."
 fi
@@ -100,13 +151,8 @@ if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
 fi
 ok "llama-server ready: $(llama-server --version 2>&1 | head -n 1)"
 
-# 5. Download both GGUF shards in parallel (resumable)
+# 6. Download both GGUF shards in parallel (resumable)
 mkdir -p "$MODEL_DIR"
-SHARD1_NAME="Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
-SHARD2_NAME="Qwen4-35B-A3B-${QUANT}-00002-of-00002.gguf"
-SHARD1_PATH="${MODEL_DIR}/${SHARD1_NAME}"
-SHARD2_PATH="${MODEL_DIR}/${SHARD2_NAME}"
-
 URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
 URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD2_NAME}"
 
@@ -129,7 +175,7 @@ wait "$PID2" || FAIL=1
 ok "Shard 1 ready: $(du -h "$SHARD1_PATH" | cut -f1)"
 ok "Shard 2 ready (Engram table): $(du -h "$SHARD2_PATH" | cut -f1)"
 
-# 6. Install qwen4 helper CLI and save config
+# 7. Install qwen4 helper CLI and save config
 BIN_DIR="${HOME}/.local/bin"
 CONF_DIR="${HOME}/.config/qwen4-mac"
 mkdir -p "$BIN_DIR" "$CONF_DIR"
@@ -145,12 +191,14 @@ chmod +x "${BIN_DIR}/qwen4"
 cat > "${CONF_DIR}/config.env" <<EOF
 QUANT="${QUANT}"
 MODEL_DIR="${MODEL_DIR}"
-HOST="127.0.0.1"
+HOST="${HOST}"
 PORT="${PORT}"
 CONTEXT="${CONTEXT}"
 NGL="${NGL}"
 SLOTS="${SLOTS}"
 MTP="${MTP}"
+MTP_MAX="${MTP_MAX}"
+REASONING_PRESERVE="${REASONING_PRESERVE}"
 ALIAS="qwen4-35b-a3b"
 EOF
 
@@ -165,7 +213,7 @@ case ":${PATH}:" in
     ;;
 esac
 
-# 7. Start server unless NO_START=1
+# 8. Start server unless NO_START=1
 if [ "${NO_START:-0}" = "1" ]; then
   echo ""
   say "Installation complete! Start anytime with:"
@@ -177,7 +225,8 @@ echo ""
 "${BIN_DIR}/qwen4" start -d
 echo ""
 say "All set! Quick commands:"
-echo "  qwen4 status      # check RAM usage and server health"
+echo "  qwen4 status      # check RAM usage, Metal wired limit, and server health"
 echo "  qwen4 bench       # run a built-in tok/s benchmark"
+echo "  qwen4 boost       # unlock Metal wired limit (-ngl 99 + 80K context on 16GB Macs)"
 echo "  qwen4 stop        # stop background server"
 echo "  qwen4 uninstall   # cleanly remove CLI & config"

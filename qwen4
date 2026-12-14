@@ -2,21 +2,24 @@
 set -euo pipefail
 
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B via llama.cpp on Apple Silicon
-# Repo: https://github.com/Lihaila/qwen4-mac
+# Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
+LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 
-# Defaults (tuned for 16 GB Apple Silicon Macs)
+# Defaults (Turbo profile tuned for 16 GB+ Apple Silicon Macs)
 QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
-HOST="${HOST:-127.0.0.1}"
+HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
-CONTEXT="${CONTEXT:-8192}"
-NGL="${NGL:-35}"
+CONTEXT="${CONTEXT:-81920}"
+NGL="${NGL:-99}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
+MTP_MAX="${MTP_MAX:-3}"
+REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 ALIAS="${ALIAS:-qwen4-35b-a3b}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -45,6 +48,31 @@ is_running() {
   return 1
 }
 
+health_host() {
+  if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ]; then
+    echo "127.0.0.1"
+  else
+    echo "$HOST"
+  fi
+}
+
+check_16gb_metal_guard() {
+  local mem_bytes mem_gb wired_mb
+  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  mem_gb=$(( mem_bytes / 1073741824 ))
+  wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+
+  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${NGL:-0}" -gt 35 ] && [ "${wired_mb:-0}" -lt 13500 ]; then
+    echo "Warning: 16 GB Mac detected with -ngl ${NGL}, but iogpu.wired_limit_mb=${wired_mb} (<13500 MB)." >&2
+    echo "         Clamping to -ngl 35 and -c 16384 to avoid Metal OOM." >&2
+    echo "         Run 'qwen4 boost' once to unlock all 40 GPU layers (~48 tok/s + 80K context)." >&2
+    NGL="35"
+    if [ "${CONTEXT:-8192}" -gt 16384 ]; then
+      CONTEXT="16384"
+    fi
+  fi
+}
+
 build_cmd() {
   CMD=(
     llama-server
@@ -63,12 +91,50 @@ build_cmd() {
     --port "$PORT"
   )
   if [ "$MTP" = "on" ]; then
-    CMD+=(--spec-type draft-mtp --spec-draft-n-max 2)
+    CMD+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_MAX")
+  fi
+  if [ "$REASONING_PRESERVE" = "off" ]; then
+    CMD+=(--no-reasoning-preserve)
   fi
   if [ -n "$EXTRA_ARGS" ]; then
     # shellcheck disable=SC2206
     CMD+=($EXTRA_ARGS)
   fi
+}
+
+cmd_boost() {
+  local mem_bytes mem_gb target_mb
+  mem_bytes=$(sysctl -n hw.memsize)
+  mem_gb=$(( mem_bytes / 1073741824 ))
+  if [ "$mem_gb" -lt 24 ]; then
+    target_mb=13824
+  else
+    target_mb=$(( mem_gb * 1024 * 85 / 100 ))
+  fi
+
+  echo "Unlocking Metal GPU wired memory limit to ${target_mb} MB (requires sudo)..."
+  sudo sysctl -w "iogpu.wired_limit_mb=${target_mb}"
+  sudo tee "$LAUNCH_DAEMON" >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.iogpu.wired_limit</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/sbin/sysctl</string>
+    <string>iogpu.wired_limit_mb=${target_mb}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+  sudo chown root:wheel "$LAUNCH_DAEMON"
+  sudo chmod 644 "$LAUNCH_DAEMON"
+  echo "Persisted across reboots via ${LAUNCH_DAEMON}"
+  echo "Restart the server with 'qwen4 stop && qwen4 start -d' to activate full GPU offload (-ngl 99)."
 }
 
 cmd_start() {
@@ -78,7 +144,9 @@ cmd_start() {
       -d|--daemon) daemon=1 ;;
       --ngl) NGL="$2"; shift ;;
       --context|-c) CONTEXT="$2"; shift ;;
+      --host) HOST="$2"; shift ;;
       --port|-p) PORT="$2"; shift ;;
+      --mtp-max) MTP_MAX="$2"; shift ;;
       --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0" ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -88,7 +156,7 @@ cmd_start() {
   ensure_llama_server
   if [ ! -f "$SHARD1" ]; then
     echo "Model file not found: $SHARD1" >&2
-    echo "Run the installer first: curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash" >&2
+    echo "Run the installer first: curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash" >&2
     exit 1
   fi
 
@@ -97,15 +165,19 @@ cmd_start() {
     exit 0
   fi
 
+  check_16gb_metal_guard
   mkdir -p "$(dirname "$PID_FILE")"
   build_cmd
 
-  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP})..."
+  local hhost
+  hhost=$(health_host)
+
+  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}])..."
   if [ "$daemon" -eq 1 ]; then
     nohup "${CMD[@]}" >"$LOG_FILE" 2>&1 &
     local pid=$!
     echo "$pid" >"$PID_FILE"
-    printf "Waiting for http://%s:%s/health " "$HOST" "$PORT"
+    printf "Waiting for http://%s:%s/health " "$hhost" "$PORT"
     for _ in $(seq 1 40); do
       if ! kill -0 "$pid" 2>/dev/null; then
         echo ""
@@ -114,7 +186,7 @@ cmd_start() {
         rm -f "$PID_FILE"
         exit 1
       fi
-      if curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         echo " ready!"
         echo ""
         echo "  Web UI:     http://${HOST}:${PORT}"
@@ -163,17 +235,20 @@ cmd_stop() {
 }
 
 cmd_status() {
-  local pid=""
+  local pid="" hhost wired_mb
+  hhost=$(health_host)
+  wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
   if is_running; then
     pid=$(cat "$PID_FILE")
   else
     pid=$(pgrep -f "llama-server.*Qwen4-35B-A3B" | head -n 1 || true)
   fi
 
-  if curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+  if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
     echo "Status:   RUNNING"
     echo "Web UI:   http://${HOST}:${PORT}"
     echo "API:      http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
+    echo "Metal:    iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX})"
     if [ -n "$pid" ]; then
       local rss_kb rss_gb mem_pct
       rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
@@ -183,18 +258,20 @@ cmd_status() {
     fi
   else
     echo "Status:   STOPPED"
-    echo "Config:   ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP}"
+    echo "Config:   ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), wired_limit=${wired_mb} MB"
     echo "Start:    qwen4 start -d"
   fi
 }
 
 cmd_bench() {
-  if ! curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
+  local hhost
+  hhost=$(health_host)
+  if ! curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
     echo "Server is not running on http://${HOST}:${PORT}. Start it first with: qwen4 start -d" >&2
     exit 1
   fi
-  echo "Running quick benchmark against http://${HOST}:${PORT}/v1/chat/completions ..."
-  python3 - "$HOST" "$PORT" "$ALIAS" <<'PY'
+  echo "Running quick benchmark against http://${hhost}:${PORT}/v1/chat/completions ..."
+  python3 - "$hhost" "$PORT" "$ALIAS" <<'PY'
 import json, sys, time, urllib.request
 host, port, model = sys.argv[1], sys.argv[2], sys.argv[3]
 body = {
@@ -238,6 +315,10 @@ cmd_uninstall() {
   rm -f "${HOME}/.local/bin/qwen4"
   rm -rf "${HOME}/.config/qwen4-mac"
   echo "CLI and config removed."
+  if [ -f "$LAUNCH_DAEMON" ]; then
+    echo "Optional: to also remove the Metal wired memory LaunchDaemon, run:"
+    echo "  sudo rm -f \"$LAUNCH_DAEMON\" && sudo sysctl -w iogpu.wired_limit_mb=0"
+  fi
   if [ -d "$MODEL_DIR" ]; then
     echo "Model files are kept at: $MODEL_DIR"
     echo "To also free disk space (~23.4 GB), run:"
@@ -247,10 +328,11 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K context)
 
 Usage:
-  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--port N] [--no-thinking]
+  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--no-thinking]
+  qwen4 boost     # Unlock Metal GPU wired memory (-ngl 99 + fused MoE top-k + 80K ctx on 16GB Macs)
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -263,6 +345,7 @@ EOF
 
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
+  boost) cmd_boost ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   bench) cmd_bench ;;
