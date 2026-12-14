@@ -2,11 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** at **47–49 tok/s** decode speed (**86–105 tok/s** prefill) with an **81,920 (`80K`) context window**, **~12.1 GB** physical RAM (RSS), LAN-ready OpenAI `/v1` API, and zero OOM.
+Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** at **42–46 tok/s** decode speed (**up to 248 tok/s** prefill at 8.8K context) with an **81,920 (`80K`) context window**, **~11.6 GB** physical RAM (RSS), LAN-ready OpenAI `/v1` API, and zero OOM.
 
-Benchmarked on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, and 3-step MTP speculative decoding.
+Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, 3-step MTP speculative decoding (74–80% acceptance), and the Heretic-v3 Uncensored LoRA active.
 
-![Benchmark on Apple M2 Pro 16GB](assets/benchmark-en.png)
+![Benchmark on Apple M4 16GB — Turbo Mode](assets/benchmark-en.png)
 
 ## One-Line Install & Start
 
@@ -51,6 +51,7 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
 | **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
+| **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
 
 ## Uncensored Mode (`Heretic-v3` LoRA — Zero Re-Download, Zero IQ Loss)
 

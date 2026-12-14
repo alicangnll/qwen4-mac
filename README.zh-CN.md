@@ -2,11 +2,11 @@
 
 [English](README.md) | **简体中文**
 
-一条命令在 **16 GB 统一内存 Apple Silicon Mac** 上本地跑通 **Qwen4-35B-A3B** —— 实测 **22.5 tok/s**，物理内存仅占 **9.01 GB（56.3%）**，零 OOM。
+一条命令在 **16 GB 统一内存 Apple Silicon Mac** 上本地跑通 **Qwen4-35B-A3B** —— Turbo 模式实测 **42–46 tok/s** 生成（8.8K 上下文下 prefill 高达 **248 tok/s**），物理内存仅占 **~11.6 GB**，零 OOM。
 
-实测环境：**Apple M2 Pro（10 核 CPU / 16 核 GPU / 16 GB 统一内存）**，使用 `llama.cpp` + Unsloth `UD-IQ2_XXS` 动态量化版，将 20.5B 的 Engram 嵌入表放到 NVMe SSD 按需读取，并开启内置 MTP 投机解码。
+实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用 `llama.cpp` + Unsloth `UD-IQ2_XXS` 动态量化版，全 40 层 Metal GPU 卸载（`-ngl 99`），20.5B 的 Engram 嵌入表放到 NVMe SSD 按需读取，开启 3 步 MTP 投机解码（接受率 74–80%）与 Heretic-v3 无审查 LoRA。
 
-![Apple M2 Pro 16GB 实测数据](assets/benchmark.png)
+![Apple M4 16GB Turbo 模式实测数据](assets/benchmark.png)
 
 ## 一条命令安装并启动
 
