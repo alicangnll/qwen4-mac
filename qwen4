@@ -7,8 +7,10 @@ set -euo pipefail
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
+TUNNEL_PID_FILE="${HOME}/.config/qwen4-mac/tunnel.pid"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
 PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
+TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
@@ -29,6 +31,10 @@ AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-qwen4-35b-a3b}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
+TUNNEL="${TUNNEL:-off}"
+TUNNEL_MODE="${TUNNEL_MODE:-quick}"
+TUNNEL_TOKEN="${TUNNEL_TOKEN:-}"
+TUNNEL_HOSTNAME="${TUNNEL_HOSTNAME:-}"
 
 if [ -f "$CONFIG_FILE" ]; then
   # shellcheck disable=SC1090
@@ -117,6 +123,173 @@ health_host() {
   else
     echo "$HOST"
   fi
+}
+
+ensure_cloudflared() {
+  if ! command -v cloudflared >/dev/null 2>&1; then
+    echo "Error: cloudflared not found. Install it with: brew install cloudflared" >&2
+    return 1
+  fi
+  return 0
+}
+
+is_tunnel_running() {
+  if [ -f "$TUNNEL_PID_FILE" ]; then
+    local tpid
+    tpid=$(cat "$TUNNEL_PID_FILE" 2>/dev/null || true)
+    if [ -n "$tpid" ] && kill -0 "$tpid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+tunnel_public_url() {
+  if [ "${TUNNEL_MODE:-quick}" = "token" ]; then
+    if [ -n "${TUNNEL_HOSTNAME:-}" ]; then
+      echo "https://${TUNNEL_HOSTNAME}"
+    fi
+    return 0
+  fi
+  if [ -f "$TUNNEL_LOG_FILE" ]; then
+    grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$TUNNEL_LOG_FILE" | head -n 1
+  fi
+}
+
+start_tunnel() {
+  ensure_cloudflared || return 1
+  mkdir -p "$(dirname "$TUNNEL_PID_FILE")"
+  : >"$TUNNEL_LOG_FILE"
+  if is_tunnel_running; then
+    echo "Cloudflare tunnel already running (PID $(cat "$TUNNEL_PID_FILE"))."
+    return 0
+  fi
+  if [ "${TUNNEL_MODE:-quick}" = "token" ]; then
+    if [ -z "${TUNNEL_TOKEN:-}" ]; then
+      echo "Error: TUNNEL_TOKEN is empty. Provide one with: qwen4 tunnel token <token>" >&2
+      return 1
+    fi
+    echo "Starting Cloudflare named tunnel (token auth)..."
+    nohup cloudflared tunnel run --token "$TUNNEL_TOKEN" >"$TUNNEL_LOG_FILE" 2>&1 &
+  else
+    echo "Starting Cloudflare quick tunnel -> http://127.0.0.1:${PORT} ..."
+    nohup cloudflared tunnel --url "http://127.0.0.1:${PORT}" >"$TUNNEL_LOG_FILE" 2>&1 &
+  fi
+  local tpid=$!
+  echo "$tpid" >"$TUNNEL_PID_FILE"
+  local waited=0 url=""
+  while [ "$waited" -lt 20 ]; do
+    url=$(tunnel_public_url)
+    [ -n "$url" ] && break
+    if ! kill -0 "$tpid" 2>/dev/null; then
+      echo "cloudflared exited unexpectedly. Check log: $TUNNEL_LOG_FILE" >&2
+      tail -n 15 "$TUNNEL_LOG_FILE" >&2 || true
+      rm -f "$TUNNEL_PID_FILE"
+      return 1
+    fi
+    sleep 1
+    waited=$(( waited + 1 ))
+  done
+  if [ -n "$url" ]; then
+    echo "Tunnel public URL: ${url}"
+  else
+    echo "Tunnel starting... public URL will appear in: $TUNNEL_LOG_FILE"
+  fi
+  return 0
+}
+
+stop_tunnel() {
+  if is_tunnel_running; then
+    local tpid
+    tpid=$(cat "$TUNNEL_PID_FILE")
+    kill "$tpid" 2>/dev/null || true
+    echo "Cloudflare tunnel stopped (PID $tpid)."
+  else
+    rm -f "$TUNNEL_PID_FILE"
+  fi
+}
+
+cmd_tunnel() {
+  local sub="${1:-status}"
+  case "$sub" in
+    on)
+      set_config_kv "TUNNEL" "on"
+      set_config_kv "TUNNEL_MODE" "quick"
+      TUNNEL="on"
+      TUNNEL_MODE="quick"
+      echo "TUNNEL=on saved (quick mode: random *.trycloudflare.com hostname)."
+      if is_running; then
+        start_tunnel || return 1
+      else
+        echo "Tunnel will auto-start on next: qwen4 start -d"
+      fi
+      ;;
+    off)
+      set_config_kv "TUNNEL" "off"
+      TUNNEL="off"
+      stop_tunnel
+      ;;
+    token)
+      local tok="${2:-}"
+      if [ -z "$tok" ]; then
+        echo "Usage: qwen4 tunnel token <cloudflare-tunnel-token>" >&2
+        return 1
+      fi
+      set_config_kv "TUNNEL_TOKEN" "$tok"
+      set_config_kv "TUNNEL_MODE" "token"
+      set_config_kv "TUNNEL" "on"
+      TUNNEL_TOKEN="$tok"
+      TUNNEL_MODE="token"
+      TUNNEL="on"
+      echo "Named tunnel token saved (mode=token, TUNNEL=on)."
+      echo "In Cloudflare Zero Trust -> Networks -> Tunnels: create a tunnel, copy its token here," >&2
+      echo "then set a Public Hostname pointing to http://127.0.0.1:${PORT} (or 'qwen4 tunnel hostname <host>')."
+      if is_running; then
+        start_tunnel
+      fi
+      ;;
+    hostname)
+      local h="${2:-}"
+      if [ -z "$h" ]; then
+        echo "Usage: qwen4 tunnel hostname <your.domain.com>" >&2
+        return 1
+      fi
+      set_config_kv "TUNNEL_HOSTNAME" "$h"
+      TUNNEL_HOSTNAME="$h"
+      echo "Hostname set to https://${h} (used by 'qwen4 tunnel url' and 'qwen4 tunnel status')." >&2
+      echo "Cloudflare Zero Trust -> Tunnels -> your tunnel -> Public Hostname: ${h} -> http://127.0.0.1:${PORT}" >&2
+      ;;
+    url)
+      local u
+      u=$(tunnel_public_url)
+      if [ -n "$u" ]; then
+        echo "$u"
+      else
+        echo "No public URL yet (tunnel: $(is_tunnel_running && echo RUNNING || echo STOPPED), mode: ${TUNNEL_MODE:-quick})." >&2
+        return 1
+      fi
+      ;;
+    status)
+      echo "Tunnel:     $([ "$TUNNEL" = "on" ] && echo ENABLED || echo DISABLED)"
+      echo "Mode:       ${TUNNEL_MODE:-quick}"
+      if is_tunnel_running; then
+        echo "Process:    RUNNING (PID $(cat "$TUNNEL_PID_FILE"))"
+        local u
+        u=$(tunnel_public_url)
+        [ -n "$u" ] && echo "Public URL: ${u}"
+      else
+        echo "Process:    STOPPED"
+      fi
+      if [ "${TUNNEL_MODE:-quick}" = "token" ]; then
+        echo "Hostname:   ${TUNNEL_HOSTNAME:-<not set — use: qwen4 tunnel hostname <host>>}"
+      fi
+      echo "Log:        ${TUNNEL_LOG_FILE}"
+      ;;
+    *)
+      echo "Usage: qwen4 tunnel [on | off | token <token> | hostname <host> | url | status]" >&2
+      return 1
+      ;;
+  esac
 }
 
 check_16gb_metal_guard() {
@@ -942,6 +1115,15 @@ cmd_start() {
         echo "  Uncensored: ${UNCENSORED}"
         echo "  Auth:       ${auth_label}"
         echo "  Log:        ${LOG_FILE}"
+        if [ "$TUNNEL" = "on" ]; then
+          if start_tunnel; then
+            local turl
+            turl=$(tunnel_public_url)
+            echo "  Public:     ${turl:-https://${TUNNEL_HOSTNAME:-<set hostname: qwen4 tunnel hostname>}}"
+          else
+            echo "  Public:     tunnel failed to start (check log: ${TUNNEL_LOG_FILE})"
+          fi
+        fi
         return 0
       fi
       printf "."
@@ -963,15 +1145,25 @@ cmd_start() {
       local pid=$!
       echo "$pid" >"$PID_FILE"
       start_auth_proxy "$HOST" "$PORT" "$bport" "$pid"
+      if [ "$TUNNEL" = "on" ]; then
+        start_tunnel || true
+      fi
       trap 'cmd_stop' INT TERM EXIT
       wait "$pid"
     else
+      if [ "$TUNNEL" = "on" ]; then
+        start_tunnel || true
+      fi
       exec "${CMD[@]}"
     fi
   fi
 }
 
 cmd_stop() {
+  if [ "$TUNNEL" = "on" ] || is_tunnel_running; then
+    stop_tunnel
+  fi
+
   if is_proxy_running; then
     local ppid
     ppid=$(cat "$PROXY_PID_FILE")
@@ -1032,6 +1224,15 @@ cmd_status() {
     else
       echo "Auth:       DISABLED"
     fi
+    if is_tunnel_running; then
+      local turl
+      turl=$(tunnel_public_url)
+      echo "Tunnel:     RUNNING (${TUNNEL_MODE:-quick})${turl:+ | ${turl}}"
+    elif [ "$TUNNEL" = "on" ]; then
+      echo "Tunnel:     ENABLED (not running — start with: qwen4 tunnel on)"
+    else
+      echo "Tunnel:     DISABLED"
+    fi
     if [ -n "$pid" ]; then
       local rss_kb rss_gb mem_pct
       rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
@@ -1046,6 +1247,11 @@ cmd_status() {
       echo "Auth:       ENABLED (user: ${AUTH_USER})"
     else
       echo "Auth:       DISABLED"
+    fi
+    if [ "$TUNNEL" = "on" ]; then
+      echo "Tunnel:     ENABLED (${TUNNEL_MODE:-quick})"
+    else
+      echo "Tunnel:     DISABLED"
     fi
     echo "Start:      qwen4 start -d"
   fi
@@ -1133,6 +1339,12 @@ Usage:
   qwen4 auth off                    # Disable WebUI & API authentication
   qwen4 auth status                 # Show current authentication state
   qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)
+  qwen4 tunnel on                   # Expose via Cloudflare quick tunnel (random *.trycloudflare.com URL)
+  qwen4 tunnel off                  # Disable & stop the tunnel
+  qwen4 tunnel token <token>        # Use a named Cloudflare tunnel (token auth, stable hostname)
+  qwen4 tunnel hostname <host>      # Set public hostname for named tunnel mode
+  qwen4 tunnel url                  # Print current public tunnel URL
+  qwen4 tunnel status               # Show tunnel state
   qwen4 boost                       # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
   qwen4 stop
   qwen4 status
@@ -1148,6 +1360,7 @@ case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
   auth) shift; cmd_auth "$@" ;;
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
+  tunnel) shift; cmd_tunnel "${1:-status}" "${@:2}" ;;
   boost) cmd_boost ;;
   stop) cmd_stop ;;
   status) cmd_status ;;

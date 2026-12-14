@@ -83,6 +83,31 @@ How it works:
 - **Modern Web Login UI (`http://<mac-ip>:8080`)**: Displays a zero-fingerprint glassmorphic dark login card (no model/hardware disclosure prior to login, show/hide password toggle, and `/auth/logout` route) and issues an HMAC-SHA256 signed `HttpOnly; SameSite=Lax` session cookie.
 - **OpenAI `/v1` API clients (Orca, Pi, Cursor, OpenCode, Codex, `curl`)**: Accepts Bearer token format (`apiKey: "<user>:<password>"` / `Authorization: Bearer <user>:<password>`), `X-API-Key`, and HTTP Basic Auth (`-u <user>:<password>`).
 
+## Cloudflare Tunnel (Public HTTPS Access from Anywhere)
+
+Expose your local Qwen4 server to the internet over HTTPS with Cloudflare's `cloudflared` — no port forwarding, no router config:
+
+```bash
+qwen4 tunnel on                # Quick tunnel: random https://<slug>.trycloudflare.com URL
+qwen4 tunnel url               # Print the current public URL
+qwen4 tunnel off               # Stop and disable the tunnel
+qwen4 tunnel status            # Show tunnel state (running / stopped / URL)
+```
+
+The tunnel targets `http://127.0.0.1:8080` (the auth proxy when auth is enabled), so your login screen and `/v1` API stay protected even when exposed publicly. Tunnels auto-start with `qwen4 start -d` once enabled.
+
+### Stable hostname (named tunnel)
+
+Quick tunnels get a new random URL on every restart. For a permanent domain, create a tunnel in [Cloudflare Zero Trust → Networks → Tunnels](https://one.cloudflare.com), copy its token, and:
+
+```bash
+qwen4 tunnel token <your-token>            # Save token, switch to named tunnel mode
+qwen4 tunnel hostname ai.example.com       # Point the Public Hostname at this domain
+# Then in Cloudflare: Tunnels → your tunnel → Public Hostname → ai.example.com → http://127.0.0.1:8080
+```
+
+`cloudflared` is installed automatically by `install.sh` (or install manually: `brew install cloudflared`).
+
 ## Daily CLI Commands
 
 ```bash
@@ -92,6 +117,7 @@ qwen4 auth show                # Display current username, random password, and 
 qwen4 auth set <user> [pass]   # Set custom username (omit pass to auto-generate random)
 qwen4 auth off                 # Disable WebUI & API authentication
 qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
+qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (HTTPS)
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost                    # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage

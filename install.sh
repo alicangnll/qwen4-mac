@@ -170,6 +170,14 @@ if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
 fi
 ok "llama-server ready: $(llama-server --version 2>&1 | head -n 1)"
 
+# 5b. Install cloudflared (optional, for 'qwen4 tunnel' Cloudflare Tunnel support)
+if ! command -v cloudflared >/dev/null 2>&1; then
+  say "Installing cloudflared via Homebrew (for 'qwen4 tunnel' / public URL support)..."
+  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install cloudflared || warn "cloudflared install failed (you can install it later: brew install cloudflared)"
+else
+  ok "cloudflared already installed ($(cloudflared --version 2>&1 | head -n 1))"
+fi
+
 # 6. Download both GGUF shards in parallel (resumable)
 mkdir -p "$MODEL_DIR"
 URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
