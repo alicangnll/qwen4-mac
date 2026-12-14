@@ -13,6 +13,7 @@ set -euo pipefail
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (MTP speculative draft depth)
 #   UNCENSORED=on                 (optional: download & attach 190 MB Heretic-v3 Uncensored LoRA; default off)
+#   AUTH_USER=admin AUTH_PASS=... (optional: protect WebUI with Basic Auth & /v1 API with user:pass)
 #   BOOST=1                       (unlock iogpu.wired_limit_mb=14336 on 16GB Macs for -ngl 99 + 80K; set BOOST=0 to skip sudo)
 #   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads)
 #   NO_START=1                    (install & download only, do not start server)
@@ -122,6 +123,8 @@ MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 UNCENSORED="${UNCENSORED:-off}"
+AUTH_USER="${AUTH_USER:-}"
+AUTH_PASS="${AUTH_PASS:-}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 
 ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
@@ -208,8 +211,11 @@ MTP="${MTP}"
 MTP_MAX="${MTP_MAX}"
 REASONING_PRESERVE="${REASONING_PRESERVE}"
 UNCENSORED="${UNCENSORED}"
+AUTH_USER="${AUTH_USER}"
+AUTH_PASS="${AUTH_PASS}"
 ALIAS="qwen4-35b-a3b"
 EOF
+chmod 600 "${CONF_DIR}/config.env"
 
 ok "Installed CLI to ${BIN_DIR}/qwen4"
 ok "Saved config to ${CONF_DIR}/config.env"
@@ -235,8 +241,9 @@ echo ""
 echo ""
 say "All set! Quick commands:"
 echo "  qwen4 status      # check RAM usage, Metal wired limit, and server health"
-echo "  qwen4 bench              # run a built-in tok/s benchmark"
-echo "  qwen4 uncensored on|off  # hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)"
-echo "  qwen4 boost              # unlock Metal wired limit (-ngl 99 on 16GB Macs)"
+echo "  qwen4 bench                  # run a built-in tok/s benchmark"
+echo "  qwen4 auth set <user> <pass> # protect WebUI & /v1 API with username/password"
+echo "  qwen4 uncensored on|off      # hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)"
+echo "  qwen4 boost                  # unlock Metal wired limit (-ngl 99 on 16GB Macs)"
 echo "  qwen4 stop        # stop background server"
 echo "  qwen4 uninstall   # cleanly remove CLI & config"

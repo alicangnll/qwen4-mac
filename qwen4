@@ -6,7 +6,9 @@ set -euo pipefail
 
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
+PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
+PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
@@ -23,6 +25,8 @@ MTP_MAX="${MTP_MAX:-3}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 UNCENSORED="${UNCENSORED:-off}"
 LORA_FILE="${LORA_FILE:-}"
+AUTH_USER="${AUTH_USER:-}"
+AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-qwen4-35b-a3b}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -34,6 +38,40 @@ fi
 SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
 DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
+
+auth_enabled() {
+  [ -n "${AUTH_USER:-}" ] && [ -n "${AUTH_PASS:-}" ]
+}
+
+backend_port() {
+  if auth_enabled; then
+    echo "$(( PORT + 10000 ))"
+  else
+    echo "$PORT"
+  fi
+}
+
+backend_host() {
+  if auth_enabled; then
+    echo "127.0.0.1"
+  else
+    echo "$HOST"
+  fi
+}
+
+curl_auth_args() {
+  if auth_enabled; then
+    printf '%s\0%s' "-u" "${AUTH_USER}:${AUTH_PASS}"
+  fi
+}
+
+api_curl() {
+  if auth_enabled; then
+    curl -u "${AUTH_USER}:${AUTH_PASS}" "$@"
+  else
+    curl "$@"
+  fi
+}
 
 ensure_llama_server() {
   if ! command -v llama-server >/dev/null 2>&1; then
@@ -57,6 +95,17 @@ is_running() {
   if [ -f "$PID_FILE" ]; then
     local pid
     pid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+is_proxy_running() {
+  if [ -f "$PROXY_PID_FILE" ]; then
+    local pid
+    pid=$(cat "$PROXY_PID_FILE" 2>/dev/null || true)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       return 0
     fi
@@ -95,6 +144,9 @@ check_16gb_metal_guard() {
 }
 
 build_cmd() {
+  local bhost bport
+  bhost=$(backend_host)
+  bport=$(backend_port)
   CMD=(
     llama-server
     -m "$SHARD1"
@@ -108,9 +160,12 @@ build_cmd() {
     -ctk q8_0
     -ctv q8_0
     --alias "$ALIAS"
-    --host "$HOST"
-    --port "$PORT"
+    --host "$bhost"
+    --port "$bport"
   )
+  if auth_enabled && [ -n "${INTERNAL_API_KEY:-}" ]; then
+    CMD+=(--api-key "$INTERNAL_API_KEY")
+  fi
   if [ "$MTP" = "on" ]; then
     CMD+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_MAX")
   fi
@@ -127,14 +182,232 @@ build_cmd() {
   fi
 }
 
+start_auth_proxy() {
+  local listen_host="$1" listen_port="$2" target_port="$3" backend_pid="$4"
+  QWEN4_AUTH_USER="$AUTH_USER" \
+  QWEN4_AUTH_PASS="$AUTH_PASS" \
+  QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY" \
+  nohup python3 - "$listen_host" "$listen_port" "$target_port" "$backend_pid" >"$PROXY_LOG_FILE" 2>&1 <<'PY' &
+import asyncio, base64, hmac, os, socket, sys
+
+LISTEN_HOST = sys.argv[1]
+LISTEN_PORT = int(sys.argv[2])
+TARGET_PORT = int(sys.argv[3])
+BACKEND_PID = int(sys.argv[4])
+
+USER = os.environ["QWEN4_AUTH_USER"]
+PASS = os.environ["QWEN4_AUTH_PASS"]
+INTERNAL_KEY = os.environ["QWEN4_INTERNAL_KEY"]
+
+CRED_PLAIN = f"{USER}:{PASS}"
+CRED_B64 = base64.b64encode(CRED_PLAIN.encode("utf-8")).decode("ascii")
+
+UNAUTH_BODY = b'{"error":{"message":"Authentication required (user:pass)","code":401}}'
+UNAUTH_RESP = (
+    b"HTTP/1.1 401 Unauthorized\r\n"
+    b'WWW-Authenticate: Basic realm="Qwen4 WebUI & API", charset="UTF-8"\r\n'
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Access-Control-Allow-Origin: *\r\n"
+    + f"Content-Length: {len(UNAUTH_BODY)}\r\n".encode("ascii")
+    + b"Connection: close\r\n\r\n"
+    + UNAUTH_BODY
+)
+
+OPTIONS_RESP = (
+    b"HTTP/1.1 204 No Content\r\n"
+    b"Access-Control-Allow-Origin: *\r\n"
+    b"Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+    b"Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key, Accept\r\n"
+    b"Access-Control-Max-Age: 86400\r\n"
+    b"Content-Length: 0\r\n"
+    b"Connection: close\r\n\r\n"
+)
+
+def set_nodelay(writer):
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+def check_auth(headers_dict):
+    auth = headers_dict.get("authorization", "").strip()
+    xkey = headers_dict.get("x-api-key", "").strip()
+    if auth:
+        parts = auth.split(None, 1)
+        if len(parts) == 2:
+            scheme, token = parts[0].lower(), parts[1].strip()
+            if scheme == "basic":
+                return hmac.compare_digest(token, CRED_B64)
+            if scheme == "bearer":
+                return hmac.compare_digest(token, CRED_PLAIN) or hmac.compare_digest(token, CRED_B64)
+    if xkey:
+        return hmac.compare_digest(xkey, CRED_PLAIN) or hmac.compare_digest(xkey, CRED_B64)
+    return False
+
+async def pipe(reader, writer):
+    try:
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                break
+            writer.write(chunk)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+async def handle_client(c_reader, c_writer):
+    set_nodelay(c_writer)
+    b_writer = None
+    try:
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = await asyncio.wait_for(c_reader.read(16384), timeout=30.0)
+            if not chunk:
+                c_writer.close()
+                return
+            buf += chunk
+            if len(buf) > 131072:
+                c_writer.close()
+                return
+
+        head_bytes, rest = buf.split(b"\r\n\r\n", 1)
+        lines = head_bytes.decode("latin-1").split("\r\n")
+        req_line = lines[0]
+        method = req_line.split(" ", 1)[0].upper()
+
+        if method == "OPTIONS":
+            c_writer.write(OPTIONS_RESP)
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        headers_dict = {}
+        kept_headers = []
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                kl = k.strip().lower()
+                headers_dict[kl] = v.strip()
+                if kl not in ("authorization", "x-api-key", "connection"):
+                    kept_headers.append(line)
+
+        if not check_auth(headers_dict):
+            c_writer.write(UNAUTH_RESP)
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        b_reader, b_writer = await asyncio.open_connection("127.0.0.1", TARGET_PORT)
+        set_nodelay(b_writer)
+
+        kept_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
+        kept_headers.append("Connection: close")
+        rebuilt = (req_line + "\r\n" + "\r\n".join(kept_headers) + "\r\n\r\n").encode("latin-1") + rest
+        b_writer.write(rebuilt)
+        await b_writer.drain()
+
+        await asyncio.gather(pipe(c_reader, b_writer), pipe(b_reader, c_writer))
+    except Exception:
+        try:
+            c_writer.close()
+        except Exception:
+            pass
+        if b_writer is not None:
+            try:
+                b_writer.close()
+            except Exception:
+                pass
+
+async def watchdog(server):
+    while True:
+        await asyncio.sleep(2.0)
+        try:
+            os.kill(BACKEND_PID, 0)
+        except OSError:
+            server.close()
+            os._exit(0)
+
+async def main():
+    server = await asyncio.start_server(handle_client, LISTEN_HOST, LISTEN_PORT, backlog=128)
+    asyncio.create_task(watchdog(server))
+    async with server:
+        await server.serve_forever()
+
+asyncio.run(main())
+PY
+  local proxy_pid=$!
+  echo "$proxy_pid" >"$PROXY_PID_FILE"
+}
+
 set_config_kv() {
   local key="$1" val="$2"
   mkdir -p "$(dirname "$CONFIG_FILE")"
-  if [ -f "$CONFIG_FILE" ] && grep -q "^${key}=" "$CONFIG_FILE"; then
-    sed -i "" "s|^${key}=.*|${key}=\"${val}\"|" "$CONFIG_FILE"
+  touch "$CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE"
+  if grep -q "^${key}=" "$CONFIG_FILE"; then
+    awk -v k="$key" -v v="$val" 'BEGIN{FS=OFS="="} $1==k {$0=k"=\""v"\""} {print}' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
+    mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
   else
-    echo "${key}=\"${val}\"" >> "$CONFIG_FILE"
+    printf '%s="%s"\n' "$key" "$val" >> "$CONFIG_FILE"
   fi
+}
+
+cmd_auth() {
+  local sub="${1:-status}"
+  case "$sub" in
+    set)
+      local u="${2:-}" p="${3:-}"
+      if [ -z "$u" ] || [ -z "$p" ]; then
+        echo "Usage: qwen4 auth set <username> <password>" >&2
+        exit 1
+      fi
+      set_config_kv "AUTH_USER" "$u"
+      set_config_kv "AUTH_PASS" "$p"
+      AUTH_USER="$u"
+      AUTH_PASS="$p"
+      echo "Saved WebUI & API credentials for user '${u}' in ${CONFIG_FILE} (mode 600)."
+      echo "  - Browser WebUI: prompts for Username '${u}' & Password"
+      echo "  - OpenAI /v1 API: Basic Auth (-u ${u}:<pass>) or Bearer API Key '${u}:<pass>'"
+      if is_running; then
+        echo "Restarting server to enforce authentication..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    off|disable)
+      set_config_kv "AUTH_USER" ""
+      set_config_kv "AUTH_PASS" ""
+      AUTH_USER=""
+      AUTH_PASS=""
+      echo "Authentication disabled in ${CONFIG_FILE}."
+      if is_running; then
+        echo "Restarting server without authentication..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    status)
+      if auth_enabled; then
+        echo "Auth: ENABLED (user: ${AUTH_USER})"
+        echo "  - WebUI login: HTTP Basic Auth (${AUTH_USER} / ********)"
+        echo "  - OpenAI API:  apiKey = \"${AUTH_USER}:<password>\" or Basic Auth"
+      else
+        echo "Auth: DISABLED (open access on ${HOST}:${PORT})"
+      fi
+      ;;
+    *)
+      echo "Usage: qwen4 auth [set <user> <pass> | off | status]" >&2
+      exit 1
+      ;;
+  esac
 }
 
 cmd_uncensored() {
@@ -146,10 +419,10 @@ cmd_uncensored() {
       ensure_heretic_lora
       set_config_kv "UNCENSORED" "on"
       UNCENSORED="on"
-      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        adapters=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
         if echo "$adapters" | grep -q '"id":0'; then
-          curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
+          api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":1.0}]' >/dev/null
           echo "Uncensored mode ENABLED live (Heretic-v3 LoRA scale=1.0, zero restart)."
@@ -165,10 +438,10 @@ cmd_uncensored() {
     off)
       set_config_kv "UNCENSORED" "off"
       UNCENSORED="off"
-      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        adapters=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
         if echo "$adapters" | grep -q '"id":0'; then
-          curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
+          api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":0.0}]' >/dev/null
           echo "Uncensored mode DISABLED live (Heretic-v3 LoRA scale=0.0, zero restart)."
@@ -178,8 +451,8 @@ cmd_uncensored() {
       echo "Uncensored mode saved (UNCENSORED=off)."
       ;;
     status)
-      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
+      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
       else
         echo "Config UNCENSORED=${UNCENSORED} (LoRA: ${LORA_PATH})"
       fi
@@ -236,6 +509,11 @@ cmd_start() {
       --host) HOST="$2"; shift ;;
       --port|-p) PORT="$2"; shift ;;
       --mtp-max) MTP_MAX="$2"; shift ;;
+      --auth)
+        AUTH_USER="${2%%:*}"
+        AUTH_PASS="${2#*:}"
+        shift
+        ;;
       --uncensored) UNCENSORED="on" ;;
       --censored) UNCENSORED="off" ;;
       --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0" ;;
@@ -258,32 +536,48 @@ cmd_start() {
 
   check_16gb_metal_guard
   mkdir -p "$(dirname "$PID_FILE")"
+
+  INTERNAL_API_KEY=""
+  if auth_enabled; then
+    INTERNAL_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+  fi
+
   build_cmd
 
-  local hhost
+  local hhost bport auth_label="off"
   hhost=$(health_host)
+  bport=$(backend_port)
+  if auth_enabled; then
+    auth_label="on (user=${AUTH_USER})"
+  fi
 
-  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED})..."
+  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, auth=${auth_label})..."
   if [ "$daemon" -eq 1 ]; then
     nohup "${CMD[@]}" >"$LOG_FILE" 2>&1 &
     local pid=$!
     echo "$pid" >"$PID_FILE"
+
+    if auth_enabled; then
+      start_auth_proxy "$HOST" "$PORT" "$bport" "$pid"
+    fi
+
     printf "Waiting for http://%s:%s/health " "$hhost" "$PORT"
     for _ in $(seq 1 40); do
       if ! kill -0 "$pid" 2>/dev/null; then
         echo ""
         echo "Server exited unexpectedly. Check log: $LOG_FILE" >&2
         tail -n 20 "$LOG_FILE" >&2 || true
-        rm -f "$PID_FILE"
+        cmd_stop >/dev/null 2>&1 || true
         exit 1
       fi
-      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         echo " ready!"
         echo ""
         echo "  Web UI:     http://${HOST}:${PORT}"
         echo "  OpenAI API: http://${HOST}:${PORT}/v1"
         echo "  Model ID:   ${ALIAS}"
         echo "  Uncensored: ${UNCENSORED}"
+        echo "  Auth:       ${auth_label}"
         echo "  Log:        ${LOG_FILE}"
         return 0
       fi
@@ -292,18 +586,38 @@ cmd_start() {
     done
     echo ""
     echo "Timed out waiting for server. Check log: $LOG_FILE" >&2
+    cmd_stop >/dev/null 2>&1 || true
     exit 1
   else
     echo "  Web UI:     http://${HOST}:${PORT}"
     echo "  OpenAI API: http://${HOST}:${PORT}/v1"
     echo "  Model ID:   ${ALIAS}"
     echo "  Uncensored: ${UNCENSORED}"
+    echo "  Auth:       ${auth_label}"
     echo "Press Ctrl+C to stop."
-    exec "${CMD[@]}"
+    if auth_enabled; then
+      "${CMD[@]}" &
+      local pid=$!
+      echo "$pid" >"$PID_FILE"
+      start_auth_proxy "$HOST" "$PORT" "$bport" "$pid"
+      trap 'cmd_stop' INT TERM EXIT
+      wait "$pid"
+    else
+      exec "${CMD[@]}"
+    fi
   fi
 }
 
 cmd_stop() {
+  if is_proxy_running; then
+    local ppid
+    ppid=$(cat "$PROXY_PID_FILE")
+    kill "$ppid" 2>/dev/null || true
+    rm -f "$PROXY_PID_FILE"
+  else
+    rm -f "$PROXY_PID_FILE"
+  fi
+
   if is_running; then
     local pid
     pid=$(cat "$PID_FILE")
@@ -337,8 +651,8 @@ cmd_status() {
     pid=$(pgrep -f "llama-server.*Qwen4-35B-A3B" | head -n 1 || true)
   fi
 
-  if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-    lora_info=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+  if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+    lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
     echo "Status:     RUNNING"
     echo "Web UI:     http://${HOST}:${PORT}"
     echo "API:        http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
@@ -350,6 +664,11 @@ cmd_status() {
     else
       echo "Uncensored: OFF"
     fi
+    if auth_enabled; then
+      echo "Auth:       ENABLED (user: ${AUTH_USER} | WebUI Basic Auth + API Bearer '${AUTH_USER}:<pass>')"
+    else
+      echo "Auth:       DISABLED"
+    fi
     if [ -n "$pid" ]; then
       local rss_kb rss_gb mem_pct
       rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
@@ -360,21 +679,30 @@ cmd_status() {
   else
     echo "Status:     STOPPED"
     echo "Config:     ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, wired_limit=${wired_mb} MB"
+    if auth_enabled; then
+      echo "Auth:       ENABLED (user: ${AUTH_USER})"
+    else
+      echo "Auth:       DISABLED"
+    fi
     echo "Start:      qwen4 start -d"
   fi
 }
 
 cmd_bench() {
-  local hhost
+  local hhost auth_pair=""
   hhost=$(health_host)
-  if ! curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+  if auth_enabled; then
+    auth_pair="${AUTH_USER}:${AUTH_PASS}"
+  fi
+  if ! api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
     echo "Server is not running on http://${HOST}:${PORT}. Start it first with: qwen4 start -d" >&2
     exit 1
   fi
   echo "Running quick benchmark against http://${hhost}:${PORT}/v1/chat/completions ..."
-  python3 - "$hhost" "$PORT" "$ALIAS" <<'PY'
-import json, sys, time, urllib.request
+  QWEN4_BENCH_AUTH="$auth_pair" python3 - "$hhost" "$PORT" "$ALIAS" <<'PY'
+import base64, json, os, sys, time, urllib.request
 host, port, model = sys.argv[1], sys.argv[2], sys.argv[3]
+auth_pair = os.environ.get("QWEN4_BENCH_AUTH", "")
 body = {
     "model": model,
     "messages": [{"role": "user", "content": "用 Python 写一个支持 TTL 过期时间的 LRU 缓存类（不超过 35 行），并给 2 行示例。"}],
@@ -382,10 +710,13 @@ body = {
     "temperature": 0.6,
     "chat_template_kwargs": {"enable_thinking": False},
 }
+headers = {"Content-Type": "application/json"}
+if auth_pair:
+    headers["Authorization"] = f"Bearer {auth_pair}"
 req = urllib.request.Request(
     f"http://{host}:{port}/v1/chat/completions",
     data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json"},
+    headers=headers,
 )
 t0 = time.perf_counter()
 with urllib.request.urlopen(req, timeout=180) as r:
@@ -429,12 +760,15 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + Uncensored Heretic-v3 LoRA)
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Uncensored + Auth)
 
 Usage:
-  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--uncensored|--censored] [--no-thinking]
-  qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB, zero IQ loss)
-  qwen4 boost                       # Unlock Metal GPU wired memory (-ngl 99 + fused MoE top-k on 16GB Macs)
+  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
+  qwen4 auth set <user> <pass>      # Enable username/password auth for both WebUI & OpenAI /v1 API
+  qwen4 auth off                    # Disable WebUI & API authentication
+  qwen4 auth status                 # Show current authentication state
+  qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)
+  qwen4 boost                       # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -447,6 +781,7 @@ EOF
 
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
+  auth) shift; cmd_auth "$@" ;;
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
   boost) cmd_boost ;;
   stop) cmd_stop ;;

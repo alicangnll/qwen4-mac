@@ -66,10 +66,27 @@ qwen4 uncensored off     # Hot-disables LoRA (scale=0.0) in 5ms without restarti
 qwen4 uncensored status  # Inspect active LoRA adapter state
 ```
 
+## WebUI & OpenAI `/v1` API Authentication (`user:pass`)
+
+When exposing `qwen4` across your LAN (`0.0.0.0:8080`), enable built-in zero-dependency `user:pass` authentication:
+
+```bash
+qwen4 auth set admin myStrongPass123   # Lock WebUI & /v1 API and restart automatically
+qwen4 auth status                      # Check current auth state
+qwen4 auth off                         # Disable authentication
+```
+
+How it works:
+- **`llama-server` isolation**: Binds `llama-server` exclusively to `127.0.0.1:<internal_port>` with a random per-boot 192-bit internal API key so the backend port cannot be bypassed over LAN.
+- **Browser WebUI (`http://<mac-ip>:8080`)**: Prompts with a native HTTP Basic Auth **Username & Password** dialog (`WWW-Authenticate: Basic`) and seamlessly authenticates all SSE chat streams.
+- **OpenAI `/v1` API clients (Orca, Pi, Cursor, OpenCode, Codex, `curl`)**: Accepts **both** HTTP Basic Auth (`-u user:pass`) **and** Bearer token format (`apiKey: "user:pass"` / `Authorization: Bearer user:pass`).
+
 ## Daily CLI Commands
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
+qwen4 auth set <user> <pass>   # Protect WebUI (browser login) & /v1 API with user:pass
+qwen4 auth off                 # Disable WebUI & API authentication
 qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost                    # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
@@ -119,12 +136,15 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 ### Other OpenAI-Compatible Clients (Cursor, OpenCode, Codex, Cline, Chatbox)
 - **Built-in Web Chat UI**: `http://<mac-ip>:8080`
 - **Base URL**: `http://<mac-ip>:8080/v1`
-- **API Key**: `llamacpp` (any non-empty string)
+- **API Key**: `llamacpp` (or `"<username>:<password>"` when `qwen4 auth set` is enabled)
 - **Model ID**: `qwen4-35b-a3b`
 
 ## Environment Overrides
 
 ```bash
+# Install with WebUI & API user:pass authentication enabled out of the box
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
+
 # Install with Uncensored Heretic-v3 LoRA enabled out of the box (full 80K context on 16GB)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
 
