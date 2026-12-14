@@ -12,6 +12,7 @@ set -euo pipefail
 #   HOST=0.0.0.0                  (bind address; 0.0.0.0 enables LAN & remote Orca/Pi access, 127.0.0.1 for local-only)
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (MTP speculative draft depth)
+#   UNCENSORED=on                 (optional: download & attach 190 MB Heretic-v3 Uncensored LoRA; default off)
 #   BOOST=1                       (unlock iogpu.wired_limit_mb=13824 on 16GB Macs for -ngl 99; set BOOST=0 to skip sudo)
 #   HF_ENDPOINT=https://hf-mirror.com  (optional mirror for faster downloads)
 #   NO_START=1                    (install & download only, do not start server)
@@ -102,7 +103,11 @@ if [ -z "${CONTEXT:-}" ]; then
   elif [ "$MEM_GB" -ge 24 ]; then
     CONTEXT="98304"
   elif [ "${WIRED_MB:-0}" -ge 13500 ]; then
-    CONTEXT="81920"
+    if [ "${UNCENSORED:-off}" = "on" ]; then
+      CONTEXT="65536"
+    else
+      CONTEXT="81920"
+    fi
   else
     CONTEXT="16384"
   fi
@@ -114,6 +119,7 @@ SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
+UNCENSORED="${UNCENSORED:-off}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 
 ok "Selected profile: ${QUANT} | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
@@ -199,6 +205,7 @@ SLOTS="${SLOTS}"
 MTP="${MTP}"
 MTP_MAX="${MTP_MAX}"
 REASONING_PRESERVE="${REASONING_PRESERVE}"
+UNCENSORED="${UNCENSORED}"
 ALIAS="qwen4-35b-a3b"
 EOF
 
@@ -226,7 +233,8 @@ echo ""
 echo ""
 say "All set! Quick commands:"
 echo "  qwen4 status      # check RAM usage, Metal wired limit, and server health"
-echo "  qwen4 bench       # run a built-in tok/s benchmark"
-echo "  qwen4 boost       # unlock Metal wired limit (-ngl 99 + 80K context on 16GB Macs)"
+echo "  qwen4 bench              # run a built-in tok/s benchmark"
+echo "  qwen4 uncensored on|off  # hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)"
+echo "  qwen4 boost              # unlock Metal wired limit (-ngl 99 on 16GB Macs)"
 echo "  qwen4 stop        # stop background server"
 echo "  qwen4 uninstall   # cleanly remove CLI & config"

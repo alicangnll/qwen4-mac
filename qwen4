@@ -8,18 +8,21 @@ CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
+HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 # Defaults (Turbo profile tuned for 16 GB+ Apple Silicon Macs)
 QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
-CONTEXT="${CONTEXT:-81920}"
+CONTEXT="${CONTEXT:-65536}"
 NGL="${NGL:-99}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
+UNCENSORED="${UNCENSORED:-off}"
+LORA_FILE="${LORA_FILE:-}"
 ALIAS="${ALIAS:-qwen4-35b-a3b}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -29,12 +32,25 @@ if [ -f "$CONFIG_FILE" ]; then
 fi
 
 SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
+DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
 
 ensure_llama_server() {
   if ! command -v llama-server >/dev/null 2>&1; then
     echo "Error: llama-server not found. Run: brew install llama.cpp" >&2
     exit 1
   fi
+}
+
+ensure_heretic_lora() {
+  if [ -f "$LORA_PATH" ]; then
+    return 0
+  fi
+  local hf_ep="${HF_ENDPOINT:-https://huggingface.co}"
+  hf_ep="${hf_ep%/}"
+  mkdir -p "$(dirname "$LORA_PATH")"
+  echo "Downloading Heretic-v3 Uncensored LoRA (~190 MB) to ${LORA_PATH} ..."
+  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LORA_PATH" "${hf_ep}/${HERETIC_LORA_REL}"
 }
 
 is_running() {
@@ -62,13 +78,18 @@ check_16gb_metal_guard() {
   mem_gb=$(( mem_bytes / 1073741824 ))
   wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
 
-  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${NGL:-0}" -gt 35 ] && [ "${wired_mb:-0}" -lt 13500 ]; then
-    echo "Warning: 16 GB Mac detected with -ngl ${NGL}, but iogpu.wired_limit_mb=${wired_mb} (<13500 MB)." >&2
-    echo "         Clamping to -ngl 35 and -c 16384 to avoid Metal OOM." >&2
-    echo "         Run 'qwen4 boost' once to unlock all 40 GPU layers (~48 tok/s + 80K context)." >&2
-    NGL="35"
-    if [ "${CONTEXT:-8192}" -gt 16384 ]; then
-      CONTEXT="16384"
+  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ]; then
+    if [ "${NGL:-0}" -gt 35 ] && [ "${wired_mb:-0}" -lt 13500 ]; then
+      echo "Warning: 16 GB Mac detected with -ngl ${NGL}, but iogpu.wired_limit_mb=${wired_mb} (<13500 MB)." >&2
+      echo "         Clamping to -ngl 35 and -c 16384 to avoid Metal OOM." >&2
+      echo "         Run 'qwen4 boost' once to unlock all 40 GPU layers (~48 tok/s + 64K/80K context)." >&2
+      NGL="35"
+      if [ "${CONTEXT:-8192}" -gt 16384 ]; then
+        CONTEXT="16384"
+      fi
+    elif [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-65536}" -gt 65536 ]; then
+      echo "Note: Clamping 16 GB context from ${CONTEXT} to 65536 (64K) while Heretic-v3 LoRA is active." >&2
+      CONTEXT="65536"
     fi
   fi
 }
@@ -96,10 +117,78 @@ build_cmd() {
   if [ "$REASONING_PRESERVE" = "off" ]; then
     CMD+=(--no-reasoning-preserve)
   fi
+  if [ "$UNCENSORED" = "on" ]; then
+    ensure_heretic_lora
+    CMD+=(--lora "$LORA_PATH")
+  fi
   if [ -n "$EXTRA_ARGS" ]; then
     # shellcheck disable=SC2206
     CMD+=($EXTRA_ARGS)
   fi
+}
+
+set_config_kv() {
+  local key="$1" val="$2"
+  mkdir -p "$(dirname "$CONFIG_FILE")"
+  if [ -f "$CONFIG_FILE" ] && grep -q "^${key}=" "$CONFIG_FILE"; then
+    sed -i "" "s|^${key}=.*|${key}=\"${val}\"|" "$CONFIG_FILE"
+  else
+    echo "${key}=\"${val}\"" >> "$CONFIG_FILE"
+  fi
+}
+
+cmd_uncensored() {
+  local mode="${1:-status}" hhost adapters
+  hhost=$(health_host)
+
+  case "$mode" in
+    on)
+      ensure_heretic_lora
+      set_config_kv "UNCENSORED" "on"
+      UNCENSORED="on"
+      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        adapters=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+        if echo "$adapters" | grep -q '"id":0'; then
+          curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
+            -H "Content-Type: application/json" \
+            -d '[{"id":0,"scale":1.0}]' >/dev/null
+          echo "Uncensored mode ENABLED live (Heretic-v3 LoRA scale=1.0, zero restart)."
+          return 0
+        fi
+        echo "Restarting server to attach Heretic-v3 LoRA..."
+        cmd_stop
+        cmd_start -d
+      else
+        echo "Uncensored mode saved (UNCENSORED=on). Start server with: qwen4 start -d"
+      fi
+      ;;
+    off)
+      set_config_kv "UNCENSORED" "off"
+      UNCENSORED="off"
+      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        adapters=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+        if echo "$adapters" | grep -q '"id":0'; then
+          curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
+            -H "Content-Type: application/json" \
+            -d '[{"id":0,"scale":0.0}]' >/dev/null
+          echo "Uncensored mode DISABLED live (Heretic-v3 LoRA scale=0.0, zero restart)."
+          return 0
+        fi
+      fi
+      echo "Uncensored mode saved (UNCENSORED=off)."
+      ;;
+    status)
+      if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+        curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
+      else
+        echo "Config UNCENSORED=${UNCENSORED} (LoRA: ${LORA_PATH})"
+      fi
+      ;;
+    *)
+      echo "Usage: qwen4 uncensored [on|off|status]" >&2
+      exit 1
+      ;;
+  esac
 }
 
 cmd_boost() {
@@ -147,6 +236,8 @@ cmd_start() {
       --host) HOST="$2"; shift ;;
       --port|-p) PORT="$2"; shift ;;
       --mtp-max) MTP_MAX="$2"; shift ;;
+      --uncensored) UNCENSORED="on" ;;
+      --censored) UNCENSORED="off" ;;
       --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0" ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -172,7 +263,7 @@ cmd_start() {
   local hhost
   hhost=$(health_host)
 
-  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}])..."
+  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED})..."
   if [ "$daemon" -eq 1 ]; then
     nohup "${CMD[@]}" >"$LOG_FILE" 2>&1 &
     local pid=$!
@@ -192,6 +283,7 @@ cmd_start() {
         echo "  Web UI:     http://${HOST}:${PORT}"
         echo "  OpenAI API: http://${HOST}:${PORT}/v1"
         echo "  Model ID:   ${ALIAS}"
+        echo "  Uncensored: ${UNCENSORED}"
         echo "  Log:        ${LOG_FILE}"
         return 0
       fi
@@ -205,6 +297,7 @@ cmd_start() {
     echo "  Web UI:     http://${HOST}:${PORT}"
     echo "  OpenAI API: http://${HOST}:${PORT}/v1"
     echo "  Model ID:   ${ALIAS}"
+    echo "  Uncensored: ${UNCENSORED}"
     echo "Press Ctrl+C to stop."
     exec "${CMD[@]}"
   fi
@@ -235,7 +328,7 @@ cmd_stop() {
 }
 
 cmd_status() {
-  local pid="" hhost wired_mb
+  local pid="" hhost wired_mb lora_info
   hhost=$(health_host)
   wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
   if is_running; then
@@ -245,21 +338,29 @@ cmd_status() {
   fi
 
   if curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-    echo "Status:   RUNNING"
-    echo "Web UI:   http://${HOST}:${PORT}"
-    echo "API:      http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
-    echo "Metal:    iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX})"
+    lora_info=$(curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+    echo "Status:     RUNNING"
+    echo "Web UI:     http://${HOST}:${PORT}"
+    echo "API:        http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
+    echo "Metal:      iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX})"
+    if echo "$lora_info" | grep -q '"scale":1'; then
+      echo "Uncensored: ON (Heretic-v3 LoRA active)"
+    elif echo "$lora_info" | grep -q '"id":0'; then
+      echo "Uncensored: OFF (Heretic-v3 LoRA loaded, scale=0.0)"
+    else
+      echo "Uncensored: OFF"
+    fi
     if [ -n "$pid" ]; then
       local rss_kb rss_gb mem_pct
       rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
       mem_pct=$(ps -o %mem= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
       rss_gb=$(awk "BEGIN {printf \"%.2f\", ${rss_kb}/1048576}")
-      echo "Process:  PID ${pid} | RSS ${rss_gb} GB (${mem_pct}% RAM)"
+      echo "Process:    PID ${pid} | RSS ${rss_gb} GB (${mem_pct}% RAM)"
     fi
   else
-    echo "Status:   STOPPED"
-    echo "Config:   ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), wired_limit=${wired_mb} MB"
-    echo "Start:    qwen4 start -d"
+    echo "Status:     STOPPED"
+    echo "Config:     ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, wired_limit=${wired_mb} MB"
+    echo "Start:      qwen4 start -d"
   fi
 }
 
@@ -328,11 +429,12 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K context)
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + Uncensored Heretic-v3 LoRA)
 
 Usage:
-  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--no-thinking]
-  qwen4 boost     # Unlock Metal GPU wired memory (-ngl 99 + fused MoE top-k + 80K ctx on 16GB Macs)
+  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--uncensored|--censored] [--no-thinking]
+  qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB, zero IQ loss)
+  qwen4 boost                       # Unlock Metal GPU wired memory (-ngl 99 + fused MoE top-k on 16GB Macs)
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -345,6 +447,7 @@ EOF
 
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
+  uncensored) shift; cmd_uncensored "${1:-status}" ;;
   boost) cmd_boost ;;
   stop) cmd_stop ;;
   status) cmd_status ;;

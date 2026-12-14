@@ -50,11 +50,27 @@ Raising `iogpu.wired_limit_mb=13824` (`13.5 GB`) lets **all 40 MoE layers + the 
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` (upstream default) | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
+| **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `MTP max=3`)** | **`65,536`** | **12.12 GB (75.8%)** | **`104.3 tok/s`** | **`47.46 tok/s`** (MTP 82.1%) |
+
+## Uncensored Mode (`Heretic-v3` LoRA — Zero Re-Download, Zero IQ Loss)
+
+Instead of re-downloading 23.4 GB of crudely abliterated weights that degrade coding and tool-calling, `qwen4` supports **one-command uncensored mode** using [`OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF`](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF)'s **190 MB OT-Ridge LoRA** on top of the stock Unsloth `UD-IQ2_XXS` shards:
+
+- **0 of 40 routed MoE experts and 0 of 30 MTP tensors touched** — preserves MMLU within `-0.07 pt` (`81.51%`), HumanEval (`92.48%`), native OpenAI `tool_calls`, and full **`47.5 tok/s`** MTP decode speed.
+- Reduces refusals from `206/208 → 2/208` (`50/50 → 0/47` with thinking on).
+- **Live hot-toggle** without restarting `llama-server` once loaded:
+
+```bash
+qwen4 uncensored on      # Auto-downloads 190 MB LoRA (first time) & activates uncensored mode
+qwen4 uncensored off     # Hot-disables LoRA (scale=0.0) in 5ms without restarting
+qwen4 uncensored status  # Inspect active LoRA adapter state
+```
 
 ## Daily CLI Commands
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
+qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost                    # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
@@ -109,6 +125,9 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 ## Environment Overrides
 
 ```bash
+# Install with Uncensored Heretic-v3 LoRA enabled out of the box (64K context on 16GB)
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
+
 # Localhost-only binding (disable LAN exposure)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HOST=127.0.0.1 bash
 
