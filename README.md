@@ -109,6 +109,25 @@ qwen4 tunnel hostname ai.example.com       # Point the Public Hostname at this d
 
 `cloudflared` is installed automatically by `install.sh` (or install manually: `brew install cloudflared`).
 
+## RAM Budget Profiles (16 GB Macs Sharing RAM with Other Apps)
+
+The `Turbo` profile reserves ~11.6–12.4 GB RSS (80K context, `-ngl 99`, 14336 MB Metal wired limit). If other processes (coding agents, browsers, IDEs) are already consuming RAM, the server can hit the 16 GB ceiling and get killed. Profiles shrink the whole footprint:
+
+```bash
+qwen4 profile balanced   # ~10 GB: 40K ctx, KV q4_0, MTP 2
+qwen4 profile lite       # ~8-9 GB: 24K ctx, -ngl 35, wired 9216 MB
+qwen4 profile eco        # ~6-7 GB: 8K ctx, no MTP, -ngl 30
+qwen4 status             # shows active profile + free RAM
+```
+
+Then apply: `sudo sysctl -w iogpu.wired_limit_mb=<value> && qwen4 stop && qwen4 start -d` (or `qwen4 boost <MB>` to persist the wired limit across reboots).
+
+Additionally, `qwen4 start` now measures **live free RAM** before launching and auto-clamps the context window if other processes are eating memory, so the server never OOM-kills mid-load. KV cache type is configurable via `KV_TYPE` (`q8_0` default, `q4_0` halves KV memory).
+
+### Optional: TurboQuant+ KV compression
+
+For even smaller KV cache on long contexts, build the [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus) llama.cpp fork (Walsh-Hadamard + 2–4 bit KV quantization) and set `EXTRA_ARGS="--cache-type-k turbo4 --cache-type-v turbo3"`. Its LLMTuning module also evicts weight pages via `madvise` for ~1 GB steady-state weight RSS on mmap-loaded models.
+
 ## Daily CLI Commands
 
 ```bash
@@ -120,7 +139,8 @@ qwen4 auth off                 # Disable WebUI & API authentication
 qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (HTTPS)
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
-qwen4 boost                    # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
+qwen4 boost [MB]               # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
+qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs

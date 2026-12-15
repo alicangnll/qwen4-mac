@@ -24,6 +24,8 @@ NGL="${NGL:-99}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
+KV_TYPE="${KV_TYPE:-q8_0}"
+WIRED_TARGET="${WIRED_TARGET:-14336}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 UNCENSORED="${UNCENSORED:-off}"
 LORA_FILE="${LORA_FILE:-}"
@@ -292,6 +294,18 @@ cmd_tunnel() {
   esac
 }
 
+free_ram_mb() {
+  # Approximate free RAM on macOS (unified memory): free + inactive pages,
+  # minus compressed. Good enough for a startup budget guard.
+  local out free inactive
+  out=$(vm_stat 2>/dev/null) || { echo 0; return; }
+  local psize
+  psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
+  free=$(echo "$out" | awk '/Pages free:/ {gsub(/\./,"",$3); print $3}')
+  inactive=$(echo "$out" | awk '/Pages inactive:/ {gsub(/\./,"",$3); print $3}')
+  echo $(( ( ${free:-0} + ${inactive:-0} ) * psize / 1048576 ))
+}
+
 check_16gb_metal_guard() {
   local mem_bytes mem_gb wired_mb
   mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
@@ -312,6 +326,30 @@ check_16gb_metal_guard() {
       CONTEXT="65536"
     fi
   fi
+
+  # Live RAM budget guard: if other processes (agents, browsers, etc.) already
+  # eat RAM, shrink context/KV before starting so llama-server never gets
+  # OOM-killed mid-load on 16 GB machines.
+  local fr ram_budget kv_bytes
+  fr=$(free_ram_mb)
+  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${fr:-0}" -gt 0 ]; then
+    # Rough steady-state budget: weights wired to Metal + ~1.2 GB overhead.
+    ram_budget=$(( fr - 1200 ))
+    # KV bytes per token at current KV_TYPE (Qwen4 hybrid: ~2 full-attn layers
+    # per 3, KV heads=2 x dim 256; conservative x2). q8_0=1B/elem, q4_0=0.5B.
+    local bpe=1
+    case "$KV_TYPE" in q4_0|q4_1) bpe=0.5 ;; esac
+    kv_bytes=$(( ( CONTEXT / 3 ) * 2 * 256 * 2 * bpe ))
+    if [ "$ram_budget" -lt "$kv_bytes" ]; then
+      local new_ctx=$(( ram_budget / (( 2 * 256 * 2 * bpe ) / 3) ))
+      new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
+      [ "$new_ctx" -lt 8192 ] && new_ctx=8192
+      echo "Warning: only ${fr} MB free RAM right now — other processes are eating memory." >&2
+      echo "         Clamping context ${CONTEXT} -> ${new_ctx} (KV: ${KV_TYPE}) to stay under ${ram_budget} MB budget." >&2
+      echo "         Run 'qwen4 profile lite' for a permanent low-RAM setup (~7-9 GB total)." >&2
+      CONTEXT="$new_ctx"
+    fi
+  fi
 }
 
 build_cmd() {
@@ -328,8 +366,8 @@ build_cmd() {
     -c "$CONTEXT"
     -np "$SLOTS"
     -fa on
-    -ctk q8_0
-    -ctv q8_0
+    -ctk "$KV_TYPE"
+    -ctv "$KV_TYPE"
     --alias "$ALIAS"
     --host "$bhost"
     --port "$bport"
@@ -1001,14 +1039,18 @@ cmd_uncensored() {
 }
 
 cmd_boost() {
-  local mem_bytes mem_gb target_mb
+  local mem_bytes mem_gb target_mb="${1:-}"
   mem_bytes=$(sysctl -n hw.memsize)
   mem_gb=$(( mem_bytes / 1073741824 ))
-  if [ "$mem_gb" -lt 24 ]; then
-    target_mb=14336
-  else
-    target_mb=$(( mem_gb * 1024 * 85 / 100 ))
+  if [ -z "$target_mb" ]; then
+    if [ "$mem_gb" -lt 24 ]; then
+      target_mb=14336
+    else
+      target_mb=$(( mem_gb * 1024 * 85 / 100 ))
+    fi
   fi
+  set_config_kv "WIRED_TARGET" "$target_mb"
+  WIRED_TARGET="$target_mb"
 
   echo "Unlocking Metal GPU wired memory limit to ${target_mb} MB (requires sudo)..."
   sudo sysctl -w "iogpu.wired_limit_mb=${target_mb}"
@@ -1033,6 +1075,47 @@ PLIST
   sudo chmod 644 "$LAUNCH_DAEMON"
   echo "Persisted across reboots via ${LAUNCH_DAEMON}"
   echo "Restart the server with 'qwen4 stop && qwen4 start -d' to activate full GPU offload (-ngl 99)."
+}
+
+apply_profile() {
+  # profile <turbo|balanced|lite|eco> — writes a RAM budget to config.env
+  local name="${1:-turbo}"
+  case "$name" in
+    turbo)
+      CONTEXT=81920; NGL=99; MTP=on; MTP_MAX=3; KV_TYPE=q8_0; WIRED_TARGET=14336 ;;
+    balanced)
+      CONTEXT=40960; NGL=99; MTP=on; MTP_MAX=2; KV_TYPE=q4_0; WIRED_TARGET=12288 ;;
+    lite)
+      CONTEXT=24576; NGL=35; MTP=on; MTP_MAX=2; KV_TYPE=q4_0; WIRED_TARGET=9216 ;;
+    eco)
+      CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; KV_TYPE=q4_0; WIRED_TARGET=8192 ;;
+    *)
+      echo "Usage: qwen4 profile [turbo|balanced|lite|eco]" >&2
+      echo "  turbo    ~12 GB RSS, 80K ctx, 47 tok/s  (default)" >&2
+      echo "  balanced ~10 GB RSS, 40K ctx, q4 KV, MTP 2" >&2
+      echo "  lite     ~8-9 GB RSS, 24K ctx, -ngl 35" >&2
+      echo "  eco      ~6-7 GB RSS, 8K ctx, no MTP" >&2
+      return 1 ;;
+  esac
+  set_config_kv "CONTEXT" "$CONTEXT"
+  set_config_kv "NGL" "$NGL"
+  set_config_kv "MTP" "$MTP"
+  set_config_kv "MTP_MAX" "$MTP_MAX"
+  set_config_kv "KV_TYPE" "$KV_TYPE"
+  set_config_kv "WIRED_TARGET" "$WIRED_TARGET"
+  echo "Profile '${name}' saved: -c ${CONTEXT}, -ngl ${NGL}, MTP ${MTP} (max=${MTP_MAX}), KV=${KV_TYPE}, wired=${WIRED_TARGET} MB"
+  echo "Apply now:  sudo sysctl -w iogpu.wired_limit_mb=${WIRED_TARGET} && qwen4 stop && qwen4 start -d"
+  echo "Persist wired limit across reboots: qwen4 boost ${WIRED_TARGET}"
+}
+
+check_profile() {
+  echo "Active profile: (turbo unless overridden in ${CONFIG_FILE})"
+  echo "  Context:    ${CONTEXT}"
+  echo "  GPU layers: -ngl ${NGL}"
+  echo "  MTP:        ${MTP} (max=${MTP_MAX})"
+  echo "  KV cache:   ${KV_TYPE}"
+  echo "  Wired:      ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
+  echo "  Free RAM:   $(free_ram_mb) MB right now"
 }
 
 cmd_start() {
@@ -1211,7 +1294,8 @@ cmd_status() {
     echo "Status:     RUNNING"
     echo "Web UI:     http://${HOST}:${PORT}"
     echo "API:        http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
-    echo "Metal:      iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX})"
+    echo "Metal:      iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
+    echo "Free RAM:   $(free_ram_mb) MB"
     if echo "$lora_info" | grep -q '"scale":1'; then
       echo "Uncensored: ON (Heretic-v3 LoRA active)"
     elif echo "$lora_info" | grep -q '"id":0'; then
@@ -1345,7 +1429,8 @@ Usage:
   qwen4 tunnel hostname <host>      # Set public hostname for named tunnel mode
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
-  qwen4 boost                       # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
+  qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
+  qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget (context/GPU layers/KV/MTP)
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -1361,7 +1446,8 @@ case "${1:-help}" in
   auth) shift; cmd_auth "$@" ;;
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
   tunnel) shift; cmd_tunnel "${1:-status}" "${@:2}" ;;
-  boost) cmd_boost ;;
+  boost) shift; cmd_boost "${1:-}" ;;
+  profile) shift; apply_profile "${1:-turbo}" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   bench) cmd_bench ;;
