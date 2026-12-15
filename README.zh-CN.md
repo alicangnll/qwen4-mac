@@ -63,6 +63,18 @@ qwen4 wake              # 后台预热模型
 
 > **提示 —— Prompt 缓存与长对话：** 每次卸载/唤醒都会清空服务端 prompt 缓存，下一个请求会对完整历史重新 prefill。多轮交互聊天建议设置 **60–120 秒**（`qwen4 idle set 60`），快速追问时缓存保持热度，离开后仍会自动回落到 ~7 GB。仅在单轮 API 调用场景才建议设为 `0`。
 
+### 纯 API 模式（关闭 Web UI）
+
+如果你只用 OpenAI 兼容客户端（Pi/Orca、Cursor、脚本），从不打开浏览器界面：
+
+```bash
+qwen4 webui off      # 仅服务 /v1 —— 浏览器请求返回 404，不显示登录页
+qwen4 webui on       # 重新启用登录页与网页聊天
+qwen4 webui status   # 查看当前状态
+```
+
+开关在网关运行时热加载（无需重启），并持久化在 `~/.config/qwen4-mac/config.env`（`WEBUI=on|off`），重启后依然生效。
+
 ## 同机实测对比（Apple M2 Pro 16 GB）
 
 | 方案 / 参数 | 显存 / 内存占用 | 实测结果 |
@@ -111,6 +123,7 @@ qwen4 bench                    # 跑一遍内置速度与 MTP 命中率测试
 qwen4 logs                     # 查看服务日志
 qwen4 tunnel on|off|status     # 通过 Cloudflare Tunnel 将服务暴露到公网（HTTPS）
 qwen4 idle [status|on|set|off|now]  # 按需休眠/唤醒控制（空闲 ~7 GB 内存）
+qwen4 webui on|off|status    # 关闭 Web UI（纯 API 模式）或重新启用
 qwen4 sleep|wake              # 手动卸载 / 预热模型
 qwen4 stop                     # 停止后台服务，立刻释放 ~9 GB 内存
 qwen4 logs [server|gateway]   # 查看服务 / 网关日志

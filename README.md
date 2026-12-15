@@ -91,6 +91,18 @@ qwen4 wake              # Pre-warm the model in the background
 
 > **Tip — prompt cache & long chats:** every unload/wake cycle clears the server-side prompt cache, so the next request re-runs prefill on the full history. For interactive multi-turn chats, a timeout of **60–120 s** (`qwen4 idle set 60`) keeps the cache warm between quick follow-ups while still dropping to ~7 GB when you walk away. Use `0` only for single-shot API use.
 
+### API-only mode (no Web UI)
+
+If you only use OpenAI-compatible clients (Pi/Orca, Cursor, scripts) and never open the browser UI:
+
+```bash
+qwen4 webui off      # Serve only /v1 — browser requests get 404, no login page
+qwen4 webui on       # Re-enable the login page & web chat
+qwen4 webui status   # Show current state
+```
+
+The toggle is live-reloaded (no restart) when the gateway is running, and persisted in `~/.config/qwen4-mac/config.env` (`WEBUI=on|off`) across restarts.
+
 ## Web Login UI & OpenAI `/v1` API Authentication (Random Password by Default)
 
 `install.sh` automatically generates a cryptographically random 24-character password (`secrets.token_urlsafe(18)`) and enables a modern dark-themed **Web Login Screen** + `/v1` API protection out of the box (`AUTH=off` to skip):
@@ -169,6 +181,7 @@ qwen4 status                   # Show health, Metal wired limit, PID, and live R
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
 qwen4 idle [status|on|set|off|now]  # On-demand sleep/wake control (~7 GB idle RAM)
+qwen4 webui on|off|status    # Disable Web UI (API-only mode) or re-enable it
 qwen4 sleep|wake              # Manually unload / pre-warm the model
 qwen4 stop                     # Stop background server and free ~12 GB RAM
 qwen4 logs [server|gateway]   # Tail server / gateway logs
