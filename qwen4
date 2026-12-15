@@ -337,11 +337,14 @@ check_16gb_metal_guard() {
     ram_budget=$(( fr - 1200 ))
     # KV bytes per token at current KV_TYPE (Qwen4 hybrid: ~2 full-attn layers
     # per 3, KV heads=2 x dim 256; conservative x2). q8_0=1B/elem, q4_0=0.5B.
-    local bpe=1
-    case "$KV_TYPE" in q4_0|q4_1) bpe=0.5 ;; esac
-    kv_bytes=$(( ( CONTEXT / 3 ) * 2 * 256 * 2 * bpe ))
-    if [ "$ram_budget" -lt "$kv_bytes" ]; then
-      local new_ctx=$(( ram_budget / (( 2 * 256 * 2 * bpe ) / 3) ))
+    # Integer-safe fraction: bytes = base * bpe_num / bpe_den (q8_0 -> 1/1, q4_0 -> 1/2).
+    local bpe_num=1 bpe_den=1
+    case "$KV_TYPE" in q4_0|q4_1) bpe_den=2 ;; esac
+    kv_bytes=$(( ( CONTEXT / 3 ) * 2 * 256 * 2 * bpe_num / bpe_den ))
+    local kv_mb=$(( kv_bytes / 1048576 ))
+    if [ "$ram_budget" -lt "$kv_mb" ]; then
+      # tokens = budget_MB * 1048576 * (den * 3) / (2 * 256 * 2 * num)
+      local new_ctx=$(( ( ram_budget * 1048576 * bpe_den * 3 ) / ( 2 * 256 * 2 * bpe_num ) ))
       new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
       [ "$new_ctx" -lt 8192 ] && new_ctx=8192
       echo "Warning: only ${fr} MB free RAM right now — other processes are eating memory." >&2
