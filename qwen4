@@ -1433,12 +1433,21 @@ Usage:
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
-  qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget (context/GPU layers/KV/MTP)
+  qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget (see profiles below)
   qwen4 stop
   qwen4 status
   qwen4 bench
   qwen4 logs
   qwen4 uninstall
+
+RAM Profiles (qwen4 profile <name>):
+  turbo    ~12 GB RSS   80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
+  balanced ~10 GB RSS   40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
+  lite     ~8-9 GB RSS  24K ctx, q4_0 KV, MTP 2, -ngl 35
+  eco      ~6-7 GB RSS   8K ctx, q4_0 KV, no MTP, -ngl 30
+
+  Pick a profile if other AI processes share RAM or the machine gets OOM-killed.
+  'qwen4 start' also auto-clamps context to live free RAM at launch.
 
 Config file: ${CONFIG_FILE}
 EOF
