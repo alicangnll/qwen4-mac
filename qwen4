@@ -4,17 +4,21 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B via llama.cpp on Apple Silicon
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
+SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
 TUNNEL_PID_FILE="${HOME}/.config/qwen4-mac/tunnel.pid"
+STATE_FILE="${HOME}/.config/qwen4-mac/gateway_state.json"
+WEBUI_CACHE_DIR="${HOME}/.config/qwen4-mac/webui-cache"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
 PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
 TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
-# Defaults (Turbo profile tuned for 16 GB+ Apple Silicon Macs)
+# Defaults (Turbo performance on prompt + silent on-demand idle unload)
 QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 HOST="${HOST:-0.0.0.0}"
@@ -38,6 +42,17 @@ TUNNEL_MODE="${TUNNEL_MODE:-quick}"
 TUNNEL_TOKEN="${TUNNEL_TOKEN:-}"
 TUNNEL_HOSTNAME="${TUNNEL_HOSTNAME:-}"
 
+# On-demand idle sleep & thermal hygiene:
+# Keeps Mac idle RAM at ~7 GB (0 GB model RAM) and fans silent; auto-wakes llama-server on prompt
+# (~15-16 GB during generation) and unloads back to ~7 GB once the response finishes.
+IDLE_UNLOAD="${IDLE_UNLOAD:-on}"
+IDLE_TIMEOUT="${IDLE_TIMEOUT:-10}"
+WAKE_TIMEOUT="${WAKE_TIMEOUT:-90}"
+POLL_LEVEL="${POLL_LEVEL:-0}"
+CACHE_RAM="${CACHE_RAM:-0}"
+NO_WARMUP="${NO_WARMUP:-on}"
+THREADS="${THREADS:-auto}"
+
 if [ -f "$CONFIG_FILE" ]; then
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
@@ -47,8 +62,21 @@ SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
 DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
 
+LLAMA_HELP_CACHE=""
+
 auth_enabled() {
   [ -n "${AUTH_USER:-}" ] && [ -n "${AUTH_PASS:-}" ]
+}
+
+idle_unload_enabled() {
+  case "${IDLE_UNLOAD:-on}" in
+    on|1|true|yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+gateway_enabled() {
+  auth_enabled || idle_unload_enabled
 }
 
 generate_random_password() {
@@ -56,7 +84,7 @@ generate_random_password() {
 }
 
 backend_port() {
-  if auth_enabled; then
+  if gateway_enabled; then
     echo "$(( PORT + 10000 ))"
   else
     echo "$PORT"
@@ -64,7 +92,7 @@ backend_port() {
 }
 
 backend_host() {
-  if auth_enabled; then
+  if gateway_enabled; then
     echo "127.0.0.1"
   else
     echo "$HOST"
@@ -83,6 +111,25 @@ ensure_llama_server() {
   if ! command -v llama-server >/dev/null 2>&1; then
     echo "Error: llama-server not found. Run: brew install llama.cpp" >&2
     exit 1
+  fi
+}
+
+llama_supports() {
+  if [ -z "$LLAMA_HELP_CACHE" ]; then
+    LLAMA_HELP_CACHE="$(llama-server --help 2>&1 || true)"
+  fi
+  printf '%s\n' "$LLAMA_HELP_CACHE" | grep -q -- "$1"
+}
+
+resolve_threads() {
+  if [ "${THREADS:-auto}" = "auto" ]; then
+    local pcores
+    pcores=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo "")
+    if [ -n "$pcores" ] && [ "$pcores" -gt 0 ] 2>/dev/null; then
+      echo "$pcores"
+    fi
+  elif [ "${THREADS:-}" != "off" ] && [ -n "${THREADS:-}" ]; then
+    echo "$THREADS"
   fi
 }
 
@@ -117,6 +164,10 @@ is_proxy_running() {
     fi
   fi
   return 1
+}
+
+is_service_running() {
+  is_proxy_running || is_running
 }
 
 health_host() {
@@ -205,6 +256,7 @@ stop_tunnel() {
     local tpid
     tpid=$(cat "$TUNNEL_PID_FILE")
     kill "$tpid" 2>/dev/null || true
+    rm -f "$TUNNEL_PID_FILE"
     echo "Cloudflare tunnel stopped (PID $tpid)."
   else
     rm -f "$TUNNEL_PID_FILE"
@@ -220,7 +272,7 @@ cmd_tunnel() {
       TUNNEL="on"
       TUNNEL_MODE="quick"
       echo "TUNNEL=on saved (quick mode: random *.trycloudflare.com hostname)."
-      if is_running; then
+      if is_service_running; then
         start_tunnel || return 1
       else
         echo "Tunnel will auto-start on next: qwen4 start -d"
@@ -246,7 +298,7 @@ cmd_tunnel() {
       echo "Named tunnel token saved (mode=token, TUNNEL=on)."
       echo "In Cloudflare Zero Trust -> Networks -> Tunnels: create a tunnel, copy its token here," >&2
       echo "then set a Public Hostname pointing to http://127.0.0.1:${PORT} (or 'qwen4 tunnel hostname <host>')."
-      if is_running; then
+      if is_service_running; then
         start_tunnel
       fi
       ;;
@@ -295,15 +347,15 @@ cmd_tunnel() {
 }
 
 free_ram_mb() {
-  # Approximate free RAM on macOS (unified memory): free + inactive pages,
-  # minus compressed. Good enough for a startup budget guard.
-  local out free inactive
+  # Approximate available RAM on macOS (unified memory): free + inactive + speculative pages.
+  local out free inactive spec
   out=$(vm_stat 2>/dev/null) || { echo 0; return; }
   local psize
   psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
   free=$(echo "$out" | awk '/Pages free:/ {gsub(/\./,"",$3); print $3}')
   inactive=$(echo "$out" | awk '/Pages inactive:/ {gsub(/\./,"",$3); print $3}')
-  echo $(( ( ${free:-0} + ${inactive:-0} ) * psize / 1048576 ))
+  spec=$(echo "$out" | awk '/Pages speculative:/ {gsub(/\./,"",$3); print $3}')
+  echo $(( ( ${free:-0} + ${inactive:-0} + ${spec:-0} ) * psize / 1048576 ))
 }
 
 check_16gb_metal_guard() {
@@ -327,36 +379,30 @@ check_16gb_metal_guard() {
     fi
   fi
 
-  # Live RAM budget guard: if other processes (agents, browsers, etc.) already
-  # eat RAM, shrink context/KV before starting so llama-server never gets
-  # OOM-killed mid-load on 16 GB machines.
   local fr ram_budget kv_bytes
   fr=$(free_ram_mb)
   if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${fr:-0}" -gt 0 ]; then
-    # Rough steady-state budget: weights wired to Metal + ~1.2 GB overhead.
     ram_budget=$(( fr - 1200 ))
-    # KV bytes per token at current KV_TYPE (Qwen4 hybrid: ~2 full-attn layers
-    # per 3, KV heads=2 x dim 256; conservative x2). q8_0=1B/elem, q4_0=0.5B.
-    # Integer-safe fraction: bytes = base * bpe_num / bpe_den (q8_0 -> 1/1, q4_0 -> 1/2).
     local bpe_num=1 bpe_den=1
     case "$KV_TYPE" in q4_0|q4_1) bpe_den=2 ;; esac
-    kv_bytes=$(( ( CONTEXT / 3 ) * 2 * 256 * 2 * bpe_num / bpe_den ))
+    kv_bytes=$(( CONTEXT * 13 * 2 * 256 * 2 * bpe_num / bpe_den ))
     local kv_mb=$(( kv_bytes / 1048576 ))
-    if [ "$ram_budget" -lt "$kv_mb" ]; then
-      # tokens = budget_MB * 1048576 * (den * 3) / (2 * 256 * 2 * num)
-      local new_ctx=$(( ( ram_budget * 1048576 * bpe_den * 3 ) / ( 2 * 256 * 2 * bpe_num ) ))
+    if [ "$ram_budget" -lt "$kv_mb" ] && [ "$ram_budget" -gt 0 ]; then
+      local new_ctx=$(( ( ram_budget * 1048576 * bpe_den ) / ( 13 * 2 * 256 * 2 * bpe_num ) ))
       new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
       [ "$new_ctx" -lt 8192 ] && new_ctx=8192
-      echo "Warning: only ${fr} MB free RAM right now — other processes are eating memory." >&2
-      echo "         Clamping context ${CONTEXT} -> ${new_ctx} (KV: ${KV_TYPE}) to stay under ${ram_budget} MB budget." >&2
-      echo "         Run 'qwen4 profile lite' for a permanent low-RAM setup (~7-9 GB total)." >&2
-      CONTEXT="$new_ctx"
+      if [ "$new_ctx" -lt "$CONTEXT" ]; then
+        echo "Warning: only ${fr} MB free RAM right now — other processes are eating memory." >&2
+        echo "         Clamping context ${CONTEXT} -> ${new_ctx} (KV: ${KV_TYPE}) to stay under ${ram_budget} MB budget." >&2
+        echo "         Run 'qwen4 profile lite' for a permanent low-RAM setup (~7-9 GB total)." >&2
+        CONTEXT="$new_ctx"
+      fi
     fi
   fi
 }
 
 build_cmd() {
-  local bhost bport
+  local bhost bport t_val
   bhost=$(backend_host)
   bport=$(backend_port)
   CMD=(
@@ -375,6 +421,20 @@ build_cmd() {
     --host "$bhost"
     --port "$bport"
   )
+  # Thermal & memory hygiene flags (feature-detected for llama.cpp version safety)
+  if [ "${NO_WARMUP:-on}" = "on" ] && llama_supports "--no-warmup"; then
+    CMD+=(--no-warmup)
+  fi
+  if [ -n "${POLL_LEVEL:-}" ] && llama_supports "--poll"; then
+    CMD+=(--poll "$POLL_LEVEL")
+  fi
+  if [ -n "${CACHE_RAM:-}" ] && llama_supports "--cache-ram"; then
+    CMD+=(--cache-ram "$CACHE_RAM")
+  fi
+  t_val=$(resolve_threads)
+  if [ -n "$t_val" ]; then
+    CMD+=(-t "$t_val")
+  fi
   if auth_enabled && [ -n "${INTERNAL_API_KEY:-}" ]; then
     CMD+=(--api-key "$INTERNAL_API_KEY")
   fi
@@ -394,28 +454,306 @@ build_cmd() {
   fi
 }
 
-start_auth_proxy() {
-  local listen_host="$1" listen_port="$2" target_port="$3" backend_pid="$4"
-  QWEN4_AUTH_USER="$AUTH_USER" \
-  QWEN4_AUTH_PASS="$AUTH_PASS" \
-  QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY" \
-  nohup python3 - "$listen_host" "$listen_port" "$target_port" "$backend_pid" >"$PROXY_LOG_FILE" 2>&1 <<'PY' &
-import asyncio, base64, hashlib, hmac, html, http.cookies, os, secrets, socket, sys, time, urllib.parse
+apply_start_overrides() {
+  [ -n "${QWEN4_OVERRIDE_NGL:-}" ] && NGL="$QWEN4_OVERRIDE_NGL"
+  [ -n "${QWEN4_OVERRIDE_CONTEXT:-}" ] && CONTEXT="$QWEN4_OVERRIDE_CONTEXT"
+  [ -n "${QWEN4_OVERRIDE_HOST:-}" ] && HOST="$QWEN4_OVERRIDE_HOST"
+  [ -n "${QWEN4_OVERRIDE_PORT:-}" ] && PORT="$QWEN4_OVERRIDE_PORT"
+  [ -n "${QWEN4_OVERRIDE_MTP_MAX:-}" ] && MTP_MAX="$QWEN4_OVERRIDE_MTP_MAX"
+  [ -n "${QWEN4_OVERRIDE_UNCENSORED:-}" ] && UNCENSORED="$QWEN4_OVERRIDE_UNCENSORED"
+  [ -n "${QWEN4_OVERRIDE_EXTRA_ARGS:-}" ] && EXTRA_ARGS="${EXTRA_ARGS} ${QWEN4_OVERRIDE_EXTRA_ARGS}"
+  [ -n "${QWEN4_OVERRIDE_AUTH_USER:-}" ] && AUTH_USER="$QWEN4_OVERRIDE_AUTH_USER"
+  [ -n "${QWEN4_OVERRIDE_AUTH_PASS:-}" ] && AUTH_PASS="$QWEN4_OVERRIDE_AUTH_PASS"
+  [ -n "${QWEN4_OVERRIDE_IDLE_UNLOAD:-}" ] && IDLE_UNLOAD="$QWEN4_OVERRIDE_IDLE_UNLOAD"
+  [ -n "${QWEN4_OVERRIDE_IDLE_TIMEOUT:-}" ] && IDLE_TIMEOUT="$QWEN4_OVERRIDE_IDLE_TIMEOUT"
+  if [ -n "${QWEN4_INTERNAL_KEY:-}" ]; then
+    INTERNAL_API_KEY="$QWEN4_INTERNAL_KEY"
+  fi
+}
+
+cmd_backend_exec() {
+  apply_start_overrides
+  ensure_llama_server
+  check_16gb_metal_guard
+  build_cmd
+  exec "${CMD[@]}"
+}
+
+cmd_gateway_run() {
+  apply_start_overrides
+  run_gateway_python "$@"
+}
+
+run_gateway_python() {
+  local listen_host="$1" listen_port="$2" target_port="$3" eager_start="$4"
+  QWEN4_AUTH_USER="${AUTH_USER:-}" \
+  QWEN4_AUTH_PASS="${AUTH_PASS:-}" \
+  QWEN4_INTERNAL_KEY="${INTERNAL_API_KEY:-}" \
+  QWEN4_SELF_PATH="$SELF_PATH" \
+  QWEN4_CONFIG_FILE="$CONFIG_FILE" \
+  QWEN4_PID_FILE="$PID_FILE" \
+  QWEN4_STATE_FILE="$STATE_FILE" \
+  QWEN4_LOG_FILE="$LOG_FILE" \
+  QWEN4_WEBUI_CACHE_DIR="$WEBUI_CACHE_DIR" \
+  QWEN4_ALIAS="$ALIAS" \
+  QWEN4_CONTEXT="$CONTEXT" \
+  QWEN4_IDLE_UNLOAD="$(idle_unload_enabled && echo 1 || echo 0)" \
+  QWEN4_IDLE_TIMEOUT="$IDLE_TIMEOUT" \
+  QWEN4_WAKE_TIMEOUT="$WAKE_TIMEOUT" \
+  QWEN4_EAGER_START="$eager_start" \
+  exec python3 -u - "$listen_host" "$listen_port" "$target_port" <<'PY'
+import asyncio, base64, gzip, hashlib, hmac, html, http.cookies, json, os, secrets, signal, socket, sys, time, urllib.parse
 
 LISTEN_HOST = sys.argv[1]
 LISTEN_PORT = int(sys.argv[2])
 TARGET_PORT = int(sys.argv[3])
-BACKEND_PID = int(sys.argv[4])
 
-USER = os.environ["QWEN4_AUTH_USER"]
-PASS = os.environ["QWEN4_AUTH_PASS"]
-INTERNAL_KEY = os.environ["QWEN4_INTERNAL_KEY"]
+USER = os.environ.get("QWEN4_AUTH_USER", "")
+PASS = os.environ.get("QWEN4_AUTH_PASS", "")
+AUTH_ENABLED = bool(USER and PASS)
+INTERNAL_KEY = os.environ.get("QWEN4_INTERNAL_KEY", "")
+
+SELF_PATH = os.environ["QWEN4_SELF_PATH"]
+CONFIG_FILE = os.environ["QWEN4_CONFIG_FILE"]
+PID_FILE = os.environ["QWEN4_PID_FILE"]
+STATE_FILE = os.environ["QWEN4_STATE_FILE"]
+LOG_FILE = os.environ["QWEN4_LOG_FILE"]
+WEBUI_CACHE_DIR = os.environ["QWEN4_WEBUI_CACHE_DIR"]
+
+ALIAS = os.environ.get("QWEN4_ALIAS", "qwen4-35b-a3b")
+CONTEXT = int(os.environ.get("QWEN4_CONTEXT", "81920") or "81920")
+IDLE_UNLOAD = os.environ.get("QWEN4_IDLE_UNLOAD", "1") == "1"
+IDLE_TIMEOUT = max(0, int(os.environ.get("QWEN4_IDLE_TIMEOUT", "10") or "10"))
+WAKE_TIMEOUT = max(10, int(os.environ.get("QWEN4_WAKE_TIMEOUT", "90") or "90"))
+EAGER_START = os.environ.get("QWEN4_EAGER_START", "0") == "1"
+
+os.makedirs(WEBUI_CACHE_DIR, exist_ok=True)
+os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
 
 CRED_PLAIN = f"{USER}:{PASS}"
 CRED_B64 = base64.b64encode(CRED_PLAIN.encode("utf-8")).decode("ascii")
 SESSION_SECRET = secrets.token_bytes(32)
 COOKIE_NAME = "gw_session"
 SESSION_TTL = 7 * 24 * 3600
+
+backend_proc = None
+backend_state = "sleeping"
+active_requests = 0
+last_activity = 0.0
+total_wakes = 0
+sleep_requested = False
+wake_requested = False
+shutting_down = False
+lifecycle_lock = asyncio.Lock()
+
+STATIC_EXTS = (
+    ".html", ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg",
+    ".gif", ".ico", ".woff", ".woff2", ".ttf", ".webp", ".webmanifest", ".map",
+)
+
+def log(msg):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{ts}] [gateway] {msg}", flush=True)
+
+def write_state():
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    idle_elapsed = max(0.0, now_mono - last_activity) if last_activity > 0 else 0.0
+    pid = backend_proc.pid if (backend_proc is not None and backend_proc.returncode is None) else None
+    data = {
+        "state": backend_state,
+        "backend_pid": pid,
+        "gateway_pid": os.getpid(),
+        "active_requests": active_requests,
+        "idle_unload": IDLE_UNLOAD,
+        "idle_timeout": IDLE_TIMEOUT,
+        "idle_elapsed": round(idle_elapsed, 1) if backend_state == "awake" and active_requests == 0 else 0.0,
+        "total_wakes": total_wakes,
+        "updated_at": round(now_wall, 1),
+    }
+    tmp = STATE_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+def reload_config_from_disk():
+    global IDLE_UNLOAD, IDLE_TIMEOUT, WAKE_TIMEOUT, ALIAS, CONTEXT
+    if not os.path.isfile(CONFIG_FILE):
+        return
+    kv = {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                    v = v[1:-1]
+                kv[k] = v
+    except OSError:
+        return
+    if "IDLE_UNLOAD" in kv:
+        IDLE_UNLOAD = kv["IDLE_UNLOAD"].lower() in ("on", "1", "true", "yes")
+    if "IDLE_TIMEOUT" in kv and kv["IDLE_TIMEOUT"].isdigit():
+        IDLE_TIMEOUT = max(0, int(kv["IDLE_TIMEOUT"]))
+    if "WAKE_TIMEOUT" in kv and kv["WAKE_TIMEOUT"].isdigit():
+        WAKE_TIMEOUT = max(10, int(kv["WAKE_TIMEOUT"]))
+    if "ALIAS" in kv and kv["ALIAS"]:
+        ALIAS = kv["ALIAS"]
+    if "CONTEXT" in kv and kv["CONTEXT"].isdigit():
+        CONTEXT = int(kv["CONTEXT"])
+    log(f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, IDLE_TIMEOUT={IDLE_TIMEOUT}s")
+    write_state()
+
+def backend_alive():
+    return backend_proc is not None and backend_proc.returncode is None
+
+async def probe_backend_health(timeout=1.5):
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", TARGET_PORT),
+            timeout=timeout,
+        )
+    except Exception:
+        return False
+    try:
+        req = f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{TARGET_PORT}\r\n"
+        if AUTH_ENABLED and INTERNAL_KEY:
+            req += f"Authorization: Bearer {INTERNAL_KEY}\r\n"
+        req += "Connection: close\r\n\r\n"
+        writer.write(req.encode("latin-1"))
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+        first_line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        parts = first_line.decode("latin-1", errors="replace").split(" ")
+        return len(parts) >= 2 and parts[1] == "200"
+    except Exception:
+        return False
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+async def stop_backend(reason="idle"):
+    global backend_proc, backend_state, sleep_requested
+    sleep_requested = False
+    if backend_proc is None:
+        backend_state = "sleeping"
+        try:
+            if os.path.exists(PID_FILE):
+                os.remove(PID_FILE)
+        except OSError:
+            pass
+        write_state()
+        return
+
+    proc = backend_proc
+    pid = proc.pid
+    backend_state = "stopping"
+    write_state()
+    log(f"Unloading llama-server (PID {pid}, reason={reason}) to free RAM & cool down...")
+
+    if proc.returncode is None:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=6.0)
+        except asyncio.TimeoutError:
+            log(f"Force-killing llama-server (PID {pid})...")
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                pass
+
+    backend_proc = None
+    backend_state = "sleeping"
+    try:
+        if os.path.exists(PID_FILE):
+            os.remove(PID_FILE)
+    except OSError:
+        pass
+    write_state()
+    log("llama-server unloaded — RAM released (sleeping).")
+
+async def ensure_backend_awake():
+    global backend_proc, backend_state, last_activity, total_wakes, sleep_requested
+    async with lifecycle_lock:
+        sleep_requested = False
+        if backend_alive() and backend_state == "awake":
+            if await probe_backend_health(timeout=1.5):
+                return True
+            await stop_backend(reason="unhealthy")
+
+        if backend_proc is not None and backend_proc.returncode is not None:
+            backend_proc = None
+
+        backend_state = "waking"
+        write_state()
+        t0 = time.monotonic()
+        log("Waking llama-server on demand...")
+
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        log_fp = open(LOG_FILE, "ab")
+        try:
+            backend_proc = await asyncio.create_subprocess_exec(
+                SELF_PATH, "_backend-exec",
+                stdout=log_fp,
+                stderr=log_fp,
+            )
+        except Exception as e:
+            log_fp.close()
+            backend_state = "sleeping"
+            write_state()
+            log(f"Failed to spawn llama-server: {e}")
+            return False
+        log_fp.close()
+
+        try:
+            with open(PID_FILE, "w", encoding="utf-8") as f:
+                f.write(f"{backend_proc.pid}\n")
+        except OSError:
+            pass
+        write_state()
+
+        deadline = time.monotonic() + WAKE_TIMEOUT
+        while time.monotonic() < deadline:
+            if backend_proc.returncode is not None:
+                rc = backend_proc.returncode
+                log(f"llama-server exited prematurely during wake (code={rc}). Check {LOG_FILE}")
+                backend_proc = None
+                backend_state = "sleeping"
+                try:
+                    if os.path.exists(PID_FILE):
+                        os.remove(PID_FILE)
+                except OSError:
+                    pass
+                write_state()
+                return False
+            if await probe_backend_health(timeout=1.0):
+                dt = time.monotonic() - t0
+                backend_state = "awake"
+                total_wakes += 1
+                last_activity = time.monotonic()
+                write_state()
+                log(f"llama-server ready in {dt:.2f}s (PID {backend_proc.pid}).")
+                return True
+            await asyncio.sleep(0.15)
+
+        log(f"Timed out waiting for llama-server after {WAKE_TIMEOUT}s.")
+        await stop_backend(reason="wake-timeout")
+        return False
 
 def make_session_token():
     exp = str(int(time.time()) + SESSION_TTL)
@@ -481,142 +819,45 @@ def render_login_html(error_msg="", next_path="/"):
     padding: 34px 30px 28px;
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
   }}
-  .brand {{
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 22px;
-  }}
+  .brand {{ display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }}
   .logo {{
-    width: 42px;
-    height: 42px;
-    border-radius: 12px;
+    width: 42px; height: 42px; border-radius: 12px;
     background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #10b981 100%);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 19px;
-    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 19px; color: #fff;
     box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35);
   }}
-  .brand-text h1 {{
-    font-size: 18px;
-    font-weight: 650;
-    letter-spacing: -0.02em;
-  }}
-  .brand-text p {{
-    font-size: 12.5px;
-    color: var(--muted);
-    margin-top: 2px;
-  }}
-  .badge-row {{
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-bottom: 22px;
-  }}
-  .badge {{
-    font-size: 11px;
-    font-weight: 500;
-    padding: 4px 9px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #cbd5e1;
-  }}
-  .badge.dot::before {{
-    content: "";
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #10b981;
-    margin-right: 6px;
-    vertical-align: middle;
-  }}
+  .brand-text h1 {{ font-size: 18px; font-weight: 650; letter-spacing: -0.02em; }}
+  .brand-text p {{ font-size: 12.5px; color: var(--muted); margin-top: 2px; }}
   .err {{
-    background: var(--danger-bg);
-    border: 1px solid var(--danger-border);
-    color: var(--danger-text);
-    font-size: 13px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    margin-bottom: 16px;
+    background: var(--danger-bg); border: 1px solid var(--danger-border);
+    color: var(--danger-text); font-size: 13px; padding: 10px 12px;
+    border-radius: 10px; margin-bottom: 16px;
   }}
-  .field {{
-    margin-bottom: 15px;
-  }}
-  label {{
-    display: block;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #cbd5e1;
-    margin-bottom: 6px;
-  }}
-  .input-wrap {{
-    position: relative;
-  }}
+  .field {{ margin-bottom: 15px; }}
+  label {{ display: block; font-size: 12.5px; font-weight: 500; color: #cbd5e1; margin-bottom: 6px; }}
+  .input-wrap {{ position: relative; }}
   input {{
-    width: 100%;
-    padding: 11px 13px;
-    border-radius: 11px;
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    background: rgba(9, 11, 16, 0.72);
-    color: var(--text);
-    font-size: 14px;
-    outline: none;
+    width: 100%; padding: 11px 13px; border-radius: 11px;
+    border: 1px solid rgba(255, 255, 255, 0.11); background: rgba(9, 11, 16, 0.72);
+    color: var(--text); font-size: 14px; outline: none;
     transition: border-color 0.16s, box-shadow 0.16s;
   }}
-  input:focus {{
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
-  }}
+  input:focus {{ border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22); }}
   .pw-toggle {{
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    background: none;
-    border: none;
-    color: var(--muted);
-    font-size: 12px;
-    cursor: pointer;
-    padding: 4px 6px;
+    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+    background: none; border: none; color: var(--muted); font-size: 12px; cursor: pointer; padding: 4px 6px;
   }}
   .pw-toggle:hover {{ color: var(--text); }}
   button.submit {{
-    width: 100%;
-    margin-top: 8px;
-    padding: 12px 16px;
-    border: none;
-    border-radius: 11px;
+    width: 100%; margin-top: 8px; padding: 12px 16px; border: none; border-radius: 11px;
     background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%);
-    color: #fff;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
+    color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
     box-shadow: 0 8px 22px rgba(99, 102, 241, 0.32);
     transition: transform 0.1s, filter 0.15s;
   }}
   button.submit:hover {{ filter: brightness(1.08); }}
   button.submit:active {{ transform: scale(0.99); }}
-  .foot {{
-    margin-top: 18px;
-    padding-top: 14px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    font-size: 11.5px;
-    color: var(--muted);
-    text-align: center;
-    line-height: 1.5;
-  }}
-  code {{
-    font-family: ui-monospace, "SF Mono", Menlo, monospace;
-    color: #cbd5e1;
-    background: rgba(255, 255, 255, 0.06);
-    padding: 1px 5px;
-    border-radius: 5px;
-  }}
 </style>
 </head>
 <body>
@@ -653,25 +894,17 @@ def render_login_html(error_msg="", next_path="/"):
 </body>
 </html>""".encode("utf-8")
 
-UNAUTH_JSON_BODY = b'{"error":{"message":"Authentication required (Bearer user:pass or Basic Auth)","code":401}}'
-UNAUTH_JSON_RESP = (
-    b"HTTP/1.1 401 Unauthorized\r\n"
-    b"Content-Type: application/json; charset=utf-8\r\n"
-    b"Access-Control-Allow-Origin: *\r\n"
-    + f"Content-Length: {len(UNAUTH_JSON_BODY)}\r\n".encode("ascii")
-    + b"Connection: close\r\n\r\n"
-    + UNAUTH_JSON_BODY
-)
-
-OPTIONS_RESP = (
-    b"HTTP/1.1 204 No Content\r\n"
-    b"Access-Control-Allow-Origin: *\r\n"
-    b"Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
-    b"Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key, Accept\r\n"
-    b"Access-Control-Max-Age: 86400\r\n"
-    b"Content-Length: 0\r\n"
-    b"Connection: close\r\n\r\n"
-)
+def build_json_resp(status_line, obj):
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    hdrs = [
+        status_line,
+        "Content-Type: application/json; charset=utf-8",
+        "Access-Control-Allow-Origin: *",
+        "Cache-Control: no-store",
+        f"Content-Length: {len(body)}",
+        "Connection: close",
+    ]
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body
 
 def build_html_resp(status_line, body_bytes, extra_headers=None):
     hdrs = [
@@ -685,6 +918,21 @@ def build_html_resp(status_line, body_bytes, extra_headers=None):
         hdrs.extend(extra_headers)
     return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body_bytes
 
+UNAUTH_JSON_RESP = build_json_resp(
+    "HTTP/1.1 401 Unauthorized",
+    {"error": {"message": "Authentication required (Bearer user:pass or Basic Auth)", "code": 401}},
+)
+
+OPTIONS_RESP = (
+    b"HTTP/1.1 204 No Content\r\n"
+    b"Access-Control-Allow-Origin: *\r\n"
+    b"Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+    b"Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key, Accept\r\n"
+    b"Access-Control-Max-Age: 86400\r\n"
+    b"Content-Length: 0\r\n"
+    b"Connection: close\r\n\r\n"
+)
+
 def set_nodelay(writer):
     sock = writer.get_extra_info("socket")
     if sock is not None:
@@ -694,7 +942,8 @@ def set_nodelay(writer):
             pass
 
 def check_auth(headers_dict):
-    # 1. Check session cookie (WebUI browser session)
+    if not AUTH_ENABLED:
+        return True
     raw_cookie = headers_dict.get("cookie", "")
     if raw_cookie and COOKIE_NAME in raw_cookie:
         c = http.cookies.SimpleCookie()
@@ -704,8 +953,6 @@ def check_auth(headers_dict):
                 return True
         except Exception:
             pass
-
-    # 2. Check Authorization header (Bearer user:pass or Basic base64(user:pass))
     auth = headers_dict.get("authorization", "").strip()
     if auth:
         parts = auth.split(None, 1)
@@ -715,12 +962,9 @@ def check_auth(headers_dict):
                 return True
             if scheme == "bearer" and (hmac.compare_digest(token, CRED_PLAIN) or hmac.compare_digest(token, CRED_B64)):
                 return True
-
-    # 3. Check X-API-Key header
     xkey = headers_dict.get("x-api-key", "").strip()
     if xkey and (hmac.compare_digest(xkey, CRED_PLAIN) or hmac.compare_digest(xkey, CRED_B64)):
         return True
-
     return False
 
 def wants_html(method, path, headers_dict):
@@ -731,25 +975,173 @@ def wants_html(method, path, headers_dict):
     accept = headers_dict.get("accept", "").lower()
     return "text/html" in accept or path in ("/", "/index.html", "/auth/login")
 
-async def pipe(reader, writer):
+def is_idle_safe_endpoint(method, path):
+    if method not in ("GET", "HEAD"):
+        return False
+    return path in ("/health", "/v1/models", "/models", "/slots", "/props", "/lora-adapters")
+
+def is_cacheable_webui(method, path):
+    if method != "GET":
+        return False
+    if path in ("/health", "/v1/models", "/models", "/slots", "/props", "/lora-adapters", "/metrics"):
+        return False
+    if path.startswith("/v1/") or path.startswith("/api/") or path.startswith("/auth/"):
+        return False
+    if path in ("/", "/index.html") or path.startswith("/assets/"):
+        return True
+    low = path.lower()
+    return any(low.endswith(ext) for ext in STATIC_EXTS)
+
+def cache_paths(key):
+    h = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return (
+        os.path.join(WEBUI_CACHE_DIR, h + ".meta.json"),
+        os.path.join(WEBUI_CACHE_DIR, h + ".body"),
+    )
+
+def load_cached_response(key, client_accept_encoding=""):
+    meta_p, body_p = cache_paths(key)
+    if not (os.path.isfile(meta_p) and os.path.isfile(body_p)):
+        return None
+    try:
+        with open(meta_p, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        with open(body_p, "rb") as f:
+            body = f.read()
+    except OSError:
+        return None
+    enc = meta.get("content_encoding", "").lower()
+    if enc == "gzip" and "gzip" not in client_accept_encoding.lower():
+        try:
+            body = gzip.decompress(body)
+            enc = ""
+        except Exception:
+            return None
+    hdrs = [
+        "HTTP/1.1 200 OK",
+        f"Content-Type: {meta.get('content_type', 'application/octet-stream')}",
+        "Access-Control-Allow-Origin: *",
+        f"Content-Length: {len(body)}",
+        "Connection: close",
+    ]
+    if enc:
+        hdrs.append(f"Content-Encoding: {enc}")
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body
+
+def save_cached_response(key, raw_response_bytes):
+    if b"\r\n\r\n" not in raw_response_bytes:
+        return
+    head, body = raw_response_bytes.split(b"\r\n\r\n", 1)
+    if len(body) > 10 * 1024 * 1024:
+        return
+    lines = head.decode("latin-1", errors="replace").split("\r\n")
+    if not lines or " 200 " not in lines[0]:
+        return
+    hdrs = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            hdrs[k.strip().lower()] = v.strip()
+    if "chunked" in hdrs.get("transfer-encoding", "").lower():
+        return
+    meta = {
+        "content_type": hdrs.get("content-type", "application/octet-stream"),
+        "content_encoding": hdrs.get("content-encoding", ""),
+        "saved_at": time.time(),
+    }
+    meta_p, body_p = cache_paths(key)
+    try:
+        with open(body_p + ".tmp", "wb") as f:
+            f.write(body)
+        os.replace(body_p + ".tmp", body_p)
+        with open(meta_p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        os.replace(meta_p + ".tmp", meta_p)
+    except OSError:
+        pass
+
+def synthetic_sleeping_response(path, accept_enc=""):
+    if path == "/health":
+        return build_json_resp("HTTP/1.1 200 OK", {
+            "status": "ok",
+            "state": backend_state,
+            "idle_unload": IDLE_UNLOAD,
+            "idle_timeout": IDLE_TIMEOUT,
+        })
+    if path in ("/v1/models", "/models"):
+        return build_json_resp("HTTP/1.1 200 OK", {
+            "object": "list",
+            "data": [{
+                "id": ALIAS,
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "llamacpp",
+                "meta": {"state": backend_state, "on_demand": IDLE_UNLOAD},
+            }],
+        })
+    if path == "/slots":
+        return build_json_resp("HTTP/1.1 200 OK", [{
+            "id": 0,
+            "is_processing": False,
+            "state": backend_state,
+        }])
+    if path == "/lora-adapters":
+        return build_json_resp("HTTP/1.1 200 OK", [])
+    if path == "/props":
+        cached = load_cached_response("/props", accept_enc)
+        if cached is not None:
+            return cached
+        return build_json_resp("HTTP/1.1 200 OK", {
+            "model_alias": ALIAS,
+            "total_slots": 1,
+            "default_generation_settings": {"n_ctx": CONTEXT},
+            "modalities": {"vision": False, "audio": False},
+            "state": backend_state,
+        })
+    return None
+
+async def pipe_c2b(c_reader, b_writer):
     try:
         while True:
-            chunk = await reader.read(65536)
+            chunk = await c_reader.read(65536)
+            if not chunk:
+                try:
+                    if b_writer.can_write_eof():
+                        b_writer.write_eof()
+                except Exception:
+                    pass
+                break
+            b_writer.write(chunk)
+            await b_writer.drain()
+    except Exception:
+        pass
+
+async def pipe_b2c(b_reader, c_writer, capture_buf=None, capture_limit=10 * 1024 * 1024):
+    try:
+        while True:
+            chunk = await b_reader.read(65536)
             if not chunk:
                 break
-            writer.write(chunk)
-            await writer.drain()
+            if capture_buf is not None and len(capture_buf) + len(chunk) <= capture_limit:
+                capture_buf.extend(chunk)
+            elif capture_buf is not None:
+                capture_buf.clear()
+                capture_buf = None
+            c_writer.write(chunk)
+            await c_writer.drain()
     except Exception:
         pass
     finally:
         try:
-            writer.close()
+            c_writer.close()
         except Exception:
             pass
 
 async def handle_client(c_reader, c_writer):
+    global active_requests, last_activity
     set_nodelay(c_writer)
     b_writer = None
+    counted = False
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -786,111 +1178,279 @@ async def handle_client(c_reader, c_writer):
                 if kl not in ("authorization", "x-api-key", "connection"):
                     kept_headers.append(line)
 
-        # Logout route
-        if path in ("/auth/logout", "/logout"):
-            clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-            resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /auth/login"])
-            c_writer.write(resp)
-            await c_writer.drain()
-            c_writer.close()
-            return
-
-        # Explicit login page GET
-        if path == "/auth/login" and method == "GET":
-            if check_auth(headers_dict):
-                resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"])
-            else:
-                qs = urllib.parse.parse_qs(parsed_url.query)
-                nxt = qs.get("next", ["/"])[0]
-                resp = build_html_resp("HTTP/1.1 200 OK", render_login_html("", nxt))
-            c_writer.write(resp)
-            await c_writer.drain()
-            c_writer.close()
-            return
-
-        # Login form POST
-        if path == "/auth/login" and method == "POST":
-            clen = int(headers_dict.get("content-length", "0") or "0")
-            if clen > 32768:
+        if AUTH_ENABLED:
+            if path in ("/auth/logout", "/logout"):
+                clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+                resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /auth/login"])
+                c_writer.write(resp)
+                await c_writer.drain()
                 c_writer.close()
                 return
-            while len(rest) < clen:
-                more = await asyncio.wait_for(c_reader.read(clen - len(rest)), timeout=15.0)
-                if not more:
-                    break
-                rest += more
-            form = urllib.parse.parse_qs(rest[:clen].decode("utf-8", errors="replace"))
-            u_in = form.get("username", [""])[0]
-            p_in = form.get("password", [""])[0]
-            nxt = form.get("next", ["/"])[0]
-            if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/auth/login"):
-                nxt = "/"
-            u_ok = hmac.compare_digest(u_in.encode("utf-8"), USER.encode("utf-8"))
-            p_ok = hmac.compare_digest(p_in.encode("utf-8"), PASS.encode("utf-8"))
-            if u_ok and p_ok:
-                tok = make_session_token()
-                cookie_hdr = f"Set-Cookie: {COOKIE_NAME}={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax"
-                resp = build_html_resp("HTTP/1.1 303 See Other", b"", [cookie_hdr, f"Location: {nxt}"])
-            else:
-                await asyncio.sleep(0.25)
-                body_html = render_login_html("Kullanıcı adı veya parola hatalı.", nxt)
-                resp = build_html_resp("HTTP/1.1 401 Unauthorized", body_html)
-            c_writer.write(resp)
+
+            if path == "/auth/login" and method == "GET":
+                if check_auth(headers_dict):
+                    resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"])
+                else:
+                    qs = urllib.parse.parse_qs(parsed_url.query)
+                    nxt = qs.get("next", ["/"])[0]
+                    resp = build_html_resp("HTTP/1.1 200 OK", render_login_html("", nxt))
+                c_writer.write(resp)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+            if path == "/auth/login" and method == "POST":
+                clen = int(headers_dict.get("content-length", "0") or "0")
+                if clen > 32768:
+                    c_writer.close()
+                    return
+                while len(rest) < clen:
+                    more = await asyncio.wait_for(c_reader.read(clen - len(rest)), timeout=15.0)
+                    if not more:
+                        break
+                    rest += more
+                form = urllib.parse.parse_qs(rest[:clen].decode("utf-8", errors="replace"))
+                u_in = form.get("username", [""])[0]
+                p_in = form.get("password", [""])[0]
+                nxt = form.get("next", ["/"])[0]
+                if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/auth/login"):
+                    nxt = "/"
+                u_ok = hmac.compare_digest(u_in.encode("utf-8"), USER.encode("utf-8"))
+                p_ok = hmac.compare_digest(p_in.encode("utf-8"), PASS.encode("utf-8"))
+                if u_ok and p_ok:
+                    tok = make_session_token()
+                    cookie_hdr = f"Set-Cookie: {COOKIE_NAME}={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax"
+                    resp = build_html_resp("HTTP/1.1 303 See Other", b"", [cookie_hdr, f"Location: {nxt}"])
+                else:
+                    await asyncio.sleep(0.25)
+                    body_html = render_login_html("Kullanıcı adı veya parola hatalı.", nxt)
+                    resp = build_html_resp("HTTP/1.1 401 Unauthorized", body_html)
+                c_writer.write(resp)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+            if not check_auth(headers_dict):
+                if wants_html(method, path, headers_dict):
+                    body_html = render_login_html("", raw_target if raw_target.startswith("/") else "/")
+                    c_writer.write(build_html_resp("HTTP/1.1 401 Unauthorized", body_html))
+                else:
+                    c_writer.write(UNAUTH_JSON_RESP)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+        accept_enc = headers_dict.get("accept-encoding", "")
+        idle_safe = is_idle_safe_endpoint(method, path)
+        cacheable_webui = is_cacheable_webui(method, path)
+
+        if idle_safe and (not backend_alive() or backend_state != "awake"):
+            synth = synthetic_sleeping_response(path, accept_enc)
+            if synth is not None:
+                c_writer.write(synth)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+        if cacheable_webui and (not backend_alive() or backend_state != "awake"):
+            cached = load_cached_response(raw_target, accept_enc)
+            if cached is not None:
+                c_writer.write(cached)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+        is_work_request = not idle_safe
+        if is_work_request:
+            active_requests += 1
+            counted = True
+            write_state()
+
+            ok = await ensure_backend_awake()
+            if not ok:
+                err_resp = build_json_resp("HTTP/1.1 502 Bad Gateway", {
+                    "error": {"message": "Failed to wake llama-server on demand. Run 'qwen4 logs' for details.", "code": 502}
+                })
+                c_writer.write(err_resp)
+                await c_writer.drain()
+                c_writer.close()
+                return
+
+        try:
+            b_reader, b_writer = await asyncio.open_connection("127.0.0.1", TARGET_PORT)
+        except Exception:
+            if idle_safe:
+                synth = synthetic_sleeping_response(path, accept_enc)
+                if synth is not None:
+                    c_writer.write(synth)
+                    await c_writer.drain()
+                    c_writer.close()
+                    return
+            err_resp = build_json_resp("HTTP/1.1 502 Bad Gateway", {
+                "error": {"message": "Backend llama-server unreachable.", "code": 502}
+            })
+            c_writer.write(err_resp)
             await c_writer.drain()
             c_writer.close()
             return
 
-        # Enforce auth on all other routes
-        if not check_auth(headers_dict):
-            if wants_html(method, path, headers_dict):
-                body_html = render_login_html("", raw_target if raw_target.startswith("/") else "/")
-                c_writer.write(build_html_resp("HTTP/1.1 401 Unauthorized", body_html))
-            else:
-                c_writer.write(UNAUTH_JSON_RESP)
-            await c_writer.drain()
-            c_writer.close()
-            return
-
-        b_reader, b_writer = await asyncio.open_connection("127.0.0.1", TARGET_PORT)
         set_nodelay(b_writer)
 
-        kept_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
+        if AUTH_ENABLED and INTERNAL_KEY:
+            kept_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
         kept_headers.append("Connection: close")
         rebuilt = (lines[0] + "\r\n" + "\r\n".join(kept_headers) + "\r\n\r\n").encode("latin-1") + rest
         b_writer.write(rebuilt)
         await b_writer.drain()
 
-        await asyncio.gather(pipe(c_reader, b_writer), pipe(b_reader, c_writer))
+        should_capture = (cacheable_webui or (method == "GET" and path == "/props"))
+        capture_buf = bytearray() if should_capture else None
+
+        c2b_task = asyncio.create_task(pipe_c2b(c_reader, b_writer))
+        b2c_task = asyncio.create_task(pipe_b2c(b_reader, c_writer, capture_buf=capture_buf))
+
+        await b2c_task
+        if not c2b_task.done():
+            c2b_task.cancel()
+            try:
+                await c2b_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        if capture_buf:
+            cache_key = "/props" if path == "/props" else raw_target
+            save_cached_response(cache_key, bytes(capture_buf))
+
     except Exception:
         try:
             c_writer.close()
         except Exception:
             pass
+    finally:
         if b_writer is not None:
             try:
                 b_writer.close()
             except Exception:
                 pass
+        if counted:
+            active_requests = max(0, active_requests - 1)
+            last_activity = time.monotonic()
+            write_state()
 
-async def watchdog(server):
-    while True:
-        await asyncio.sleep(2.0)
-        try:
-            os.kill(BACKEND_PID, 0)
-        except OSError:
-            server.close()
-            os._exit(0)
+async def idle_reaper():
+    global sleep_requested, wake_requested, backend_proc, backend_state
+    while not shutting_down:
+        await asyncio.sleep(0.5)
+
+        if backend_proc is not None and backend_proc.returncode is not None:
+            async with lifecycle_lock:
+                if backend_proc is not None and backend_proc.returncode is not None:
+                    log(f"Backend llama-server exited (code={backend_proc.returncode}).")
+                    backend_proc = None
+                    backend_state = "sleeping"
+                    try:
+                        if os.path.exists(PID_FILE):
+                            os.remove(PID_FILE)
+                    except OSError:
+                        pass
+                    write_state()
+
+        if wake_requested:
+            wake_requested = False
+            await ensure_backend_awake()
+            continue
+
+        if backend_alive() and active_requests == 0:
+            idle_for = time.monotonic() - last_activity if last_activity > 0 else 0.0
+            if sleep_requested:
+                async with lifecycle_lock:
+                    if backend_alive() and active_requests == 0:
+                        await stop_backend(reason="manual-sleep")
+            elif IDLE_UNLOAD and idle_for >= IDLE_TIMEOUT:
+                async with lifecycle_lock:
+                    idle_for = time.monotonic() - last_activity if last_activity > 0 else 0.0
+                    if backend_alive() and active_requests == 0 and IDLE_UNLOAD and idle_for >= IDLE_TIMEOUT:
+                        await stop_backend(reason=f"idle-{IDLE_TIMEOUT}s")
+            else:
+                write_state()
 
 async def main():
+    global sleep_requested, wake_requested, shutting_down
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def on_sigusr1():
+        global sleep_requested
+        sleep_requested = True
+        log("Received SIGUSR1 — scheduling immediate sleep/unload.")
+
+    def on_sigusr2():
+        global wake_requested
+        wake_requested = True
+        log("Received SIGUSR2 — scheduling pre-warm wake.")
+
+    def on_sighup():
+        reload_config_from_disk()
+
+    def on_shutdown():
+        global shutting_down
+        shutting_down = True
+        stop_event.set()
+
+    for sig, fn in (
+        (signal.SIGUSR1, on_sigusr1),
+        (signal.SIGUSR2, on_sigusr2),
+        (signal.SIGHUP, on_sighup),
+        (signal.SIGTERM, on_shutdown),
+        (signal.SIGINT, on_shutdown),
+    ):
+        try:
+            loop.add_signal_handler(sig, fn)
+        except NotImplementedError:
+            pass
+
+    write_state()
     server = await asyncio.start_server(handle_client, LISTEN_HOST, LISTEN_PORT, backlog=128)
-    asyncio.create_task(watchdog(server))
-    async with server:
-        await server.serve_forever()
+    reaper_task = asyncio.create_task(idle_reaper())
+    log(f"Listening on {LISTEN_HOST}:{LISTEN_PORT} -> backend 127.0.0.1:{TARGET_PORT} "
+        f"(idle_unload={'on' if IDLE_UNLOAD else 'off'}, timeout={IDLE_TIMEOUT}s, auth={'on' if AUTH_ENABLED else 'off'})")
+
+    if EAGER_START:
+        asyncio.create_task(ensure_backend_awake())
+
+    try:
+        async with server:
+            await stop_event.wait()
+    finally:
+        shutting_down = True
+        reaper_task.cancel()
+        async with lifecycle_lock:
+            await stop_backend(reason="gateway-shutdown")
+        try:
+            if os.path.exists(STATE_FILE):
+                os.remove(STATE_FILE)
+        except OSError:
+            pass
 
 asyncio.run(main())
 PY
+}
+
+start_gateway_proxy_bg() {
+  local listen_host="$1" listen_port="$2" target_port="$3" eager_start="$4"
+  mkdir -p "$(dirname "$PROXY_PID_FILE")"
+  nohup bash -c 'exec "$@"' _ "$SELF_PATH" _gateway-run "$listen_host" "$listen_port" "$target_port" "$eager_start" >"$PROXY_LOG_FILE" 2>&1 &
   local proxy_pid=$!
   echo "$proxy_pid" >"$PROXY_PID_FILE"
+}
+
+signal_gateway() {
+  local sig="$1"
+  if is_proxy_running; then
+    kill "-${sig}" "$(cat "$PROXY_PID_FILE")" 2>/dev/null || true
+    return 0
+  fi
+  return 1
 }
 
 set_config_kv() {
@@ -904,6 +1464,117 @@ set_config_kv() {
     chmod 600 "$CONFIG_FILE"
   else
     printf '%s="%s"\n' "$key" "$val" >> "$CONFIG_FILE"
+  fi
+}
+
+cmd_idle() {
+  local sub="${1:-status}"
+  case "$sub" in
+    on|enable)
+      local sec="${2:-$IDLE_TIMEOUT}"
+      if ! [[ "$sec" =~ ^[0-9]+$ ]]; then
+        echo "Usage: qwen4 idle on [seconds]   (e.g. qwen4 idle on 10, or 0 for immediate unload)" >&2
+        exit 1
+      fi
+      set_config_kv "IDLE_UNLOAD" "on"
+      set_config_kv "IDLE_TIMEOUT" "$sec"
+      IDLE_UNLOAD="on"
+      IDLE_TIMEOUT="$sec"
+      echo "On-demand idle unload ENABLED (timeout=${sec}s — returns RAM to ~7 GB after response finishes)."
+      if is_proxy_running; then
+        signal_gateway HUP
+        echo "Live-reloaded running gateway."
+      elif is_running; then
+        echo "Restarting server with on-demand gateway..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    set)
+      local sec="${2:-}"
+      if ! [[ "$sec" =~ ^[0-9]+$ ]]; then
+        echo "Usage: qwen4 idle set <seconds>   (e.g. 0 = immediate after response, 10 = default, 30 = agent burst)" >&2
+        exit 1
+      fi
+      set_config_kv "IDLE_UNLOAD" "on"
+      set_config_kv "IDLE_TIMEOUT" "$sec"
+      IDLE_UNLOAD="on"
+      IDLE_TIMEOUT="$sec"
+      echo "Idle unload timeout set to ${sec}s (IDLE_UNLOAD=on)."
+      if is_proxy_running; then
+        signal_gateway HUP
+        echo "Live-reloaded running gateway."
+      elif is_running; then
+        echo "Restarting server with on-demand gateway..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    off|disable)
+      set_config_kv "IDLE_UNLOAD" "off"
+      IDLE_UNLOAD="off"
+      echo "On-demand idle unload DISABLED (llama-server stays permanently loaded in RAM)."
+      if is_proxy_running; then
+        signal_gateway HUP
+        signal_gateway USR2
+        echo "Live-reloaded running gateway and waking backend."
+      fi
+      ;;
+    now|sleep)
+      cmd_sleep
+      ;;
+    status)
+      echo "Idle Unload:   $(idle_unload_enabled && echo ENABLED || echo DISABLED)"
+      echo "Idle Timeout:  ${IDLE_TIMEOUT}s after response finishes (0 = immediate)"
+      echo "Thermal Flags: --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --no-warmup ${NO_WARMUP} | threads=${THREADS}"
+      if is_proxy_running && [ -f "$STATE_FILE" ]; then
+        python3 - "$STATE_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        s = json.load(f)
+    st = s.get("state", "unknown").upper()
+    print(f"Backend:       {st} (PID: {s.get('backend_pid') or 'none'})")
+    print(f"Active Reqs:   {s.get('active_requests', 0)} | Total wakes: {s.get('total_wakes', 0)}")
+    if st == "AWAKE" and s.get("idle_unload") and s.get("active_requests", 0) == 0:
+        rem = max(0.0, float(s.get("idle_timeout", 0)) - float(s.get("idle_elapsed", 0)))
+        print(f"Auto-Sleep:    in ~{rem:.1f}s")
+except Exception:
+    pass
+PY
+      elif is_running; then
+        echo "Backend:       AWAKE (direct mode, PID $(cat "$PID_FILE"))"
+      else
+        echo "Service:       STOPPED"
+      fi
+      ;;
+    *)
+      echo "Usage: qwen4 idle [status | on [seconds] | set <seconds> | off | now]" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_sleep() {
+  if is_proxy_running; then
+    signal_gateway USR1
+    echo "Signaled gateway to unload llama-server now (RAM returning to ~7 GB; gateway stays online)."
+  elif is_running; then
+    echo "Server is running without on-demand gateway. Run 'qwen4 idle on' or 'qwen4 stop'."
+  else
+    echo "qwen4 is not running."
+  fi
+}
+
+cmd_wake() {
+  if is_proxy_running; then
+    signal_gateway USR2
+    echo "Signaled gateway to pre-warm llama-server in background."
+  elif is_running; then
+    echo "llama-server is already running (PID $(cat "$PID_FILE"))."
+  else
+    echo "qwen4 is not running. Start it with: qwen4 start -d" >&2
+    exit 1
   fi
 }
 
@@ -921,7 +1592,7 @@ cmd_auth() {
       echo "  Username: ${u}"
       echo "  Password: ${p}"
       echo "  API Key:  ${u}:${p}"
-      if is_running; then
+      if is_service_running; then
         echo "Restarting server to enforce new credentials..."
         cmd_stop
         cmd_start -d
@@ -944,7 +1615,7 @@ cmd_auth() {
       echo "  Username: ${u}"
       echo "  Password: ${p}"
       echo "  API Key:  ${u}:${p}"
-      if is_running; then
+      if is_service_running; then
         echo "Restarting server to enforce authentication..."
         cmd_stop
         cmd_start -d
@@ -965,7 +1636,7 @@ cmd_auth() {
       AUTH_USER=""
       AUTH_PASS=""
       echo "Authentication disabled in ${CONFIG_FILE}."
-      if is_running; then
+      if is_service_running; then
         echo "Restarting server without authentication..."
         cmd_stop
         cmd_start -d
@@ -996,7 +1667,7 @@ cmd_uncensored() {
       ensure_heretic_lora
       set_config_kv "UNCENSORED" "on"
       UNCENSORED="on"
-      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
         if echo "$adapters" | grep -q '"id":0'; then
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
@@ -1005,9 +1676,16 @@ cmd_uncensored() {
           echo "Uncensored mode ENABLED live (Heretic-v3 LoRA scale=1.0, zero restart)."
           return 0
         fi
+        if is_proxy_running && idle_unload_enabled; then
+          signal_gateway USR1
+          echo "Uncensored mode saved (UNCENSORED=on). Unloading warm backend so next prompt wakes with Heretic-v3 LoRA."
+          return 0
+        fi
         echo "Restarting server to attach Heretic-v3 LoRA..."
         cmd_stop
         cmd_start -d
+      elif is_proxy_running; then
+        echo "Uncensored mode saved (UNCENSORED=on). Will activate automatically on next prompt (server is sleeping)."
       else
         echo "Uncensored mode saved (UNCENSORED=on). Start server with: qwen4 start -d"
       fi
@@ -1015,7 +1693,7 @@ cmd_uncensored() {
     off)
       set_config_kv "UNCENSORED" "off"
       UNCENSORED="off"
-      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
         if echo "$adapters" | grep -q '"id":0'; then
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
@@ -1028,7 +1706,7 @@ cmd_uncensored() {
       echo "Uncensored mode saved (UNCENSORED=off)."
       ;;
     status)
-      if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
       else
         echo "Config UNCENSORED=${UNCENSORED} (LoRA: ${LORA_PATH})"
@@ -1081,8 +1759,11 @@ PLIST
 }
 
 apply_profile() {
-  # profile <turbo|balanced|lite|eco> — writes a RAM budget to config.env
-  local name="${1:-turbo}"
+  local name="${1:-status}"
+  if [ "$name" = "status" ]; then
+    check_profile
+    return 0
+  fi
   case "$name" in
     turbo)
       CONTEXT=81920; NGL=99; MTP=on; MTP_MAX=3; KV_TYPE=q8_0; WIRED_TARGET=14336 ;;
@@ -1093,11 +1774,11 @@ apply_profile() {
     eco)
       CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; KV_TYPE=q4_0; WIRED_TARGET=8192 ;;
     *)
-      echo "Usage: qwen4 profile [turbo|balanced|lite|eco]" >&2
-      echo "  turbo    ~12 GB RSS, 80K ctx, 47 tok/s  (default)" >&2
-      echo "  balanced ~10 GB RSS, 40K ctx, q4 KV, MTP 2" >&2
-      echo "  lite     ~8-9 GB RSS, 24K ctx, -ngl 35" >&2
-      echo "  eco      ~6-7 GB RSS, 8K ctx, no MTP" >&2
+      echo "Usage: qwen4 profile [status|turbo|balanced|lite|eco]" >&2
+      echo "  turbo    ~12 GB active RSS, 80K ctx, 47 tok/s  (default; ~7 GB total idle with auto-sleep)" >&2
+      echo "  balanced ~10 GB active RSS, 40K ctx, q4 KV, MTP 2" >&2
+      echo "  lite     ~8-9 GB active RSS, 24K ctx, -ngl 35" >&2
+      echo "  eco      ~6-7 GB active RSS, 8K ctx, no MTP" >&2
       return 1 ;;
   esac
   set_config_kv "CONTEXT" "$CONTEXT"
@@ -1107,38 +1788,62 @@ apply_profile() {
   set_config_kv "KV_TYPE" "$KV_TYPE"
   set_config_kv "WIRED_TARGET" "$WIRED_TARGET"
   echo "Profile '${name}' saved: -c ${CONTEXT}, -ngl ${NGL}, MTP ${MTP} (max=${MTP_MAX}), KV=${KV_TYPE}, wired=${WIRED_TARGET} MB"
-  echo "Apply now:  sudo sysctl -w iogpu.wired_limit_mb=${WIRED_TARGET} && qwen4 stop && qwen4 start -d"
+  if is_proxy_running && idle_unload_enabled; then
+    signal_gateway HUP
+    if is_running; then
+      signal_gateway USR1
+    fi
+    echo "Updated gateway config; next prompt will wake with profile '${name}'."
+  else
+    echo "Apply now:  sudo sysctl -w iogpu.wired_limit_mb=${WIRED_TARGET} && qwen4 stop && qwen4 start -d"
+  fi
   echo "Persist wired limit across reboots: qwen4 boost ${WIRED_TARGET}"
 }
 
 check_profile() {
-  echo "Active profile: (turbo unless overridden in ${CONFIG_FILE})"
-  echo "  Context:    ${CONTEXT}"
-  echo "  GPU layers: -ngl ${NGL}"
-  echo "  MTP:        ${MTP} (max=${MTP_MAX})"
-  echo "  KV cache:   ${KV_TYPE}"
-  echo "  Wired:      ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
-  echo "  Free RAM:   $(free_ram_mb) MB right now"
+  echo "Active config (${CONFIG_FILE}):"
+  echo "  Context:     ${CONTEXT}"
+  echo "  GPU layers:  -ngl ${NGL}"
+  echo "  MTP:         ${MTP} (max=${MTP_MAX})"
+  echo "  KV cache:    ${KV_TYPE}"
+  echo "  Idle unload: ${IDLE_UNLOAD} (timeout=${IDLE_TIMEOUT}s)"
+  echo "  Thermal:     --poll ${POLL_LEVEL}, --cache-ram ${CACHE_RAM}, --no-warmup ${NO_WARMUP}, threads=${THREADS}"
+  echo "  Wired:       ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
+  echo "  Free RAM:    $(free_ram_mb) MB right now"
 }
 
 cmd_start() {
   local daemon=0
+  local ov_ngl="" ov_ctx="" ov_host="" ov_port="" ov_mtp="" ov_unc="" ov_extra="" ov_au="" ov_ap="" ov_idle="" ov_idle_to=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -d|--daemon) daemon=1 ;;
-      --ngl) NGL="$2"; shift ;;
-      --context|-c) CONTEXT="$2"; shift ;;
-      --host) HOST="$2"; shift ;;
-      --port|-p) PORT="$2"; shift ;;
-      --mtp-max) MTP_MAX="$2"; shift ;;
+      --ngl) NGL="$2"; ov_ngl="$2"; shift ;;
+      --context|-c) CONTEXT="$2"; ov_ctx="$2"; shift ;;
+      --host) HOST="$2"; ov_host="$2"; shift ;;
+      --port|-p) PORT="$2"; ov_port="$2"; shift ;;
+      --mtp-max) MTP_MAX="$2"; ov_mtp="$2"; shift ;;
       --auth)
         AUTH_USER="${2%%:*}"
         AUTH_PASS="${2#*:}"
+        ov_au="$AUTH_USER"
+        ov_ap="$AUTH_PASS"
         shift
         ;;
-      --uncensored) UNCENSORED="on" ;;
-      --censored) UNCENSORED="off" ;;
-      --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0" ;;
+      --uncensored) UNCENSORED="on"; ov_unc="on" ;;
+      --censored) UNCENSORED="off"; ov_unc="off" ;;
+      --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0"; ov_extra="${ov_extra} --reasoning-budget 0" ;;
+      --idle-timeout)
+        IDLE_UNLOAD="on"
+        IDLE_TIMEOUT="$2"
+        ov_idle="on"
+        ov_idle_to="$2"
+        shift
+        ;;
+      --always-on|--no-idle-unload)
+        IDLE_UNLOAD="off"
+        ov_idle="off"
+        ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
     shift
@@ -1151,37 +1856,130 @@ cmd_start() {
     exit 1
   fi
 
-  if is_running; then
-    echo "qwen4 is already running (PID $(cat "$PID_FILE")) at http://${HOST}:${PORT}"
+  if is_service_running; then
+    local rpid=""
+    if is_proxy_running; then rpid=$(cat "$PROXY_PID_FILE"); else rpid=$(cat "$PID_FILE"); fi
+    echo "qwen4 is already running (PID ${rpid}) at http://${HOST}:${PORT}"
     exit 0
   fi
 
-  check_16gb_metal_guard
-  mkdir -p "$(dirname "$PID_FILE")"
+  mkdir -p "$(dirname "$PID_FILE")" "$WEBUI_CACHE_DIR"
 
   INTERNAL_API_KEY=""
   if auth_enabled; then
     INTERNAL_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
   fi
 
-  build_cmd
-
-  local hhost bport auth_label="off"
+  local hhost bport auth_label="off" idle_label="off (always resident)"
   hhost=$(health_host)
   bport=$(backend_port)
   if auth_enabled; then
     auth_label="on (user=${AUTH_USER})"
   fi
+  if idle_unload_enabled; then
+    idle_label="on (auto-unload ${IDLE_TIMEOUT}s after response)"
+  fi
 
-  echo "Starting Qwen4-35B-A3B (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, auth=${auth_label})..."
+  export QWEN4_OVERRIDE_NGL="$ov_ngl"
+  export QWEN4_OVERRIDE_CONTEXT="$ov_ctx"
+  export QWEN4_OVERRIDE_HOST="$ov_host"
+  export QWEN4_OVERRIDE_PORT="$ov_port"
+  export QWEN4_OVERRIDE_MTP_MAX="$ov_mtp"
+  export QWEN4_OVERRIDE_UNCENSORED="$ov_unc"
+  export QWEN4_OVERRIDE_EXTRA_ARGS="$ov_extra"
+  export QWEN4_OVERRIDE_AUTH_USER="$ov_au"
+  export QWEN4_OVERRIDE_AUTH_PASS="$ov_ap"
+  export QWEN4_OVERRIDE_IDLE_UNLOAD="$ov_idle"
+  export QWEN4_OVERRIDE_IDLE_TIMEOUT="$ov_idle_to"
+  export QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY"
+  export INTERNAL_API_KEY
+
+  if gateway_enabled; then
+    local eager_start=0
+    if ! idle_unload_enabled; then
+      eager_start=1
+    fi
+
+    echo "Starting Qwen4-35B-A3B gateway (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, auth=${auth_label}, idle_unload=${idle_label})..."
+    if [ "$daemon" -eq 1 ]; then
+      start_gateway_proxy_bg "$HOST" "$PORT" "$bport" "$eager_start"
+      local gpid
+      gpid=$(cat "$PROXY_PID_FILE")
+
+      printf "Waiting for http://%s:%s/health " "$hhost" "$PORT"
+      local max_wait=15
+      [ "$eager_start" -eq 1 ] && max_wait=45
+      for _ in $(seq 1 "$max_wait"); do
+        if ! kill -0 "$gpid" 2>/dev/null; then
+          echo ""
+          echo "Gateway exited unexpectedly. Check log: $PROXY_LOG_FILE" >&2
+          tail -n 20 "$PROXY_LOG_FILE" >&2 || true
+          cmd_stop >/dev/null 2>&1 || true
+          exit 1
+        fi
+        if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+          if [ "$eager_start" -eq 0 ] || is_running; then
+            echo " ready!"
+            echo ""
+            echo "  Web UI:      http://${HOST}:${PORT}"
+            echo "  OpenAI API:  http://${HOST}:${PORT}/v1"
+            echo "  Model ID:    ${ALIAS}"
+            echo "  Idle Sleep:  ${idle_label}"
+            if [ "$eager_start" -eq 0 ]; then
+              echo "  State:       SLEEPING (~0 GB model RAM, silent fan — auto-wakes on first prompt)"
+            fi
+            echo "  Uncensored:  ${UNCENSORED}"
+            echo "  Auth:        ${auth_label}"
+            echo "  Gateway Log: ${PROXY_LOG_FILE}"
+            echo "  Server Log:  ${LOG_FILE}"
+            if [ "$TUNNEL" = "on" ]; then
+              if start_tunnel; then
+                local turl
+                turl=$(tunnel_public_url)
+                echo "  Public:      ${turl:-https://${TUNNEL_HOSTNAME:-<set hostname: qwen4 tunnel hostname>}}"
+              else
+                echo "  Public:      tunnel failed to start (check log: ${TUNNEL_LOG_FILE})"
+              fi
+            fi
+            return 0
+          fi
+        fi
+        printf "."
+        sleep 1
+      done
+      echo ""
+      echo "Timed out waiting for gateway. Check log: $PROXY_LOG_FILE" >&2
+      cmd_stop >/dev/null 2>&1 || true
+      exit 1
+    else
+      echo "  Web UI:      http://${HOST}:${PORT}"
+      echo "  OpenAI API:  http://${HOST}:${PORT}/v1"
+      echo "  Model ID:    ${ALIAS}"
+      echo "  Idle Sleep:  ${idle_label}"
+      echo "  Uncensored:  ${UNCENSORED}"
+      echo "  Auth:        ${auth_label}"
+      echo "Press Ctrl+C to stop."
+      if [ "$TUNNEL" = "on" ]; then
+        start_tunnel || true
+      fi
+      ( run_gateway_python "$HOST" "$PORT" "$bport" "$eager_start" ) &
+      local gpid=$!
+      echo "$gpid" >"$PROXY_PID_FILE"
+      trap 'cmd_stop >/dev/null 2>&1 || true' INT TERM EXIT
+      wait "$gpid"
+    fi
+    return 0
+  fi
+
+  # Direct mode (both AUTH=off and IDLE_UNLOAD=off)
+  check_16gb_metal_guard
+  build_cmd
+
+  echo "Starting Qwen4-35B-A3B direct (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, auth=off, idle_unload=off)..."
   if [ "$daemon" -eq 1 ]; then
     nohup "${CMD[@]}" >"$LOG_FILE" 2>&1 &
     local pid=$!
     echo "$pid" >"$PID_FILE"
-
-    if auth_enabled; then
-      start_auth_proxy "$HOST" "$PORT" "$bport" "$pid"
-    fi
 
     printf "Waiting for http://%s:%s/health " "$hhost" "$PORT"
     for _ in $(seq 1 40); do
@@ -1199,7 +1997,7 @@ cmd_start() {
         echo "  OpenAI API: http://${HOST}:${PORT}/v1"
         echo "  Model ID:   ${ALIAS}"
         echo "  Uncensored: ${UNCENSORED}"
-        echo "  Auth:       ${auth_label}"
+        echo "  Auth:       off"
         echo "  Log:        ${LOG_FILE}"
         if [ "$TUNNEL" = "on" ]; then
           if start_tunnel; then
@@ -1224,123 +2022,171 @@ cmd_start() {
     echo "  OpenAI API: http://${HOST}:${PORT}/v1"
     echo "  Model ID:   ${ALIAS}"
     echo "  Uncensored: ${UNCENSORED}"
-    echo "  Auth:       ${auth_label}"
+    echo "  Auth:       off"
     echo "Press Ctrl+C to stop."
-    if auth_enabled; then
-      "${CMD[@]}" &
-      local pid=$!
-      echo "$pid" >"$PID_FILE"
-      start_auth_proxy "$HOST" "$PORT" "$bport" "$pid"
-      if [ "$TUNNEL" = "on" ]; then
-        start_tunnel || true
-      fi
-      trap 'cmd_stop' INT TERM EXIT
-      wait "$pid"
-    else
-      if [ "$TUNNEL" = "on" ]; then
-        start_tunnel || true
-      fi
-      exec "${CMD[@]}"
+    if [ "$TUNNEL" = "on" ]; then
+      start_tunnel || true
     fi
+    exec "${CMD[@]}"
   fi
 }
 
 cmd_stop() {
+  local stopped_any=0
+
   if [ "$TUNNEL" = "on" ] || is_tunnel_running; then
     stop_tunnel
+    stopped_any=1
   fi
 
   if is_proxy_running; then
     local ppid
     ppid=$(cat "$PROXY_PID_FILE")
     kill "$ppid" 2>/dev/null || true
-    rm -f "$PROXY_PID_FILE"
+    for _ in $(seq 1 16); do
+      kill -0 "$ppid" 2>/dev/null || break
+      sleep 0.25
+    done
+    kill -9 "$ppid" 2>/dev/null || true
+    rm -f "$PROXY_PID_FILE" "$STATE_FILE"
+    echo "Stopped qwen4 gateway (PID $ppid)."
+    stopped_any=1
   else
-    rm -f "$PROXY_PID_FILE"
+    rm -f "$PROXY_PID_FILE" "$STATE_FILE"
   fi
 
   if is_running; then
     local pid
     pid=$(cat "$PID_FILE")
     kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 10); do
+    for _ in $(seq 1 12); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.5
     done
+    kill -9 "$pid" 2>/dev/null || true
     rm -f "$PID_FILE"
-    echo "Stopped qwen4 (PID $pid)."
+    echo "Stopped qwen4 llama-server (PID $pid)."
+    stopped_any=1
   else
+    rm -f "$PID_FILE"
     local pids
     pids=$(pgrep -f "llama-server.*Qwen4-35B-A3B" || true)
     if [ -n "$pids" ]; then
       echo "$pids" | xargs kill 2>/dev/null || true
-      rm -f "$PID_FILE"
       echo "Stopped running Qwen4 llama-server process(es)."
-    else
-      echo "qwen4 is not running."
+      stopped_any=1
     fi
+  fi
+
+  if [ "$stopped_any" -eq 0 ]; then
+    echo "qwen4 is not running."
   fi
 }
 
 cmd_status() {
-  local pid="" hhost wired_mb lora_info
+  local pid="" gpid="" hhost wired_mb lora_info gw_state=""
   hhost=$(health_host)
   wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+
+  if is_proxy_running; then
+    gpid=$(cat "$PROXY_PID_FILE")
+  fi
   if is_running; then
     pid=$(cat "$PID_FILE")
   else
     pid=$(pgrep -f "llama-server.*Qwen4-35B-A3B" | head -n 1 || true)
   fi
 
-  if api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-    lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-    echo "Status:     RUNNING"
-    echo "Web UI:     http://${HOST}:${PORT}"
-    echo "API:        http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
-    echo "Metal:      iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
-    echo "Free RAM:   $(free_ram_mb) MB"
-    if echo "$lora_info" | grep -q '"scale":1'; then
-      echo "Uncensored: ON (Heretic-v3 LoRA active)"
-    elif echo "$lora_info" | grep -q '"id":0'; then
-      echo "Uncensored: OFF (Heretic-v3 LoRA loaded, scale=0.0)"
+  if is_service_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
+    if [ -n "$gpid" ] && [ -f "$STATE_FILE" ]; then
+      gw_state=$(python3 - "$STATE_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        s = json.load(f)
+    st = s.get("state", "sleeping").upper()
+    wakes = s.get("total_wakes", 0)
+    ar = s.get("active_requests", 0)
+    if st == "SLEEPING":
+        print(f"SLEEPING (0 GB model RAM, auto-wakes on prompt | wakes={wakes})")
+    elif st == "AWAKE":
+        if s.get("idle_unload") and ar == 0:
+            rem = max(0.0, float(s.get("idle_timeout", 0)) - float(s.get("idle_elapsed", 0)))
+            print(f"AWAKE (idle, auto-sleep in ~{rem:.1f}s | wakes={wakes})")
+        else:
+            print(f"AWAKE (active_requests={ar} | wakes={wakes})")
+    else:
+        print(f"{st} (active_requests={ar} | wakes={wakes})")
+except Exception:
+    print("RUNNING")
+PY
+)
+      echo "Status:      RUNNING — ${gw_state}"
     else
-      echo "Uncensored: OFF"
+      echo "Status:      RUNNING"
+    fi
+    echo "Web UI:      http://${HOST}:${PORT}"
+    echo "API:         http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
+    echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
+    echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
+    echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --no-warmup ${NO_WARMUP} | threads=${THREADS}"
+    echo "Free RAM:    $(free_ram_mb) MB"
+    if [ -n "$pid" ]; then
+      lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+      if echo "$lora_info" | grep -q '"scale":1'; then
+        echo "Uncensored:  ON (Heretic-v3 LoRA active)"
+      elif echo "$lora_info" | grep -q '"id":0'; then
+        echo "Uncensored:  OFF (Heretic-v3 LoRA loaded, scale=0.0)"
+      else
+        echo "Uncensored:  OFF"
+      fi
+    else
+      echo "Uncensored:  ${UNCENSORED} (will apply on wake)"
     fi
     if auth_enabled; then
-      echo "Auth:       ENABLED (user: ${AUTH_USER} | Web Login UI + API Bearer '${AUTH_USER}:<pass>')"
+      echo "Auth:        ENABLED (user: ${AUTH_USER} | Web Login UI + API Bearer '${AUTH_USER}:<pass>')"
     else
-      echo "Auth:       DISABLED"
+      echo "Auth:        DISABLED"
     fi
     if is_tunnel_running; then
       local turl
       turl=$(tunnel_public_url)
-      echo "Tunnel:     RUNNING (${TUNNEL_MODE:-quick})${turl:+ | ${turl}}"
+      echo "Tunnel:      RUNNING (${TUNNEL_MODE:-quick})${turl:+ | ${turl}}"
     elif [ "$TUNNEL" = "on" ]; then
-      echo "Tunnel:     ENABLED (not running — start with: qwen4 tunnel on)"
+      echo "Tunnel:      ENABLED (not running — start with: qwen4 tunnel on)"
     else
-      echo "Tunnel:     DISABLED"
+      echo "Tunnel:      DISABLED"
+    fi
+    if [ -n "$gpid" ]; then
+      local grss_kb grss_mb
+      grss_kb=$(ps -o rss= -p "$gpid" 2>/dev/null | tr -d ' ' || echo 0)
+      grss_mb=$(awk "BEGIN {printf \"%.1f\", ${grss_kb}/1024}")
+      echo "Gateway:     PID ${gpid} | RSS ${grss_mb} MB"
     fi
     if [ -n "$pid" ]; then
       local rss_kb rss_gb mem_pct
       rss_kb=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
       mem_pct=$(ps -o %mem= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
       rss_gb=$(awk "BEGIN {printf \"%.2f\", ${rss_kb}/1048576}")
-      echo "Process:    PID ${pid} | RSS ${rss_gb} GB (${mem_pct}% RAM)"
+      echo "Backend:     PID ${pid} | RSS ${rss_gb} GB (${mem_pct}% RAM)"
+    else
+      echo "Backend:     SLEEPING (0.00 GB model RAM)"
     fi
   else
-    echo "Status:     STOPPED"
-    echo "Config:     ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, wired_limit=${wired_mb} MB"
+    echo "Status:      STOPPED"
+    echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, wired_limit=${wired_mb} MB"
+    echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     if auth_enabled; then
-      echo "Auth:       ENABLED (user: ${AUTH_USER})"
+      echo "Auth:        ENABLED (user: ${AUTH_USER})"
     else
-      echo "Auth:       DISABLED"
+      echo "Auth:        DISABLED"
     fi
     if [ "$TUNNEL" = "on" ]; then
-      echo "Tunnel:     ENABLED (${TUNNEL_MODE:-quick})"
+      echo "Tunnel:      ENABLED (${TUNNEL_MODE:-quick})"
     else
-      echo "Tunnel:     DISABLED"
+      echo "Tunnel:      DISABLED"
     fi
-    echo "Start:      qwen4 start -d"
+    echo "Start:       qwen4 start -d"
   fi
 }
 
@@ -1390,11 +2236,30 @@ PY
 }
 
 cmd_logs() {
-  if [ -f "$LOG_FILE" ]; then
-    tail -n 60 "$LOG_FILE"
-  else
-    echo "No log file at $LOG_FILE"
-  fi
+  local target="${1:-server}"
+  case "$target" in
+    gateway|proxy)
+      if [ -f "$PROXY_LOG_FILE" ]; then
+        tail -n 60 "$PROXY_LOG_FILE"
+      else
+        echo "No gateway log file at $PROXY_LOG_FILE"
+      fi
+      ;;
+    tunnel)
+      if [ -f "$TUNNEL_LOG_FILE" ]; then
+        tail -n 60 "$TUNNEL_LOG_FILE"
+      else
+        echo "No tunnel log file at $TUNNEL_LOG_FILE"
+      fi
+      ;;
+    server|*)
+      if [ -f "$LOG_FILE" ]; then
+        tail -n 60 "$LOG_FILE"
+      else
+        echo "No server log file at $LOG_FILE"
+      fi
+      ;;
+  esac
 }
 
 cmd_uninstall() {
@@ -1416,10 +2281,15 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Uncensored + Login UI)
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Auto-Sleep + Login UI)
 
 Usage:
-  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N] [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
+  qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N]
+              [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
+              [--idle-timeout SEC | --always-on]
+  qwen4 idle [status | on [sec] | set <sec> | off | now]  # On-demand sleep/unload (~7 GB idle RAM, silent fan)
+  qwen4 sleep                       # Unload model immediately (keep gateway & tunnel online)
+  qwen4 wake                        # Pre-warm llama-server in background
   qwen4 auth random [user]          # Enable Web Login UI & /v1 API auth with a strong random password
   qwen4 auth set <user> [pass]      # Set custom username & password (or omit pass for random)
   qwen4 auth show                   # Display active username, password, and OpenAI apiKey string
@@ -1433,37 +2303,45 @@ Usage:
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
-  qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget (see profiles below)
+  qwen4 profile [status|turbo|balanced|lite|eco]  # Show or set permanent RAM budget
   qwen4 stop
   qwen4 status
   qwen4 bench
-  qwen4 logs
+  qwen4 logs [server|gateway|tunnel]
   qwen4 uninstall
 
-RAM Profiles (qwen4 profile <name>):
-  turbo    ~12 GB RSS   80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
-  balanced ~10 GB RSS   40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
-  lite     ~8-9 GB RSS  24K ctx, q4_0 KV, MTP 2, -ngl 35
-  eco      ~6-7 GB RSS   8K ctx, q4_0 KV, no MTP, -ngl 30
+On-Demand Idle Sleep (default: ON, 10s timeout):
+  - Idle:     Gateway runs at ~18 MB RAM, 0% GPU/CPU -> Mac stays at ~7 GB RAM, fans silent.
+  - Prompt:   Auto-wakes llama-server (~2-4s via mmap), runs at full Turbo speed (~16 GB active).
+  - Finished: Auto-unloads llama-server after ${IDLE_TIMEOUT}s -> Mac RAM returns to ~7 GB immediately.
+  - Set 'qwen4 idle set 0' for instant unload right after each response, or 'qwen4 idle off' for always-on.
 
-  Pick a profile if other AI processes share RAM or the machine gets OOM-killed.
-  'qwen4 start' also auto-clamps context to live free RAM at launch.
+RAM Profiles (qwen4 profile <name>):
+  turbo    ~12 GB active RSS   80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
+  balanced ~10 GB active RSS   40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
+  lite     ~8-9 GB active RSS  24K ctx, q4_0 KV, MTP 2, -ngl 35
+  eco      ~6-7 GB active RSS   8K ctx, q4_0 KV, no MTP, -ngl 30
 
 Config file: ${CONFIG_FILE}
 EOF
 }
 
 case "${1:-help}" in
+  _backend-exec) shift; cmd_backend_exec "$@" ;;
+  _gateway-run) shift; cmd_gateway_run "$@" ;;
   start) shift; cmd_start "$@" ;;
+  idle) shift; cmd_idle "${1:-status}" "${2:-}" ;;
+  sleep) cmd_sleep ;;
+  wake) cmd_wake ;;
   auth) shift; cmd_auth "$@" ;;
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
   tunnel) shift; cmd_tunnel "${1:-status}" "${@:2}" ;;
   boost) shift; cmd_boost "${1:-}" ;;
-  profile) shift; apply_profile "${1:-turbo}" ;;
+  profile) shift; apply_profile "${1:-status}" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   bench) cmd_bench ;;
-  logs) cmd_logs ;;
+  logs) shift; cmd_logs "${1:-server}" ;;
   uninstall) cmd_uninstall ;;
   -h|--help|help) usage ;;
   *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
