@@ -39,6 +39,30 @@ Qwen4-35B-A3B 除了 35B MoE 主干（每次激活 3B 参数），还附带了�
 | `-np 1 -c 8192 -fa on -ctk q8_0 -ctv q8_0` | 单并发槽 + Flash Attention + Q8 KV 缓存，大幅减少显存开销 |
 | `--spec-type draft-mtp --spec-draft-n-max 2` | 启用内置 MTP 投机解码（实测接受率 ~68.1%，显著拉升生成速度） |
 
+## 按需休眠（Auto-Wake 网关）
+
+默认情况下 `llama-server` 运行在一个轻量网关（约 10 MB 内存）后面，没人提问时 Mac 保持安静：
+
+| 阶段 | 行为 |
+|------|------|
+| **空闲** | `llama-server` 完全卸载（模型占用 0 GB）→ Mac 保持 **~7 GB 内存**，风扇静音 |
+| **收到 Prompt** | 网关自动唤醒 `llama-server`（借助 `mmap` + 懒加载约 1–4 秒），以 Turbo 全速运行 |
+| **响应结束** | 空闲 `IDLE_TIMEOUT` 秒后再次卸载模型 → 内存回落到 ~7 GB |
+
+控制命令：
+
+```bash
+qwen4 idle status       # 查看休眠/唤醒状态、超时与唤醒次数
+qwen4 idle on 60        # 启用 60 秒空闲超时
+qwen4 idle set 60       # 在线修改超时（无需重启；0 = 每条响应后立即卸载）
+qwen4 idle off          # 常开模式（从不休眠）
+qwen4 idle now          # 立即卸载模型
+qwen4 sleep             # 同 'qwen4 idle now'（网关与隧道保持在线）
+qwen4 wake              # 后台预热模型
+```
+
+> **提示 —— Prompt 缓存与长对话：** 每次卸载/唤醒都会清空服务端 prompt 缓存，下一个请求会对完整历史重新 prefill。多轮交互聊天建议设置 **60–120 秒**（`qwen4 idle set 60`），快速追问时缓存保持热度，离开后仍会自动回落到 ~7 GB。仅在单轮 API 调用场景才建议设为 `0`。
+
 ## 同机实测对比（Apple M2 Pro 16 GB）
 
 | 方案 / 参数 | 显存 / 内存占用 | 实测结果 |
@@ -86,7 +110,10 @@ qwen4 status                   # 查看运行状态、PID 与实时物理内存�
 qwen4 bench                    # 跑一遍内置速度与 MTP 命中率测试
 qwen4 logs                     # 查看服务日志
 qwen4 tunnel on|off|status     # 通过 Cloudflare Tunnel 将服务暴露到公网（HTTPS）
+qwen4 idle [status|on|set|off|now]  # 按需休眠/唤醒控制（空闲 ~7 GB 内存）
+qwen4 sleep|wake              # 手动卸载 / 预热模型
 qwen4 stop                     # 停止后台服务，立刻释放 ~9 GB 内存
+qwen4 logs [server|gateway]   # 查看服务 / 网关日志
 qwen4 uninstall                # 干净卸载 CLI 与配置（会提示模型目录路径供按需删除）
 ```
 

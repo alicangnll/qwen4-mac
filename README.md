@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** at **42–46 tok/s** decode speed (**up to 248 tok/s** prefill at 8.8K context) with an **81,920 (`80K`) context window**, **~11.6 GB** physical RAM (RSS), LAN-ready OpenAI `/v1` API, and zero OOM.
+Run **Qwen4-35B-A3B** locally on a **16 GB Apple Silicon Mac** at **42–46 tok/s** decode speed (**up to 248 tok/s** prefill at 8.8K context) with an **81,920 (`80K`) context window**, **~11.6 GB** physical RAM (RSS), LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
 
 Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using `llama.cpp` + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, 3-step MTP speculative decoding (74–80% acceptance), and the Heretic-v3 Uncensored LoRA active.
 
@@ -66,6 +66,30 @@ qwen4 uncensored on      # Auto-downloads 190 MB LoRA (first time) & activates u
 qwen4 uncensored off     # Hot-disables LoRA (scale=0.0) in 5ms without restarting
 qwen4 uncensored status  # Inspect active LoRA adapter state
 ```
+
+## On-Demand Idle Sleep (Auto-Wake Gateway)
+
+By default `llama-server` runs behind a lightweight gateway (~10 MB RAM) that keeps your Mac quiet when nobody is prompting it:
+
+| Phase | What Happens |
+|-------|--------------|
+| **Idle** | `llama-server` is fully unloaded (0 GB model RAM) → Mac stays at **~7 GB RAM**, fans silent |
+| **Prompt arrives** | Gateway auto-wakes `llama-server` (~1–4 s via `mmap` + lazy-load) and runs at full Turbo speed |
+| **Response finished** | Model is unloaded again after `IDLE_TIMEOUT` seconds → RAM returns to ~7 GB |
+
+Controls:
+
+```bash
+qwen4 idle status       # Show sleep/wake state, timeout, total wakes
+qwen4 idle on 60        # Enable with 60s idle timeout
+qwen4 idle set 60       # Change timeout live (no restart; 0 = unload instantly after each response)
+qwen4 idle off          # Always-on mode (never sleep)
+qwen4 idle now          # Unload the model immediately
+qwen4 sleep             # Same as 'qwen4 idle now' (gateway & tunnel stay online)
+qwen4 wake              # Pre-warm the model in the background
+```
+
+> **Tip — prompt cache & long chats:** every unload/wake cycle clears the server-side prompt cache, so the next request re-runs prefill on the full history. For interactive multi-turn chats, a timeout of **60–120 s** (`qwen4 idle set 60`) keeps the cache warm between quick follow-ups while still dropping to ~7 GB when you walk away. Use `0` only for single-shot API use.
 
 ## Web Login UI & OpenAI `/v1` API Authentication (Random Password by Default)
 
@@ -144,7 +168,10 @@ qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
+qwen4 idle [status|on|set|off|now]  # On-demand sleep/wake control (~7 GB idle RAM)
+qwen4 sleep|wake              # Manually unload / pre-warm the model
 qwen4 stop                     # Stop background server and free ~12 GB RAM
+qwen4 logs [server|gateway]   # Tail server / gateway logs
 qwen4 uninstall                # Remove CLI and config (model path printed if you want to delete it)
 ```
 
