@@ -6,6 +6,15 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
+# Ensure Homebrew locations are on PATH even in ssh / launchd sessions
+# (they don't inherit the interactive shell's PATH).
+for _d in /opt/homebrew/bin /usr/local/bin; do
+  if [ -d "$_d" ] && [ ":$PATH:" != ":$_d:" ]; then
+    PATH="$_d:$PATH"
+    export PATH
+  fi
+done
+
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
@@ -48,6 +57,8 @@ TUNNEL_HOSTNAME="${TUNNEL_HOSTNAME:-}"
 IDLE_UNLOAD="${IDLE_UNLOAD:-on}"
 IDLE_TIMEOUT="${IDLE_TIMEOUT:-10}"
 WAKE_TIMEOUT="${WAKE_TIMEOUT:-90}"
+# Web UI toggle: 'off' serves only the OpenAI-compatible /v1 API (no login page, no web chat)
+WEBUI="${WEBUI:-on}"
 POLL_LEVEL="${POLL_LEVEL:-0}"
 CACHE_RAM="${CACHE_RAM:-0}"
 NO_WARMUP="${NO_WARMUP:-on}"
@@ -70,6 +81,13 @@ auth_enabled() {
 
 idle_unload_enabled() {
   case "${IDLE_UNLOAD:-on}" in
+    on|1|true|yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+webui_enabled() {
+  case "${WEBUI:-on}" in
     on|1|true|yes) return 0 ;;
     *) return 1 ;;
   esac
@@ -108,6 +126,17 @@ api_curl() {
 }
 
 ensure_llama_server() {
+  if ! command -v llama-server >/dev/null 2>&1; then
+    # Add common Homebrew / Intel brew locations so ssh & launchd sessions
+    # (which don't inherit the user shell PATH) still find llama-server.
+    for _d in /opt/homebrew/bin /usr/local/bin /usr/local/opt/llama.cpp/bin; do
+      if [ -x "$_d/llama-server" ]; then
+        PATH="$_d:$PATH"
+        export PATH
+        break
+      fi
+    done
+  fi
   if ! command -v llama-server >/dev/null 2>&1; then
     echo "Error: llama-server not found. Run: brew install llama.cpp" >&2
     exit 1
@@ -499,6 +528,7 @@ run_gateway_python() {
   QWEN4_CONTEXT="$CONTEXT" \
   QWEN4_IDLE_UNLOAD="$(idle_unload_enabled && echo 1 || echo 0)" \
   QWEN4_IDLE_TIMEOUT="$IDLE_TIMEOUT" \
+  QWEN4_WEBUI="$(webui_enabled && echo 1 || echo 0)" \
   QWEN4_WAKE_TIMEOUT="$WAKE_TIMEOUT" \
   QWEN4_EAGER_START="$eager_start" \
   exec python3 -u - "$listen_host" "$listen_port" "$target_port" <<'PY'
@@ -525,6 +555,7 @@ CONTEXT = int(os.environ.get("QWEN4_CONTEXT", "81920") or "81920")
 IDLE_UNLOAD = os.environ.get("QWEN4_IDLE_UNLOAD", "1") == "1"
 IDLE_TIMEOUT = max(0, int(os.environ.get("QWEN4_IDLE_TIMEOUT", "10") or "10"))
 WAKE_TIMEOUT = max(10, int(os.environ.get("QWEN4_WAKE_TIMEOUT", "90") or "90"))
+WEBUI_ENABLED = os.environ.get("QWEN4_WEBUI", "1") == "1"
 EAGER_START = os.environ.get("QWEN4_EAGER_START", "0") == "1"
 
 os.makedirs(WEBUI_CACHE_DIR, exist_ok=True)
@@ -567,6 +598,7 @@ def write_state():
         "active_requests": active_requests,
         "idle_unload": IDLE_UNLOAD,
         "idle_timeout": IDLE_TIMEOUT,
+        "webui": WEBUI_ENABLED,
         "idle_elapsed": round(idle_elapsed, 1) if backend_state == "awake" and active_requests == 0 else 0.0,
         "total_wakes": total_wakes,
         "updated_at": round(now_wall, 1),
@@ -608,7 +640,9 @@ def reload_config_from_disk():
         ALIAS = kv["ALIAS"]
     if "CONTEXT" in kv and kv["CONTEXT"].isdigit():
         CONTEXT = int(kv["CONTEXT"])
-    log(f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, IDLE_TIMEOUT={IDLE_TIMEOUT}s")
+    if "WEBUI" in kv:
+        WEBUI_ENABLED = kv["WEBUI"].lower() in ("on", "1", "true", "yes")
+    log(f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, IDLE_TIMEOUT={IDLE_TIMEOUT}s, WEBUI={'on' if WEBUI_ENABLED else 'off'}")
     write_state()
 
 def backend_alive():
@@ -923,6 +957,11 @@ UNAUTH_JSON_RESP = build_json_resp(
     {"error": {"message": "Authentication required (Bearer user:pass or Basic Auth)", "code": 401}},
 )
 
+WEBUI_DISABLED_JSON_RESP = build_json_resp(
+    "HTTP/1.1 404 Not Found",
+    {"error": {"message": "Web UI disabled on this server (API-only mode: use /v1). Enable with 'qwen4 webui on'.", "code": 404}},
+)
+
 OPTIONS_RESP = (
     b"HTTP/1.1 204 No Content\r\n"
     b"Access-Control-Allow-Origin: *\r\n"
@@ -1177,6 +1216,12 @@ async def handle_client(c_reader, c_writer):
                 headers_dict[kl] = v.strip()
                 if kl not in ("authorization", "x-api-key", "connection"):
                     kept_headers.append(line)
+
+        if not WEBUI_ENABLED and (wants_html(method, path, headers_dict) or is_cacheable_webui(method, path) or path in ("/auth/login", "/auth/logout", "/logout", "/", "/index.html")):
+            c_writer.write(WEBUI_DISABLED_JSON_RESP)
+            await c_writer.drain()
+            c_writer.close()
+            return
 
         if AUTH_ENABLED:
             if path in ("/auth/logout", "/logout"):
@@ -1550,6 +1595,57 @@ PY
       ;;
     *)
       echo "Usage: qwen4 idle [status | on [seconds] | set <seconds> | off | now]" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_webui() {
+  local sub="${1:-status}"
+  case "$sub" in
+    on|enable)
+      set_config_kv "WEBUI" "on"
+      WEBUI="on"
+      echo "Web UI ENABLED (login page + web chat at http://<mac-ip>:${PORT})."
+      if is_proxy_running; then
+        signal_gateway HUP
+        echo "Live-reloaded running gateway."
+      elif is_running || is_proxy_running; then
+        echo "Restarting service with Web UI enabled..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    off|disable)
+      set_config_kv "WEBUI" "off"
+      WEBUI="off"
+      echo "Web UI DISABLED — server now serves API only (http://<mac-ip>:${PORT}/v1)."
+      echo "Browser requests will get 404; OpenAI-compatible clients keep working."
+      if is_proxy_running; then
+        signal_gateway HUP
+        echo "Live-reloaded running gateway."
+      elif is_running || is_proxy_running; then
+        echo "Restarting service with Web UI disabled..."
+        cmd_stop
+        cmd_start -d
+      fi
+      ;;
+    status)
+      echo "Web UI:      $(webui_enabled && echo "ENABLED (http://<mac-ip>:${PORT})" || echo "DISABLED (API-only: /v1)")"
+      if is_proxy_running && [ -f "$STATE_FILE" ]; then
+        python3 - "$STATE_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        s = json.load(f)
+    print(f"Gateway:     Web UI flag in running gateway: {'on' if s.get('webui') else 'off'}")
+except Exception:
+    pass
+PY
+      fi
+      ;;
+    *)
+      echo "Usage: qwen4 webui [on | off | status]" >&2
       exit 1
       ;;
   esac
@@ -2125,7 +2221,11 @@ PY
     else
       echo "Status:      RUNNING"
     fi
-    echo "Web UI:      http://${HOST}:${PORT}"
+    if webui_enabled; then
+      echo "Web UI:      http://${HOST}:${PORT}"
+    else
+      echo "Web UI:      DISABLED (API-only: http://${HOST}:${PORT}/v1)"
+    fi
     echo "API:         http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
@@ -2288,6 +2388,7 @@ Usage:
               [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
               [--idle-timeout SEC | --always-on]
   qwen4 idle [status | on [sec] | set <sec> | off | now]  # On-demand sleep/unload (~7 GB idle RAM, silent fan)
+  qwen4 webui [on | off | status]         # Disable Web UI (API-only mode) or re-enable it
   qwen4 sleep                       # Unload model immediately (keep gateway & tunnel online)
   qwen4 wake                        # Pre-warm llama-server in background
   qwen4 auth random [user]          # Enable Web Login UI & /v1 API auth with a strong random password
@@ -2331,6 +2432,7 @@ case "${1:-help}" in
   _gateway-run) shift; cmd_gateway_run "$@" ;;
   start) shift; cmd_start "$@" ;;
   idle) shift; cmd_idle "${1:-status}" "${2:-}" ;;
+  webui) shift; cmd_webui "${1:-status}" ;;
   sleep) cmd_sleep ;;
   wake) cmd_wake ;;
   auth) shift; cmd_auth "$@" ;;
