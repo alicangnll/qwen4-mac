@@ -4,14 +4,29 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B via llama.cpp on Apple Silicon
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}")"
+resolve_self_path() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" 2>/dev/null && pwd)"
+    src="$(readlink "$src")"
+    if [[ "$src" != /* ]]; then
+      src="${dir}/${src}"
+    fi
+  done
+  echo "$(cd -P "$(dirname "$src")" 2>/dev/null && pwd)/$(basename "$src")"
+}
+
+SELF_PATH="$(resolve_self_path)"
 
 # Ensure Homebrew locations are on PATH even in ssh / launchd sessions
-# (they don't inherit the interactive shell's PATH).
-for _d in /opt/homebrew/bin /usr/local/bin; do
-  if [ -d "$_d" ] && [ ":$PATH:" != ":$_d:" ]; then
-    PATH="$_d:$PATH"
-    export PATH
+# (prepend /usr/local/bin first, then /opt/homebrew/bin so Apple Silicon Homebrew always wins).
+for _d in /usr/local/bin /opt/homebrew/bin; do
+  if [ -d "$_d" ]; then
+    case ":${PATH}:" in
+      *":${_d}:"*) ;;
+      *) PATH="${_d}:${PATH}"; export PATH ;;
+    esac
   fi
 done
 
@@ -27,7 +42,7 @@ TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
-# Defaults (Turbo performance on prompt + silent on-demand idle unload)
+# Defaults (Turbo performance on prompt + silent on-demand idle unload + Cloudflare anti-524)
 QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
 HOST="${HOST:-0.0.0.0}"
@@ -46,17 +61,21 @@ AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-qwen4-35b-a3b}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
+
+# Cloudflare Tunnel settings
 TUNNEL="${TUNNEL:-off}"
 TUNNEL_MODE="${TUNNEL_MODE:-quick}"
 TUNNEL_TOKEN="${TUNNEL_TOKEN:-}"
 TUNNEL_HOSTNAME="${TUNNEL_HOSTNAME:-}"
+TUNNEL_PROTOCOL="${TUNNEL_PROTOCOL:-http2}"
 
-# On-demand idle sleep & thermal hygiene:
+# On-demand idle sleep, thermal hygiene, API-only WebUI toggle & anti-524 keepalive:
 # Keeps Mac idle RAM at ~7 GB (0 GB model RAM) and fans silent; auto-wakes llama-server on prompt
 # (~15-16 GB during generation) and unloads back to ~7 GB once the response finishes.
 IDLE_UNLOAD="${IDLE_UNLOAD:-on}"
 IDLE_TIMEOUT="${IDLE_TIMEOUT:-10}"
 WAKE_TIMEOUT="${WAKE_TIMEOUT:-90}"
+KEEPALIVE_INTERVAL="${KEEPALIVE_INTERVAL:-15}"
 # Web UI toggle: 'off' serves only the OpenAI-compatible /v1 API (no login page, no web chat)
 WEBUI="${WEBUI:-on}"
 POLL_LEVEL="${POLL_LEVEL:-0}"
@@ -94,7 +113,8 @@ webui_enabled() {
 }
 
 gateway_enabled() {
-  auth_enabled || idle_unload_enabled
+  # Gateway handles auth, on-demand idle unload, API-only WebUI blocking, and Cloudflare anti-524 keepalives
+  auth_enabled || idle_unload_enabled || ! webui_enabled || [ "${TUNNEL:-off}" = "on" ]
 }
 
 generate_random_password() {
@@ -119,17 +139,15 @@ backend_host() {
 
 api_curl() {
   if auth_enabled; then
-    curl -H "Authorization: Bearer ${AUTH_USER}:${AUTH_PASS}" "$@"
+    curl --noproxy '*' -H "Authorization: Bearer ${AUTH_USER}:${AUTH_PASS}" "$@"
   else
-    curl "$@"
+    curl --noproxy '*' "$@"
   fi
 }
 
 ensure_llama_server() {
   if ! command -v llama-server >/dev/null 2>&1; then
-    # Add common Homebrew / Intel brew locations so ssh & launchd sessions
-    # (which don't inherit the user shell PATH) still find llama-server.
-    for _d in /opt/homebrew/bin /usr/local/bin /usr/local/opt/llama.cpp/bin; do
+    for _d in /opt/homebrew/bin /usr/local/bin /opt/homebrew/opt/llama.cpp/bin /usr/local/opt/llama.cpp/bin; do
       if [ -x "$_d/llama-server" ]; then
         PATH="$_d:$PATH"
         export PATH
@@ -209,6 +227,15 @@ health_host() {
 
 ensure_cloudflared() {
   if ! command -v cloudflared >/dev/null 2>&1; then
+    for _d in /opt/homebrew/bin /usr/local/bin; do
+      if [ -x "$_d/cloudflared" ]; then
+        PATH="$_d:$PATH"
+        export PATH
+        break
+      fi
+    done
+  fi
+  if ! command -v cloudflared >/dev/null 2>&1; then
     echo "Error: cloudflared not found. Install it with: brew install cloudflared" >&2
     return 1
   fi
@@ -246,16 +273,17 @@ start_tunnel() {
     echo "Cloudflare tunnel already running (PID $(cat "$TUNNEL_PID_FILE"))."
     return 0
   fi
+  local proto="${TUNNEL_PROTOCOL:-http2}"
   if [ "${TUNNEL_MODE:-quick}" = "token" ]; then
     if [ -z "${TUNNEL_TOKEN:-}" ]; then
       echo "Error: TUNNEL_TOKEN is empty. Provide one with: qwen4 tunnel token <token>" >&2
       return 1
     fi
-    echo "Starting Cloudflare named tunnel (token auth)..."
-    nohup cloudflared tunnel run --token "$TUNNEL_TOKEN" >"$TUNNEL_LOG_FILE" 2>&1 &
+    echo "Starting Cloudflare named tunnel (token auth, protocol=${proto})..."
+    nohup cloudflared tunnel --no-autoupdate --protocol "$proto" run --token "$TUNNEL_TOKEN" >"$TUNNEL_LOG_FILE" 2>&1 &
   else
-    echo "Starting Cloudflare quick tunnel -> http://127.0.0.1:${PORT} ..."
-    nohup cloudflared tunnel --url "http://127.0.0.1:${PORT}" >"$TUNNEL_LOG_FILE" 2>&1 &
+    echo "Starting Cloudflare quick tunnel (protocol=${proto}) -> http://127.0.0.1:${PORT} ..."
+    nohup cloudflared tunnel --no-autoupdate --protocol "$proto" --url "http://127.0.0.1:${PORT}" >"$TUNNEL_LOG_FILE" 2>&1 &
   fi
   local tpid=$!
   echo "$tpid" >"$TUNNEL_PID_FILE"
@@ -285,6 +313,11 @@ stop_tunnel() {
     local tpid
     tpid=$(cat "$TUNNEL_PID_FILE")
     kill "$tpid" 2>/dev/null || true
+    for _ in $(seq 1 10); do
+      kill -0 "$tpid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$tpid" 2>/dev/null || true
     rm -f "$TUNNEL_PID_FILE"
     echo "Cloudflare tunnel stopped (PID $tpid)."
   else
@@ -300,9 +333,16 @@ cmd_tunnel() {
       set_config_kv "TUNNEL_MODE" "quick"
       TUNNEL="on"
       TUNNEL_MODE="quick"
-      echo "TUNNEL=on saved (quick mode: random *.trycloudflare.com hostname)."
+      echo "TUNNEL=on saved (quick mode: random *.trycloudflare.com hostname, protocol=${TUNNEL_PROTOCOL:-http2})."
       if is_service_running; then
-        start_tunnel || return 1
+        stop_tunnel >/dev/null 2>&1 || true
+        if ! is_proxy_running; then
+          echo "Restarting via anti-524 gateway for Cloudflare Tunnel..."
+          cmd_stop
+          cmd_start -d
+        else
+          start_tunnel || return 1
+        fi
       else
         echo "Tunnel will auto-start on next: qwen4 start -d"
       fi
@@ -324,11 +364,17 @@ cmd_tunnel() {
       TUNNEL_TOKEN="$tok"
       TUNNEL_MODE="token"
       TUNNEL="on"
-      echo "Named tunnel token saved (mode=token, TUNNEL=on)."
+      echo "Named tunnel token saved (mode=token, TUNNEL=on, protocol=${TUNNEL_PROTOCOL:-http2})."
       echo "In Cloudflare Zero Trust -> Networks -> Tunnels: create a tunnel, copy its token here," >&2
       echo "then set a Public Hostname pointing to http://127.0.0.1:${PORT} (or 'qwen4 tunnel hostname <host>')."
       if is_service_running; then
-        start_tunnel
+        stop_tunnel >/dev/null 2>&1 || true
+        if ! is_proxy_running; then
+          cmd_stop
+          cmd_start -d
+        else
+          start_tunnel
+        fi
       fi
       ;;
     hostname)
@@ -341,6 +387,24 @@ cmd_tunnel() {
       TUNNEL_HOSTNAME="$h"
       echo "Hostname set to https://${h} (used by 'qwen4 tunnel url' and 'qwen4 tunnel status')." >&2
       echo "Cloudflare Zero Trust -> Tunnels -> your tunnel -> Public Hostname: ${h} -> http://127.0.0.1:${PORT}" >&2
+      ;;
+    protocol)
+      local p="${2:-}"
+      case "$p" in
+        http2|quic|auto)
+          set_config_kv "TUNNEL_PROTOCOL" "$p"
+          TUNNEL_PROTOCOL="$p"
+          echo "TUNNEL_PROTOCOL=${p} saved."
+          if is_tunnel_running; then
+            stop_tunnel
+            start_tunnel
+          fi
+          ;;
+        *)
+          echo "Usage: qwen4 tunnel protocol [http2 | quic | auto]  (default: http2)" >&2
+          return 1
+          ;;
+      esac
       ;;
     url)
       local u
@@ -355,6 +419,7 @@ cmd_tunnel() {
     status)
       echo "Tunnel:     $([ "$TUNNEL" = "on" ] && echo ENABLED || echo DISABLED)"
       echo "Mode:       ${TUNNEL_MODE:-quick}"
+      echo "Protocol:   ${TUNNEL_PROTOCOL:-http2}"
       if is_tunnel_running; then
         echo "Process:    RUNNING (PID $(cat "$TUNNEL_PID_FILE"))"
         local u
@@ -369,7 +434,7 @@ cmd_tunnel() {
       echo "Log:        ${TUNNEL_LOG_FILE}"
       ;;
     *)
-      echo "Usage: qwen4 tunnel [on | off | token <token> | hostname <host> | url | status]" >&2
+      echo "Usage: qwen4 tunnel [on | off | token <token> | hostname <host> | protocol <http2|quic|auto> | url | status]" >&2
       return 1
       ;;
   esac
@@ -495,6 +560,7 @@ apply_start_overrides() {
   [ -n "${QWEN4_OVERRIDE_AUTH_PASS:-}" ] && AUTH_PASS="$QWEN4_OVERRIDE_AUTH_PASS"
   [ -n "${QWEN4_OVERRIDE_IDLE_UNLOAD:-}" ] && IDLE_UNLOAD="$QWEN4_OVERRIDE_IDLE_UNLOAD"
   [ -n "${QWEN4_OVERRIDE_IDLE_TIMEOUT:-}" ] && IDLE_TIMEOUT="$QWEN4_OVERRIDE_IDLE_TIMEOUT"
+  [ -n "${QWEN4_OVERRIDE_WEBUI:-}" ] && WEBUI="$QWEN4_OVERRIDE_WEBUI"
   if [ -n "${QWEN4_INTERNAL_KEY:-}" ]; then
     INTERNAL_API_KEY="$QWEN4_INTERNAL_KEY"
   fi
@@ -530,6 +596,7 @@ run_gateway_python() {
   QWEN4_IDLE_TIMEOUT="$IDLE_TIMEOUT" \
   QWEN4_WEBUI="$(webui_enabled && echo 1 || echo 0)" \
   QWEN4_WAKE_TIMEOUT="$WAKE_TIMEOUT" \
+  QWEN4_KEEPALIVE_INTERVAL="$KEEPALIVE_INTERVAL" \
   QWEN4_EAGER_START="$eager_start" \
   exec python3 -u - "$listen_host" "$listen_port" "$target_port" <<'PY'
 import asyncio, base64, gzip, hashlib, hmac, html, http.cookies, json, os, secrets, signal, socket, sys, time, urllib.parse
@@ -555,6 +622,7 @@ CONTEXT = int(os.environ.get("QWEN4_CONTEXT", "81920") or "81920")
 IDLE_UNLOAD = os.environ.get("QWEN4_IDLE_UNLOAD", "1") == "1"
 IDLE_TIMEOUT = max(0, int(os.environ.get("QWEN4_IDLE_TIMEOUT", "10") or "10"))
 WAKE_TIMEOUT = max(10, int(os.environ.get("QWEN4_WAKE_TIMEOUT", "90") or "90"))
+KEEPALIVE_INTERVAL = max(5.0, float(os.environ.get("QWEN4_KEEPALIVE_INTERVAL", "15") or "15"))
 WEBUI_ENABLED = os.environ.get("QWEN4_WEBUI", "1") == "1"
 EAGER_START = os.environ.get("QWEN4_EAGER_START", "0") == "1"
 
@@ -577,6 +645,23 @@ wake_requested = False
 shutting_down = False
 lifecycle_lock = asyncio.Lock()
 
+INFERENCE_PATHS = (
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/completion",
+    "/v1/messages",
+    "/v1/responses",
+)
+
+IDLE_SAFE_PATHS = (
+    "/health",
+    "/v1/models",
+    "/models",
+    "/slots",
+    "/props",
+    "/lora-adapters",
+)
+
 STATIC_EXTS = (
     ".html", ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg",
     ".gif", ".ico", ".woff", ".woff2", ".ttf", ".webp", ".webmanifest", ".map",
@@ -598,6 +683,7 @@ def write_state():
         "active_requests": active_requests,
         "idle_unload": IDLE_UNLOAD,
         "idle_timeout": IDLE_TIMEOUT,
+        "keepalive_interval": KEEPALIVE_INTERVAL,
         "webui": WEBUI_ENABLED,
         "idle_elapsed": round(idle_elapsed, 1) if backend_state == "awake" and active_requests == 0 else 0.0,
         "total_wakes": total_wakes,
@@ -612,7 +698,7 @@ def write_state():
         pass
 
 def reload_config_from_disk():
-    global IDLE_UNLOAD, IDLE_TIMEOUT, WAKE_TIMEOUT, ALIAS, CONTEXT
+    global IDLE_UNLOAD, IDLE_TIMEOUT, WAKE_TIMEOUT, KEEPALIVE_INTERVAL, ALIAS, CONTEXT, WEBUI_ENABLED
     if not os.path.isfile(CONFIG_FILE):
         return
     kv = {}
@@ -636,13 +722,22 @@ def reload_config_from_disk():
         IDLE_TIMEOUT = max(0, int(kv["IDLE_TIMEOUT"]))
     if "WAKE_TIMEOUT" in kv and kv["WAKE_TIMEOUT"].isdigit():
         WAKE_TIMEOUT = max(10, int(kv["WAKE_TIMEOUT"]))
+    if "KEEPALIVE_INTERVAL" in kv:
+        try:
+            KEEPALIVE_INTERVAL = max(5.0, float(kv["KEEPALIVE_INTERVAL"]))
+        except ValueError:
+            pass
     if "ALIAS" in kv and kv["ALIAS"]:
         ALIAS = kv["ALIAS"]
     if "CONTEXT" in kv and kv["CONTEXT"].isdigit():
         CONTEXT = int(kv["CONTEXT"])
     if "WEBUI" in kv:
         WEBUI_ENABLED = kv["WEBUI"].lower() in ("on", "1", "true", "yes")
-    log(f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, IDLE_TIMEOUT={IDLE_TIMEOUT}s, WEBUI={'on' if WEBUI_ENABLED else 'off'}")
+    log(
+        f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, "
+        f"IDLE_TIMEOUT={IDLE_TIMEOUT}s, KEEPALIVE={KEEPALIVE_INTERVAL}s, "
+        f"WEBUI={'on' if WEBUI_ENABLED else 'off'}"
+    )
     write_state()
 
 def backend_alive():
@@ -928,7 +1023,7 @@ def render_login_html(error_msg="", next_path="/"):
 </body>
 </html>""".encode("utf-8")
 
-def build_json_resp(status_line, obj):
+def build_json_resp(status_line, obj, head_only=False):
     body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
     hdrs = [
         status_line,
@@ -938,9 +1033,9 @@ def build_json_resp(status_line, obj):
         f"Content-Length: {len(body)}",
         "Connection: close",
     ]
-    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + (b"" if head_only else body)
 
-def build_html_resp(status_line, body_bytes, extra_headers=None):
+def build_html_resp(status_line, body_bytes, extra_headers=None, head_only=False):
     hdrs = [
         status_line,
         "Content-Type: text/html; charset=utf-8",
@@ -950,17 +1045,21 @@ def build_html_resp(status_line, body_bytes, extra_headers=None):
     ]
     if extra_headers:
         hdrs.extend(extra_headers)
-    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body_bytes
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + (b"" if head_only else body_bytes)
 
-UNAUTH_JSON_RESP = build_json_resp(
-    "HTTP/1.1 401 Unauthorized",
-    {"error": {"message": "Authentication required (Bearer user:pass or Basic Auth)", "code": 401}},
-)
+def build_stream_head(content_type):
+    return (
+        "HTTP/1.1 200 OK\r\n"
+        f"Content-Type: {content_type}\r\n"
+        "Cache-Control: no-cache, no-transform\r\n"
+        "X-Accel-Buffering: no\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("latin-1")
 
-WEBUI_DISABLED_JSON_RESP = build_json_resp(
-    "HTTP/1.1 404 Not Found",
-    {"error": {"message": "Web UI disabled on this server (API-only mode: use /v1). Enable with 'qwen4 webui on'.", "code": 404}},
-)
+UNAUTH_JSON_OBJ = {"error": {"message": "Authentication required (Bearer user:pass or Basic Auth)", "code": 401}}
+WEBUI_DISABLED_JSON_OBJ = {"error": {"message": "Web UI disabled on this server (API-only mode: use /v1). Enable with 'qwen4 webui on'.", "code": 404}}
 
 OPTIONS_RESP = (
     b"HTTP/1.1 204 No Content\r\n"
@@ -979,6 +1078,14 @@ def set_nodelay(writer):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
+
+def is_https_request(headers_dict):
+    if headers_dict.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https":
+        return True
+    cf_visitor = headers_dict.get("cf-visitor", "")
+    if '"https"' in cf_visitor.lower():
+        return True
+    return False
 
 def check_auth(headers_dict):
     if not AUTH_ENABLED:
@@ -1006,23 +1113,24 @@ def check_auth(headers_dict):
         return True
     return False
 
+def is_idle_safe_endpoint(method, path):
+    if method not in ("GET", "HEAD"):
+        return False
+    return path in IDLE_SAFE_PATHS
+
+def is_inference_request(method, path):
+    return method == "POST" and path in INFERENCE_PATHS
+
 def wants_html(method, path, headers_dict):
     if method not in ("GET", "HEAD"):
         return False
-    if path.startswith("/v1/") or path.startswith("/api/"):
+    if path.startswith("/v1/") or path.startswith("/api/") or path in IDLE_SAFE_PATHS:
         return False
     accept = headers_dict.get("accept", "").lower()
     return "text/html" in accept or path in ("/", "/index.html", "/auth/login")
 
-def is_idle_safe_endpoint(method, path):
-    if method not in ("GET", "HEAD"):
-        return False
-    return path in ("/health", "/v1/models", "/models", "/slots", "/props", "/lora-adapters")
-
-def is_cacheable_webui(method, path):
-    if method != "GET":
-        return False
-    if path in ("/health", "/v1/models", "/models", "/slots", "/props", "/lora-adapters", "/metrics"):
+def is_webui_asset_path(path):
+    if path in IDLE_SAFE_PATHS or path == "/metrics":
         return False
     if path.startswith("/v1/") or path.startswith("/api/") or path.startswith("/auth/"):
         return False
@@ -1031,6 +1139,18 @@ def is_cacheable_webui(method, path):
     low = path.lower()
     return any(low.endswith(ext) for ext in STATIC_EXTS)
 
+def is_cacheable_webui(method, path):
+    return method == "GET" and is_webui_asset_path(path)
+
+def is_blocked_when_webui_off(method, path, headers_dict):
+    if path in ("/auth/login", "/auth/logout", "/logout", "/", "/index.html"):
+        return True
+    if path.startswith("/v1/") or path.startswith("/api/") or path in IDLE_SAFE_PATHS:
+        return False
+    if is_webui_asset_path(path) or wants_html(method, path, headers_dict):
+        return True
+    return False
+
 def cache_paths(key):
     h = hashlib.sha256(key.encode("utf-8")).hexdigest()
     return (
@@ -1038,7 +1158,7 @@ def cache_paths(key):
         os.path.join(WEBUI_CACHE_DIR, h + ".body"),
     )
 
-def load_cached_response(key, client_accept_encoding=""):
+def load_cached_response(key, client_accept_encoding="", head_only=False):
     meta_p, body_p = cache_paths(key)
     if not (os.path.isfile(meta_p) and os.path.isfile(body_p)):
         return None
@@ -1065,7 +1185,7 @@ def load_cached_response(key, client_accept_encoding=""):
     ]
     if enc:
         hdrs.append(f"Content-Encoding: {enc}")
-    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body
+    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + (b"" if head_only else body)
 
 def save_cached_response(key, raw_response_bytes):
     if b"\r\n\r\n" not in raw_response_bytes:
@@ -1099,14 +1219,15 @@ def save_cached_response(key, raw_response_bytes):
     except OSError:
         pass
 
-def synthetic_sleeping_response(path, accept_enc=""):
+def synthetic_sleeping_response(path, accept_enc="", head_only=False):
     if path == "/health":
         return build_json_resp("HTTP/1.1 200 OK", {
             "status": "ok",
             "state": backend_state,
             "idle_unload": IDLE_UNLOAD,
             "idle_timeout": IDLE_TIMEOUT,
-        })
+            "webui": WEBUI_ENABLED,
+        }, head_only=head_only)
     if path in ("/v1/models", "/models"):
         return build_json_resp("HTTP/1.1 200 OK", {
             "object": "list",
@@ -1117,17 +1238,17 @@ def synthetic_sleeping_response(path, accept_enc=""):
                 "owned_by": "llamacpp",
                 "meta": {"state": backend_state, "on_demand": IDLE_UNLOAD},
             }],
-        })
+        }, head_only=head_only)
     if path == "/slots":
         return build_json_resp("HTTP/1.1 200 OK", [{
             "id": 0,
             "is_processing": False,
             "state": backend_state,
-        }])
+        }], head_only=head_only)
     if path == "/lora-adapters":
-        return build_json_resp("HTTP/1.1 200 OK", [])
+        return build_json_resp("HTTP/1.1 200 OK", [], head_only=head_only)
     if path == "/props":
-        cached = load_cached_response("/props", accept_enc)
+        cached = load_cached_response("/props", accept_enc, head_only=head_only)
         if cached is not None:
             return cached
         return build_json_resp("HTTP/1.1 200 OK", {
@@ -1136,8 +1257,265 @@ def synthetic_sleeping_response(path, accept_enc=""):
             "default_generation_settings": {"n_ctx": CONTEXT},
             "modalities": {"vision": False, "audio": False},
             "state": backend_state,
-        })
+        }, head_only=head_only)
     return None
+
+async def read_http_head(reader, max_size=131072, timeout=3600.0):
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = await asyncio.wait_for(reader.read(16384), timeout=timeout)
+        if not chunk:
+            return None, b""
+        buf += chunk
+        if len(buf) > max_size:
+            return None, b""
+    return buf.split(b"\r\n\r\n", 1)
+
+async def drain_request_body(reader, rest, headers_dict, max_body=64 * 1024 * 1024):
+    """Consume the entire HTTP POST body immediately so Cloudflare's 30s Proxy Write Timeout never triggers."""
+    te = headers_dict.get("transfer-encoding", "").lower()
+    if "chunked" in te:
+        buf = bytearray(rest)
+        out = bytearray()
+        while True:
+            while b"\r\n" not in buf:
+                more = await asyncio.wait_for(reader.read(65536), timeout=30.0)
+                if not more:
+                    raise EOFError("Truncated chunked request body")
+                buf.extend(more)
+            idx = buf.index(b"\r\n")
+            size_line = bytes(buf[:idx]).split(b";", 1)[0].strip()
+            del buf[:idx + 2]
+            csize = int(size_line, 16)
+            if csize == 0:
+                while len(buf) < 2:
+                    more = await asyncio.wait_for(reader.read(4096), timeout=5.0)
+                    if not more:
+                        break
+                    buf.extend(more)
+                break
+            if len(out) + csize > max_body:
+                raise ValueError("Request body too large")
+            need = csize + 2
+            while len(buf) < need:
+                more = await asyncio.wait_for(reader.read(min(65536, need - len(buf))), timeout=30.0)
+                if not more:
+                    raise EOFError("Truncated chunk payload")
+                buf.extend(more)
+            out.extend(buf[:csize])
+            del buf[:need]
+        return bytes(out)
+
+    clen_s = headers_dict.get("content-length", "")
+    if clen_s.isdigit():
+        clen = int(clen_s)
+        if clen > max_body:
+            raise ValueError("Request body too large")
+        buf = bytearray(rest)
+        while len(buf) < clen:
+            more = await asyncio.wait_for(reader.read(min(65536, clen - len(buf))), timeout=30.0)
+            if not more:
+                break
+            buf.extend(more)
+        return bytes(buf[:clen])
+
+    return rest
+
+async def send_chunk(writer, data):
+    if not data:
+        return
+    writer.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+    await writer.drain()
+
+async def finish_chunked(writer):
+    writer.write(b"0\r\n\r\n")
+    await writer.drain()
+
+async def iter_backend_payload(b_reader, initial_rest, is_chunked, keepalive_sec):
+    """Yields raw payload bytes or None on keepalive timeout at clean chunk boundaries."""
+    buf = bytearray(initial_rest)
+    if not is_chunked:
+        if buf:
+            yield bytes(buf)
+            buf.clear()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(b_reader.read(65536), timeout=keepalive_sec)
+            except asyncio.TimeoutError:
+                yield None
+                continue
+            if not chunk:
+                break
+            yield chunk
+        return
+
+    while True:
+        while b"\r\n" not in buf:
+            try:
+                more = await asyncio.wait_for(b_reader.read(65536), timeout=keepalive_sec)
+            except asyncio.TimeoutError:
+                yield None
+                continue
+            if not more:
+                return
+            buf.extend(more)
+        idx = buf.index(b"\r\n")
+        size_line = bytes(buf[:idx]).split(b";", 1)[0].strip()
+        del buf[:idx + 2]
+        if not size_line:
+            continue
+        csize = int(size_line, 16)
+        if csize == 0:
+            return
+        need = csize + 2
+        while len(buf) < need:
+            try:
+                more = await asyncio.wait_for(b_reader.read(min(65536, need - len(buf))), timeout=keepalive_sec)
+            except asyncio.TimeoutError:
+                continue
+            if not more:
+                if buf:
+                    yield bytes(buf[:csize])
+                return
+            buf.extend(more)
+        payload = bytes(buf[:csize])
+        del buf[:need]
+        yield payload
+
+async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_headers, headers_dict, rest):
+    if "100-continue" in headers_dict.get("expect", "").lower():
+        c_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        await c_writer.drain()
+
+    # Drain POST body in parallel with waking llama-server (eliminates Cloudflare 30s Proxy Write Timeout)
+    body_task = asyncio.create_task(drain_request_body(c_reader, rest, headers_dict))
+    wake_task = asyncio.create_task(ensure_backend_awake())
+    body_bytes = await body_task
+
+    is_stream = False
+    try:
+        parsed_body = json.loads(body_bytes.decode("utf-8", errors="replace"))
+        if isinstance(parsed_body, dict):
+            is_stream = bool(parsed_body.get("stream", False))
+    except Exception:
+        pass
+
+    committed = False
+    # SSE comment ": keepalive\n\n" for streaming; RFC 8259 leading whitespace " " for non-streaming JSON
+    hb_bytes = b": keepalive\n\n" if is_stream else b" "
+    ctype = "text/event-stream; charset=utf-8" if is_stream else "application/json; charset=utf-8"
+
+    async def await_with_ka(task):
+        nonlocal committed
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_INTERVAL)
+            if not done:
+                if not committed:
+                    c_writer.write(build_stream_head(ctype))
+                    await c_writer.drain()
+                    committed = True
+                await send_chunk(c_writer, hb_bytes)
+        return await task
+
+    awake_ok = await await_with_ka(wake_task)
+    if not awake_ok:
+        err_obj = {"error": {"message": "Failed to wake llama-server on demand. Run 'qwen4 logs' for details.", "code": 502}}
+        if committed:
+            payload = (f"data: {json.dumps(err_obj)}\n\ndata: [DONE]\n\n" if is_stream else json.dumps(err_obj)).encode("utf-8")
+            await send_chunk(c_writer, payload)
+            await finish_chunked(c_writer)
+        else:
+            c_writer.write(build_json_resp("HTTP/1.1 502 Bad Gateway", err_obj))
+            await c_writer.drain()
+        return
+
+    b_reader, b_writer = await asyncio.open_connection("127.0.0.1", TARGET_PORT)
+    set_nodelay(b_writer)
+    try:
+        fwd_headers = [
+            h for h in kept_headers
+            if h.split(":", 1)[0].strip().lower() not in (
+                "host", "content-length", "transfer-encoding", "accept-encoding", "expect"
+            )
+        ]
+        fwd_headers.append(f"Host: 127.0.0.1:{TARGET_PORT}")
+        fwd_headers.append(f"Content-Length: {len(body_bytes)}")
+        fwd_headers.append("Accept-Encoding: identity")
+        if AUTH_ENABLED and INTERNAL_KEY:
+            fwd_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
+        fwd_headers.append("Connection: close")
+
+        rebuilt = (req_line + "\r\n" + "\r\n".join(fwd_headers) + "\r\n\r\n").encode("latin-1") + body_bytes
+        b_writer.write(rebuilt)
+        await b_writer.drain()
+
+        head_task = asyncio.create_task(read_http_head(b_reader, timeout=3600.0))
+        b_head, b_rest = await await_with_ka(head_task)
+        if b_head is None:
+            if committed:
+                await finish_chunked(c_writer)
+            return
+
+        b_lines = b_head.decode("latin-1", errors="replace").split("\r\n")
+        status_parts = b_lines[0].split(" ", 2)
+        status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 200
+        b_hdrs = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip() for l in b_lines[1:] if ":" in l}
+        b_chunked = "chunked" in b_hdrs.get("transfer-encoding", "").lower()
+        b_ctype = b_hdrs.get("content-type", ctype)
+        is_sse_resp = "text/event-stream" in b_ctype.lower()
+
+        if not committed and (status_code != 200 or not is_sse_resp):
+            c_writer.write(b_head + b"\r\n\r\n")
+            if b_rest:
+                c_writer.write(b_rest)
+            await c_writer.drain()
+            while True:
+                chunk = await b_reader.read(65536)
+                if not chunk:
+                    break
+                c_writer.write(chunk)
+                await c_writer.drain()
+            return
+
+        if not committed:
+            c_writer.write(build_stream_head(b_ctype))
+            await c_writer.drain()
+            committed = True
+
+        if status_code != 200:
+            err_raw = bytearray()
+            async for piece in iter_backend_payload(b_reader, b_rest, b_chunked, KEEPALIVE_INTERVAL):
+                if piece:
+                    err_raw.extend(piece)
+            err_text = err_raw.decode("utf-8", errors="replace").strip()
+            if is_stream:
+                try:
+                    json.loads(err_text)
+                    sse_err = f"data: {err_text}\n\ndata: [DONE]\n\n".encode("utf-8")
+                except Exception:
+                    sse_err = f"data: {json.dumps({'error': {'message': err_text or f'HTTP {status_code}', 'code': status_code}})}\n\ndata: [DONE]\n\n".encode("utf-8")
+                await send_chunk(c_writer, sse_err)
+            else:
+                try:
+                    json.loads(err_text)
+                    await send_chunk(c_writer, err_text.encode("utf-8"))
+                except Exception:
+                    await send_chunk(c_writer, json.dumps({"error": {"message": err_text or f"HTTP {status_code}", "code": status_code}}).encode("utf-8"))
+            await finish_chunked(c_writer)
+            return
+
+        active_hb = b": keepalive\n\n" if (is_sse_resp or is_stream) else b" "
+        async for piece in iter_backend_payload(b_reader, b_rest, b_chunked, KEEPALIVE_INTERVAL):
+            if piece is None:
+                await send_chunk(c_writer, active_hb)
+            else:
+                await send_chunk(c_writer, piece)
+        await finish_chunked(c_writer)
+    finally:
+        try:
+            b_writer.close()
+        except Exception:
+            pass
 
 async def pipe_c2b(c_reader, b_writer):
     try:
@@ -1182,24 +1560,18 @@ async def handle_client(c_reader, c_writer):
     b_writer = None
     counted = False
     try:
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            chunk = await asyncio.wait_for(c_reader.read(16384), timeout=30.0)
-            if not chunk:
-                c_writer.close()
-                return
-            buf += chunk
-            if len(buf) > 131072:
-                c_writer.close()
-                return
+        head_bytes, rest = await read_http_head(c_reader, max_size=131072, timeout=30.0)
+        if head_bytes is None:
+            c_writer.close()
+            return
 
-        head_bytes, rest = buf.split(b"\r\n\r\n", 1)
         lines = head_bytes.decode("latin-1").split("\r\n")
         req_parts = lines[0].split(" ")
         method = req_parts[0].upper()
         raw_target = req_parts[1] if len(req_parts) > 1 else "/"
         parsed_url = urllib.parse.urlsplit(raw_target)
         path = parsed_url.path or "/"
+        head_only = (method == "HEAD")
 
         if method == "OPTIONS":
             c_writer.write(OPTIONS_RESP)
@@ -1217,34 +1589,39 @@ async def handle_client(c_reader, c_writer):
                 if kl not in ("authorization", "x-api-key", "connection"):
                     kept_headers.append(line)
 
-        if not WEBUI_ENABLED and (wants_html(method, path, headers_dict) or is_cacheable_webui(method, path) or path in ("/auth/login", "/auth/logout", "/logout", "/", "/index.html")):
-            c_writer.write(WEBUI_DISABLED_JSON_RESP)
+        if not WEBUI_ENABLED and is_blocked_when_webui_off(method, path, headers_dict):
+            c_writer.write(build_json_resp("HTTP/1.1 404 Not Found", WEBUI_DISABLED_JSON_OBJ, head_only=head_only))
             await c_writer.drain()
             c_writer.close()
             return
 
         if AUTH_ENABLED:
+            secure_attr = "; Secure" if is_https_request(headers_dict) else ""
+
             if path in ("/auth/logout", "/logout"):
-                clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-                resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /auth/login"])
+                clear_cookie = f"Set-Cookie: {COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure_attr}"
+                resp = build_html_resp("HTTP/1.1 303 See Other", b"", [clear_cookie, "Location: /auth/login"], head_only=head_only)
                 c_writer.write(resp)
                 await c_writer.drain()
                 c_writer.close()
                 return
 
-            if path == "/auth/login" and method == "GET":
+            if path == "/auth/login" and method in ("GET", "HEAD"):
                 if check_auth(headers_dict):
-                    resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"])
+                    resp = build_html_resp("HTTP/1.1 303 See Other", b"", ["Location: /"], head_only=head_only)
                 else:
                     qs = urllib.parse.parse_qs(parsed_url.query)
                     nxt = qs.get("next", ["/"])[0]
-                    resp = build_html_resp("HTTP/1.1 200 OK", render_login_html("", nxt))
+                    resp = build_html_resp("HTTP/1.1 200 OK", render_login_html("", nxt), head_only=head_only)
                 c_writer.write(resp)
                 await c_writer.drain()
                 c_writer.close()
                 return
 
             if path == "/auth/login" and method == "POST":
+                if "100-continue" in headers_dict.get("expect", "").lower():
+                    c_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    await c_writer.drain()
                 clen = int(headers_dict.get("content-length", "0") or "0")
                 if clen > 32768:
                     c_writer.close()
@@ -1264,7 +1641,7 @@ async def handle_client(c_reader, c_writer):
                 p_ok = hmac.compare_digest(p_in.encode("utf-8"), PASS.encode("utf-8"))
                 if u_ok and p_ok:
                     tok = make_session_token()
-                    cookie_hdr = f"Set-Cookie: {COOKIE_NAME}={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax"
+                    cookie_hdr = f"Set-Cookie: {COOKIE_NAME}={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Lax{secure_attr}"
                     resp = build_html_resp("HTTP/1.1 303 See Other", b"", [cookie_hdr, f"Location: {nxt}"])
                 else:
                     await asyncio.sleep(0.25)
@@ -1276,11 +1653,11 @@ async def handle_client(c_reader, c_writer):
                 return
 
             if not check_auth(headers_dict):
-                if wants_html(method, path, headers_dict):
+                if WEBUI_ENABLED and wants_html(method, path, headers_dict):
                     body_html = render_login_html("", raw_target if raw_target.startswith("/") else "/")
-                    c_writer.write(build_html_resp("HTTP/1.1 401 Unauthorized", body_html))
+                    c_writer.write(build_html_resp("HTTP/1.1 401 Unauthorized", body_html, head_only=head_only))
                 else:
-                    c_writer.write(UNAUTH_JSON_RESP)
+                    c_writer.write(build_json_resp("HTTP/1.1 401 Unauthorized", UNAUTH_JSON_OBJ, head_only=head_only))
                 await c_writer.drain()
                 c_writer.close()
                 return
@@ -1290,7 +1667,7 @@ async def handle_client(c_reader, c_writer):
         cacheable_webui = is_cacheable_webui(method, path)
 
         if idle_safe and (not backend_alive() or backend_state != "awake"):
-            synth = synthetic_sleeping_response(path, accept_enc)
+            synth = synthetic_sleeping_response(path, accept_enc, head_only=head_only)
             if synth is not None:
                 c_writer.write(synth)
                 await c_writer.drain()
@@ -1298,7 +1675,7 @@ async def handle_client(c_reader, c_writer):
                 return
 
         if cacheable_webui and (not backend_alive() or backend_state != "awake"):
-            cached = load_cached_response(raw_target, accept_enc)
+            cached = load_cached_response(raw_target, accept_enc, head_only=head_only)
             if cached is not None:
                 c_writer.write(cached)
                 await c_writer.drain()
@@ -1311,11 +1688,21 @@ async def handle_client(c_reader, c_writer):
             counted = True
             write_state()
 
+            if is_inference_request(method, path):
+                await forward_inference_with_keepalive(
+                    c_reader, c_writer, lines[0], kept_headers, headers_dict, rest
+                )
+                try:
+                    c_writer.close()
+                except Exception:
+                    pass
+                return
+
             ok = await ensure_backend_awake()
             if not ok:
                 err_resp = build_json_resp("HTTP/1.1 502 Bad Gateway", {
                     "error": {"message": "Failed to wake llama-server on demand. Run 'qwen4 logs' for details.", "code": 502}
-                })
+                }, head_only=head_only)
                 c_writer.write(err_resp)
                 await c_writer.drain()
                 c_writer.close()
@@ -1325,7 +1712,7 @@ async def handle_client(c_reader, c_writer):
             b_reader, b_writer = await asyncio.open_connection("127.0.0.1", TARGET_PORT)
         except Exception:
             if idle_safe:
-                synth = synthetic_sleeping_response(path, accept_enc)
+                synth = synthetic_sleeping_response(path, accept_enc, head_only=head_only)
                 if synth is not None:
                     c_writer.write(synth)
                     await c_writer.drain()
@@ -1333,7 +1720,7 @@ async def handle_client(c_reader, c_writer):
                     return
             err_resp = build_json_resp("HTTP/1.1 502 Bad Gateway", {
                 "error": {"message": "Backend llama-server unreachable.", "code": 502}
-            })
+            }, head_only=head_only)
             c_writer.write(err_resp)
             await c_writer.drain()
             c_writer.close()
@@ -1341,10 +1728,12 @@ async def handle_client(c_reader, c_writer):
 
         set_nodelay(b_writer)
 
+        fwd_headers = [h for h in kept_headers if h.split(":", 1)[0].strip().lower() != "host"]
+        fwd_headers.append(f"Host: 127.0.0.1:{TARGET_PORT}")
         if AUTH_ENABLED and INTERNAL_KEY:
-            kept_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
-        kept_headers.append("Connection: close")
-        rebuilt = (lines[0] + "\r\n" + "\r\n".join(kept_headers) + "\r\n\r\n").encode("latin-1") + rest
+            fwd_headers.append(f"Authorization: Bearer {INTERNAL_KEY}")
+        fwd_headers.append("Connection: close")
+        rebuilt = (lines[0] + "\r\n" + "\r\n".join(fwd_headers) + "\r\n\r\n").encode("latin-1") + rest
         b_writer.write(rebuilt)
         await b_writer.drain()
 
@@ -1457,8 +1846,12 @@ async def main():
     write_state()
     server = await asyncio.start_server(handle_client, LISTEN_HOST, LISTEN_PORT, backlog=128)
     reaper_task = asyncio.create_task(idle_reaper())
-    log(f"Listening on {LISTEN_HOST}:{LISTEN_PORT} -> backend 127.0.0.1:{TARGET_PORT} "
-        f"(idle_unload={'on' if IDLE_UNLOAD else 'off'}, timeout={IDLE_TIMEOUT}s, auth={'on' if AUTH_ENABLED else 'off'})")
+    log(
+        f"Listening on {LISTEN_HOST}:{LISTEN_PORT} -> backend 127.0.0.1:{TARGET_PORT} "
+        f"(idle_unload={'on' if IDLE_UNLOAD else 'off'}, timeout={IDLE_TIMEOUT}s, "
+        f"keepalive={KEEPALIVE_INTERVAL}s, webui={'on' if WEBUI_ENABLED else 'off'}, "
+        f"auth={'on' if AUTH_ENABLED else 'off'})"
+    )
 
     if EAGER_START:
         asyncio.create_task(ensure_backend_awake())
@@ -1538,7 +1931,7 @@ cmd_idle() {
     set)
       local sec="${2:-}"
       if ! [[ "$sec" =~ ^[0-9]+$ ]]; then
-        echo "Usage: qwen4 idle set <seconds>   (e.g. 0 = immediate after response, 10 = default, 30 = agent burst)" >&2
+        echo "Usage: qwen4 idle set <seconds>   (e.g. 0 = immediate after response, 10 = default, 60 = interactive chat)" >&2
         exit 1
       fi
       set_config_kv "IDLE_UNLOAD" "on"
@@ -1571,6 +1964,7 @@ cmd_idle() {
     status)
       echo "Idle Unload:   $(idle_unload_enabled && echo ENABLED || echo DISABLED)"
       echo "Idle Timeout:  ${IDLE_TIMEOUT}s after response finishes (0 = immediate)"
+      echo "Keepalive:     every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
       echo "Thermal Flags: --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --no-warmup ${NO_WARMUP} | threads=${THREADS}"
       if is_proxy_running && [ -f "$STATE_FILE" ]; then
         python3 - "$STATE_FILE" <<'PY'
@@ -1610,7 +2004,7 @@ cmd_webui() {
       if is_proxy_running; then
         signal_gateway HUP
         echo "Live-reloaded running gateway."
-      elif is_running || is_proxy_running; then
+      elif is_running; then
         echo "Restarting service with Web UI enabled..."
         cmd_stop
         cmd_start -d
@@ -1624,8 +2018,8 @@ cmd_webui() {
       if is_proxy_running; then
         signal_gateway HUP
         echo "Live-reloaded running gateway."
-      elif is_running || is_proxy_running; then
-        echo "Restarting service with Web UI disabled..."
+      elif is_running; then
+        echo "Restarting service via gateway with Web UI disabled..."
         cmd_stop
         cmd_start -d
       fi
@@ -1902,7 +2296,10 @@ check_profile() {
   echo "  GPU layers:  -ngl ${NGL}"
   echo "  MTP:         ${MTP} (max=${MTP_MAX})"
   echo "  KV cache:    ${KV_TYPE}"
+  echo "  Web UI:      ${WEBUI}"
   echo "  Idle unload: ${IDLE_UNLOAD} (timeout=${IDLE_TIMEOUT}s)"
+  echo "  Keepalive:   ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
+  echo "  Tunnel:      ${TUNNEL} (${TUNNEL_MODE:-quick}, protocol=${TUNNEL_PROTOCOL:-http2})"
   echo "  Thermal:     --poll ${POLL_LEVEL}, --cache-ram ${CACHE_RAM}, --no-warmup ${NO_WARMUP}, threads=${THREADS}"
   echo "  Wired:       ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
   echo "  Free RAM:    $(free_ram_mb) MB right now"
@@ -1910,7 +2307,7 @@ check_profile() {
 
 cmd_start() {
   local daemon=0
-  local ov_ngl="" ov_ctx="" ov_host="" ov_port="" ov_mtp="" ov_unc="" ov_extra="" ov_au="" ov_ap="" ov_idle="" ov_idle_to=""
+  local ov_ngl="" ov_ctx="" ov_host="" ov_port="" ov_mtp="" ov_unc="" ov_extra="" ov_au="" ov_ap="" ov_idle="" ov_idle_to="" ov_webui=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -d|--daemon) daemon=1 ;;
@@ -1928,6 +2325,8 @@ cmd_start() {
         ;;
       --uncensored) UNCENSORED="on"; ov_unc="on" ;;
       --censored) UNCENSORED="off"; ov_unc="off" ;;
+      --webui) WEBUI="on"; ov_webui="on" ;;
+      --no-webui) WEBUI="off"; ov_webui="off" ;;
       --no-thinking) EXTRA_ARGS="${EXTRA_ARGS} --reasoning-budget 0"; ov_extra="${ov_extra} --reasoning-budget 0" ;;
       --idle-timeout)
         IDLE_UNLOAD="on"
@@ -1966,7 +2365,7 @@ cmd_start() {
     INTERNAL_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
   fi
 
-  local hhost bport auth_label="off" idle_label="off (always resident)"
+  local hhost bport auth_label="off" idle_label="off (always resident)" webui_label="http://${HOST}:${PORT}"
   hhost=$(health_host)
   bport=$(backend_port)
   if auth_enabled; then
@@ -1974,6 +2373,9 @@ cmd_start() {
   fi
   if idle_unload_enabled; then
     idle_label="on (auto-unload ${IDLE_TIMEOUT}s after response)"
+  fi
+  if ! webui_enabled; then
+    webui_label="DISABLED (API-only: http://${HOST}:${PORT}/v1)"
   fi
 
   export QWEN4_OVERRIDE_NGL="$ov_ngl"
@@ -1987,6 +2389,7 @@ cmd_start() {
   export QWEN4_OVERRIDE_AUTH_PASS="$ov_ap"
   export QWEN4_OVERRIDE_IDLE_UNLOAD="$ov_idle"
   export QWEN4_OVERRIDE_IDLE_TIMEOUT="$ov_idle_to"
+  export QWEN4_OVERRIDE_WEBUI="$ov_webui"
   export QWEN4_INTERNAL_KEY="$INTERNAL_API_KEY"
   export INTERNAL_API_KEY
 
@@ -1996,7 +2399,7 @@ cmd_start() {
       eager_start=1
     fi
 
-    echo "Starting Qwen4-35B-A3B gateway (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, auth=${auth_label}, idle_unload=${idle_label})..."
+    echo "Starting Qwen4-35B-A3B gateway (${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} [max=${MTP_MAX}], uncensored=${UNCENSORED}, webui=${WEBUI}, auth=${auth_label}, idle_unload=${idle_label}, keepalive=${KEEPALIVE_INTERVAL}s)..."
     if [ "$daemon" -eq 1 ]; then
       start_gateway_proxy_bg "$HOST" "$PORT" "$bport" "$eager_start"
       local gpid
@@ -2017,13 +2420,14 @@ cmd_start() {
           if [ "$eager_start" -eq 0 ] || is_running; then
             echo " ready!"
             echo ""
-            echo "  Web UI:      http://${HOST}:${PORT}"
+            echo "  Web UI:      ${webui_label}"
             echo "  OpenAI API:  http://${HOST}:${PORT}/v1"
             echo "  Model ID:    ${ALIAS}"
             echo "  Idle Sleep:  ${idle_label}"
             if [ "$eager_start" -eq 0 ]; then
               echo "  State:       SLEEPING (~0 GB model RAM, silent fan — auto-wakes on first prompt)"
             fi
+            echo "  Keepalive:   every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
             echo "  Uncensored:  ${UNCENSORED}"
             echo "  Auth:        ${auth_label}"
             echo "  Gateway Log: ${PROXY_LOG_FILE}"
@@ -2048,10 +2452,11 @@ cmd_start() {
       cmd_stop >/dev/null 2>&1 || true
       exit 1
     else
-      echo "  Web UI:      http://${HOST}:${PORT}"
+      echo "  Web UI:      ${webui_label}"
       echo "  OpenAI API:  http://${HOST}:${PORT}/v1"
       echo "  Model ID:    ${ALIAS}"
       echo "  Idle Sleep:  ${idle_label}"
+      echo "  Keepalive:   every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
       echo "  Uncensored:  ${UNCENSORED}"
       echo "  Auth:        ${auth_label}"
       echo "Press Ctrl+C to stop."
@@ -2067,7 +2472,7 @@ cmd_start() {
     return 0
   fi
 
-  # Direct mode (both AUTH=off and IDLE_UNLOAD=off)
+  # Direct mode (AUTH=off, IDLE_UNLOAD=off, WEBUI=on, TUNNEL=off)
   check_16gb_metal_guard
   build_cmd
 
@@ -2095,15 +2500,6 @@ cmd_start() {
         echo "  Uncensored: ${UNCENSORED}"
         echo "  Auth:       off"
         echo "  Log:        ${LOG_FILE}"
-        if [ "$TUNNEL" = "on" ]; then
-          if start_tunnel; then
-            local turl
-            turl=$(tunnel_public_url)
-            echo "  Public:     ${turl:-https://${TUNNEL_HOSTNAME:-<set hostname: qwen4 tunnel hostname>}}"
-          else
-            echo "  Public:     tunnel failed to start (check log: ${TUNNEL_LOG_FILE})"
-          fi
-        fi
         return 0
       fi
       printf "."
@@ -2120,9 +2516,6 @@ cmd_start() {
     echo "  Uncensored: ${UNCENSORED}"
     echo "  Auth:       off"
     echo "Press Ctrl+C to stop."
-    if [ "$TUNNEL" = "on" ]; then
-      start_tunnel || true
-    fi
     exec "${CMD[@]}"
   fi
 }
@@ -2228,6 +2621,7 @@ PY
     fi
     echo "API:         http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
+    echo "Keepalive:   every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
     echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
     echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --no-warmup ${NO_WARMUP} | threads=${THREADS}"
     echo "Free RAM:    $(free_ram_mb) MB"
@@ -2251,7 +2645,7 @@ PY
     if is_tunnel_running; then
       local turl
       turl=$(tunnel_public_url)
-      echo "Tunnel:      RUNNING (${TUNNEL_MODE:-quick})${turl:+ | ${turl}}"
+      echo "Tunnel:      RUNNING (${TUNNEL_MODE:-quick}, ${TUNNEL_PROTOCOL:-http2})${turl:+ | ${turl}}"
     elif [ "$TUNNEL" = "on" ]; then
       echo "Tunnel:      ENABLED (not running — start with: qwen4 tunnel on)"
     else
@@ -2274,7 +2668,7 @@ PY
     fi
   else
     echo "Status:      STOPPED"
-    echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, wired_limit=${wired_mb} MB"
+    echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, webui=${WEBUI}, wired_limit=${wired_mb} MB"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     if auth_enabled; then
       echo "Auth:        ENABLED (user: ${AUTH_USER})"
@@ -2282,7 +2676,7 @@ PY
       echo "Auth:        DISABLED"
     fi
     if [ "$TUNNEL" = "on" ]; then
-      echo "Tunnel:      ENABLED (${TUNNEL_MODE:-quick})"
+      echo "Tunnel:      ENABLED (${TUNNEL_MODE:-quick}, ${TUNNEL_PROTOCOL:-http2})"
     else
       echo "Tunnel:      DISABLED"
     fi
@@ -2381,12 +2775,12 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Auto-Sleep + Login UI)
+qwen4 — Run Qwen4-35B-A3B locally on 16GB+ Apple Silicon Macs (~48 tok/s + 80K + Auto-Sleep + Anti-524)
 
 Usage:
   qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N]
-              [--auth USER:PASS] [--uncensored|--censored] [--no-thinking]
-              [--idle-timeout SEC | --always-on]
+              [--auth USER:PASS] [--uncensored|--censored] [--webui|--no-webui]
+              [--no-thinking] [--idle-timeout SEC | --always-on]
   qwen4 idle [status | on [sec] | set <sec> | off | now]  # On-demand sleep/unload (~7 GB idle RAM, silent fan)
   qwen4 webui [on | off | status]         # Disable Web UI (API-only mode) or re-enable it
   qwen4 sleep                       # Unload model immediately (keep gateway & tunnel online)
@@ -2397,10 +2791,11 @@ Usage:
   qwen4 auth off                    # Disable WebUI & API authentication
   qwen4 auth status                 # Show current authentication state
   qwen4 uncensored [on|off|status]  # Download & hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)
-  qwen4 tunnel on                   # Expose via Cloudflare quick tunnel (random *.trycloudflare.com URL)
+  qwen4 tunnel on                   # Expose via Cloudflare quick tunnel (HTTP/2, random *.trycloudflare.com URL)
   qwen4 tunnel off                  # Disable & stop the tunnel
   qwen4 tunnel token <token>        # Use a named Cloudflare tunnel (token auth, stable hostname)
   qwen4 tunnel hostname <host>      # Set public hostname for named tunnel mode
+  qwen4 tunnel protocol <http2|quic|auto>  # Set cloudflared transport protocol (default: http2)
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
@@ -2411,11 +2806,11 @@ Usage:
   qwen4 logs [server|gateway|tunnel]
   qwen4 uninstall
 
-On-Demand Idle Sleep (default: ON, 10s timeout):
+On-Demand Idle Sleep & Anti-524 (default: ON, 10s idle timeout, 15s keepalive):
   - Idle:     Gateway runs at ~18 MB RAM, 0% GPU/CPU -> Mac stays at ~7 GB RAM, fans silent.
-  - Prompt:   Auto-wakes llama-server (~2-4s via mmap), runs at full Turbo speed (~16 GB active).
+  - Prompt:   Drains POST body immediately, auto-wakes llama-server (~2-4s via mmap), sends SSE/JSON
+              keepalives every ${KEEPALIVE_INTERVAL}s so Cloudflare Tunnel never hits HTTP 524.
   - Finished: Auto-unloads llama-server after ${IDLE_TIMEOUT}s -> Mac RAM returns to ~7 GB immediately.
-  - Set 'qwen4 idle set 0' for instant unload right after each response, or 'qwen4 idle off' for always-on.
 
 RAM Profiles (qwen4 profile <name>):
   turbo    ~12 GB active RSS   80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
@@ -2437,7 +2832,7 @@ case "${1:-help}" in
   wake) cmd_wake ;;
   auth) shift; cmd_auth "$@" ;;
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
-  tunnel) shift; cmd_tunnel "${1:-status}" "${@:2}" ;;
+  tunnel) shift; cmd_tunnel "${1:-status}" "${2:-}" ;;
   boost) shift; cmd_boost "${1:-}" ;;
   profile) shift; apply_profile "${1:-status}" ;;
   stop) cmd_stop ;;
