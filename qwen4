@@ -36,6 +36,7 @@ PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
 TUNNEL_PID_FILE="${HOME}/.config/qwen4-mac/tunnel.pid"
 STATE_FILE="${HOME}/.config/qwen4-mac/gateway_state.json"
 WEBUI_CACHE_DIR="${HOME}/.config/qwen4-mac/webui-cache"
+DEFAULT_SLOT_SAVE_PATH="${HOME}/.config/qwen4-mac/slots"
 LOG_FILE="${HOME}/.config/qwen4-mac/server.log"
 PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
 TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
@@ -52,7 +53,16 @@ NGL="${NGL:-99}"
 SLOTS="${SLOTS:-1}"
 MTP="${MTP:-on}"
 MTP_MAX="${MTP_MAX:-3}"
+SPEC_TYPE="${SPEC_TYPE:-draft-mtp}"
 KV_TYPE="${KV_TYPE:-q8_0}"
+KV_TYPE_K="${KV_TYPE_K:-}"
+KV_TYPE_V="${KV_TYPE_V:-}"
+BATCH_SIZE="${BATCH_SIZE:-}"
+UBATCH_SIZE="${UBATCH_SIZE:-}"
+CACHE_REUSE="${CACHE_REUSE:-0}"
+LOAD_MODE="${LOAD_MODE:-mmap}"
+LAZY_MODE="${LAZY_MODE:-on}"
+SLOT_SAVE_PATH="${SLOT_SAVE_PATH:-}"
 WIRED_TARGET="${WIRED_TARGET:-14336}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 UNCENSORED="${UNCENSORED:-off}"
@@ -87,6 +97,9 @@ if [ -f "$CONFIG_FILE" ]; then
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
 fi
+
+KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
+KV_TYPE_V="${KV_TYPE_V:-$KV_TYPE}"
 
 SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
 DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
@@ -440,16 +453,42 @@ cmd_tunnel() {
   esac
 }
 
+total_ram_gb() {
+  local mem_bytes mem_kb
+  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  if [ "${mem_bytes:-0}" -gt 0 ] 2>/dev/null; then
+    echo $(( mem_bytes / 1073741824 ))
+    return
+  fi
+  if [ -r /proc/meminfo ]; then
+    mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+    if [ "${mem_kb:-0}" -gt 0 ] 2>/dev/null; then
+      echo $(( (mem_kb + 524288) / 1048576 ))
+      return
+    fi
+  fi
+  echo 0
+}
+
 free_ram_mb() {
-  # Approximate available RAM on macOS (unified memory): free + inactive + speculative pages.
+  # Approximate available RAM on macOS (unified memory) or Linux/WSL2 (/proc/meminfo).
   local out free inactive spec
-  out=$(vm_stat 2>/dev/null) || { echo 0; return; }
-  local psize
-  psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
-  free=$(echo "$out" | awk '/Pages free:/ {gsub(/\./,"",$3); print $3}')
-  inactive=$(echo "$out" | awk '/Pages inactive:/ {gsub(/\./,"",$3); print $3}')
-  spec=$(echo "$out" | awk '/Pages speculative:/ {gsub(/\./,"",$3); print $3}')
-  echo $(( ( ${free:-0} + ${inactive:-0} + ${spec:-0} ) * psize / 1048576 ))
+  if out=$(vm_stat 2>/dev/null); then
+    local psize
+    psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
+    free=$(echo "$out" | awk '/Pages free:/ {gsub(/\./,"",$3); print $3}')
+    inactive=$(echo "$out" | awk '/Pages inactive:/ {gsub(/\./,"",$3); print $3}')
+    spec=$(echo "$out" | awk '/Pages speculative:/ {gsub(/\./,"",$3); print $3}')
+    echo $(( ( ${free:-0} + ${inactive:-0} + ${spec:-0} ) * psize / 1048576 ))
+    return
+  fi
+  if [ -r /proc/meminfo ]; then
+    local avail_kb
+    avail_kb=$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+    echo $(( ${avail_kb:-0} / 1024 ))
+    return
+  fi
+  echo 0
 }
 
 check_16gb_metal_guard() {
@@ -477,17 +516,19 @@ check_16gb_metal_guard() {
   fr=$(free_ram_mb)
   if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${fr:-0}" -gt 0 ]; then
     ram_budget=$(( fr - 1200 ))
-    local bpe_num=1 bpe_den=1
-    case "$KV_TYPE" in q4_0|q4_1) bpe_den=2 ;; esac
-    kv_bytes=$(( CONTEXT * 13 * 2 * 256 * 2 * bpe_num / bpe_den ))
+    local k_half=2 v_half=2 kv_units
+    case "${KV_TYPE_K:-$KV_TYPE}" in q4_0|q4_1) k_half=1 ;; f16|bf16) k_half=4 ;; esac
+    case "${KV_TYPE_V:-$KV_TYPE}" in q4_0|q4_1) v_half=1 ;; f16|bf16) v_half=4 ;; esac
+    kv_units=$(( k_half + v_half ))
+    kv_bytes=$(( CONTEXT * 13 * 2 * 256 * kv_units / 2 ))
     local kv_mb=$(( kv_bytes / 1048576 ))
     if [ "$ram_budget" -lt "$kv_mb" ] && [ "$ram_budget" -gt 0 ]; then
-      local new_ctx=$(( ( ram_budget * 1048576 * bpe_den ) / ( 13 * 2 * 256 * 2 * bpe_num ) ))
+      local new_ctx=$(( ( ram_budget * 1048576 * 2 ) / ( 13 * 2 * 256 * kv_units ) ))
       new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
       [ "$new_ctx" -lt 8192 ] && new_ctx=8192
       if [ "$new_ctx" -lt "$CONTEXT" ]; then
         echo "Warning: only ${fr} MB free RAM right now — other processes are eating memory." >&2
-        echo "         Clamping context ${CONTEXT} -> ${new_ctx} (KV: ${KV_TYPE}) to stay under ${ram_budget} MB budget." >&2
+        echo "         Clamping context ${CONTEXT} -> ${new_ctx} (KV: ${KV_TYPE_K}/${KV_TYPE_V}) to stay under ${ram_budget} MB budget." >&2
         echo "         Run 'qwen4 profile lite' for a permanent low-RAM setup (~7-9 GB total)." >&2
         CONTEXT="$new_ctx"
       fi
@@ -502,19 +543,25 @@ build_cmd() {
   CMD=(
     llama-server
     -m "$SHARD1"
-    --load-mode mmap
-    --lazy-mode on
+    --load-mode "${LOAD_MODE:-mmap}"
+    --lazy-mode "${LAZY_MODE:-on}"
     -ot "per_layer_token_embd=CPU"
     -ngl "$NGL"
     -c "$CONTEXT"
     -np "$SLOTS"
     -fa on
-    -ctk "$KV_TYPE"
-    -ctv "$KV_TYPE"
+    -ctk "${KV_TYPE_K:-$KV_TYPE}"
+    -ctv "${KV_TYPE_V:-$KV_TYPE}"
     --alias "$ALIAS"
     --host "$bhost"
     --port "$bport"
   )
+  if [ -n "${BATCH_SIZE:-}" ]; then
+    CMD+=(-b "$BATCH_SIZE")
+  fi
+  if [ -n "${UBATCH_SIZE:-}" ]; then
+    CMD+=(-ub "$UBATCH_SIZE")
+  fi
   # Thermal & memory hygiene flags (feature-detected for llama.cpp version safety)
   if [ "${NO_WARMUP:-on}" = "on" ] && llama_supports "--no-warmup"; then
     CMD+=(--no-warmup)
@@ -525,6 +572,13 @@ build_cmd() {
   if [ -n "${CACHE_RAM:-}" ] && llama_supports "--cache-ram"; then
     CMD+=(--cache-ram "$CACHE_RAM")
   fi
+  if [ "${CACHE_REUSE:-0}" -gt 0 ] 2>/dev/null && llama_supports "--cache-reuse"; then
+    CMD+=(--cache-reuse "$CACHE_REUSE")
+  fi
+  if [ -n "${SLOT_SAVE_PATH:-}" ] && llama_supports "--slot-save-path"; then
+    mkdir -p "$SLOT_SAVE_PATH"
+    CMD+=(--slot-save-path "$SLOT_SAVE_PATH")
+  fi
   t_val=$(resolve_threads)
   if [ -n "$t_val" ]; then
     CMD+=(-t "$t_val")
@@ -533,7 +587,11 @@ build_cmd() {
     CMD+=(--api-key "$INTERNAL_API_KEY")
   fi
   if [ "$MTP" = "on" ]; then
-    CMD+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_MAX")
+    local spec_arg="${SPEC_TYPE:-draft-mtp}"
+    if [[ "$spec_arg" == *ngram-cache* ]] && ! llama_supports "ngram-cache"; then
+      spec_arg="draft-mtp"
+    fi
+    CMD+=(--spec-type "$spec_arg" --spec-draft-n-max "$MTP_MAX")
   fi
   if [ "$REASONING_PRESERVE" = "off" ]; then
     CMD+=(--no-reasoning-preserve)
@@ -2254,17 +2312,82 @@ apply_profile() {
     check_profile
     return 0
   fi
+  local profile_idle_timeout=""
   case "$name" in
+    desktop)
+      # Mirrors satellitedown/qwengine desktop defaults: 256K ctx, k8v8 KV, 4096 prefill chunk,
+      # RAM-resident Engram, suffix cache + MTP, disk KV slot cache, 8 GB RAM cache.
+      local mem_gb wired_desktop=28672
+      mem_gb=$(total_ram_gb)
+      if [ "${mem_gb:-0}" -ge 32 ]; then
+        wired_desktop=$(( mem_gb * 1024 * 80 / 100 ))
+      elif [ "${mem_gb:-0}" -ge 24 ]; then
+        echo "Warning: profile 'desktop' is tuned for 24-32 GB+ VRAM / 64 GB+ RAM workstations (qwengine defaults); detected ${mem_gb} GB RAM." >&2
+        wired_desktop=$(( mem_gb * 1024 * 80 / 100 ))
+      elif [ "${mem_gb:-0}" -gt 0 ]; then
+        echo "Warning: profile 'desktop' is tuned for 24-32 GB+ VRAM / 64 GB+ RAM workstations (qwengine defaults); detected ${mem_gb} GB RAM." >&2
+        wired_desktop=14336
+      fi
+      CONTEXT=262144; NGL=99; MTP=on; MTP_MAX=3; SPEC_TYPE="ngram-cache,draft-mtp"
+      KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q8_0
+      BATCH_SIZE=4096; UBATCH_SIZE=4096
+      LAZY_MODE=off; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=8192; CACHE_REUSE=256
+      WIRED_TARGET="$wired_desktop"; profile_idle_timeout=300 ;;
+    ultra)
+      local mem_gb wired_ultra=28672
+      mem_gb=$(total_ram_gb)
+      if [ "${mem_gb:-0}" -ge 32 ]; then
+        wired_ultra=$(( mem_gb * 1024 * 80 / 100 ))
+      elif [ "${mem_gb:-0}" -ge 24 ]; then
+        echo "Warning: profile 'ultra' is designed for 64 GB RAM (16 GB+ GPU or 48-64 GB+ unified memory); detected ${mem_gb} GB RAM." >&2
+        wired_ultra=$(( mem_gb * 1024 * 80 / 100 ))
+      elif [ "${mem_gb:-0}" -gt 0 ]; then
+        echo "Warning: profile 'ultra' is designed for 64 GB RAM (16 GB+ GPU or 48-64 GB+ unified memory); detected ${mem_gb} GB RAM." >&2
+        wired_ultra=14336
+      fi
+      CONTEXT=262144; NGL=99; MTP=on; MTP_MAX=4; SPEC_TYPE="draft-mtp"
+      KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q8_0
+      BATCH_SIZE=""; UBATCH_SIZE=""
+      LAZY_MODE=off; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=8192; CACHE_REUSE=0
+      WIRED_TARGET="$wired_ultra" ;;
+    cool)
+      # Apple Silicon Mac mini (16 GB): 128K context + lower heat/fan noise via asymmetric k8v4 KV,
+      # gentler prefill ubatch (-b 1024 -ub 256), prefix reuse (--cache-reuse 256), lighter MTP=2 + ngram-cache,
+      # and 60s idle timeout to avoid repeated full-history prefill heat spikes during active chat.
+      CONTEXT=131072; NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="ngram-cache,draft-mtp"
+      KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q4_0
+      BATCH_SIZE=1024; UBATCH_SIZE=256
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=256
+      WIRED_TARGET=14336; profile_idle_timeout=60 ;;
     turbo)
-      CONTEXT=81920; NGL=99; MTP=on; MTP_MAX=3; KV_TYPE=q8_0; WIRED_TARGET=14336 ;;
+      CONTEXT=81920; NGL=99; MTP=on; MTP_MAX=3; SPEC_TYPE="draft-mtp"
+      KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q8_0
+      BATCH_SIZE=""; UBATCH_SIZE=""
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=14336 ;;
     balanced)
-      CONTEXT=40960; NGL=99; MTP=on; MTP_MAX=2; KV_TYPE=q4_0; WIRED_TARGET=12288 ;;
+      CONTEXT=40960; NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
+      KV_TYPE=q4_0; KV_TYPE_K=q4_0; KV_TYPE_V=q4_0
+      BATCH_SIZE=""; UBATCH_SIZE=""
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=12288 ;;
     lite)
-      CONTEXT=24576; NGL=35; MTP=on; MTP_MAX=2; KV_TYPE=q4_0; WIRED_TARGET=9216 ;;
+      CONTEXT=24576; NGL=35; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
+      KV_TYPE=q4_0; KV_TYPE_K=q4_0; KV_TYPE_V=q4_0
+      BATCH_SIZE=""; UBATCH_SIZE=""
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=9216 ;;
     eco)
-      CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; KV_TYPE=q4_0; WIRED_TARGET=8192 ;;
+      CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; SPEC_TYPE="draft-mtp"
+      KV_TYPE=q4_0; KV_TYPE_K=q4_0; KV_TYPE_V=q4_0
+      BATCH_SIZE=""; UBATCH_SIZE=""
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=8192 ;;
     *)
-      echo "Usage: qwen4 profile [status|turbo|balanced|lite|eco]" >&2
+      echo "Usage: qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]" >&2
+      echo "  desktop  24-32 GB+ VRAM / 64 GB+ RAM (qwengine defaults): 256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save" >&2
+      echo "  ultra    16 GB+ GPU / 64 GB RAM: 256K ctx, k8v8, Engram in RAM (--lazy-mode off), MTP 4, --slot-save-path, 8 GB RAM cache" >&2
+      echo "  cool     Mac mini 16 GB (long ctx + low heat): 128K ctx, k8v4 KV, -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle" >&2
       echo "  turbo    ~12 GB active RSS, 80K ctx, 47 tok/s  (default; ~7 GB total idle with auto-sleep)" >&2
       echo "  balanced ~10 GB active RSS, 40K ctx, q4 KV, MTP 2" >&2
       echo "  lite     ~8-9 GB active RSS, 24K ctx, -ngl 35" >&2
@@ -2275,9 +2398,25 @@ apply_profile() {
   set_config_kv "NGL" "$NGL"
   set_config_kv "MTP" "$MTP"
   set_config_kv "MTP_MAX" "$MTP_MAX"
+  set_config_kv "SPEC_TYPE" "$SPEC_TYPE"
   set_config_kv "KV_TYPE" "$KV_TYPE"
+  set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
+  set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
+  set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
+  set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
+  set_config_kv "LAZY_MODE" "$LAZY_MODE"
+  set_config_kv "SLOT_SAVE_PATH" "$SLOT_SAVE_PATH"
+  set_config_kv "CACHE_RAM" "$CACHE_RAM"
+  set_config_kv "CACHE_REUSE" "$CACHE_REUSE"
   set_config_kv "WIRED_TARGET" "$WIRED_TARGET"
-  echo "Profile '${name}' saved: -c ${CONTEXT}, -ngl ${NGL}, MTP ${MTP} (max=${MTP_MAX}), KV=${KV_TYPE}, wired=${WIRED_TARGET} MB"
+  if [ -n "$profile_idle_timeout" ]; then
+    IDLE_TIMEOUT="$profile_idle_timeout"
+    set_config_kv "IDLE_TIMEOUT" "$IDLE_TIMEOUT"
+  fi
+  if [ -n "$SLOT_SAVE_PATH" ]; then
+    mkdir -p "$SLOT_SAVE_PATH"
+  fi
+  echo "Profile '${name}' saved: -c ${CONTEXT}, -ngl ${NGL}, MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}), KV=${KV_TYPE_K}/${KV_TYPE_V}, batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default}, lazy=${LAZY_MODE}, cache-ram=${CACHE_RAM}, cache-reuse=${CACHE_REUSE}, slot-save=${SLOT_SAVE_PATH:-off}, idle-timeout=${IDLE_TIMEOUT}s, wired=${WIRED_TARGET} MB"
   if is_proxy_running && idle_unload_enabled; then
     signal_gateway HUP
     if is_running; then
@@ -2285,23 +2424,34 @@ apply_profile() {
     fi
     echo "Updated gateway config; next prompt will wake with profile '${name}'."
   else
-    echo "Apply now:  sudo sysctl -w iogpu.wired_limit_mb=${WIRED_TARGET} && qwen4 stop && qwen4 start -d"
+    if [ "$(uname -s)" = "Darwin" ]; then
+      echo "Apply now:  sudo sysctl -w iogpu.wired_limit_mb=${WIRED_TARGET} && qwen4 stop && qwen4 start -d"
+    else
+      echo "Apply now:  qwen4 stop && qwen4 start -d"
+    fi
   fi
-  echo "Persist wired limit across reboots: qwen4 boost ${WIRED_TARGET}"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    echo "Persist wired limit across reboots: qwen4 boost ${WIRED_TARGET}"
+  fi
 }
 
 check_profile() {
   echo "Active config (${CONFIG_FILE}):"
   echo "  Context:     ${CONTEXT}"
   echo "  GPU layers:  -ngl ${NGL}"
-  echo "  MTP:         ${MTP} (max=${MTP_MAX})"
-  echo "  KV cache:    ${KV_TYPE}"
+  echo "  MTP:         ${MTP} (type=${SPEC_TYPE}, max=${MTP_MAX})"
+  echo "  KV cache:    K=${KV_TYPE_K} / V=${KV_TYPE_V}"
+  echo "  Prefill:     -b ${BATCH_SIZE:-2048 (default)} -ub ${UBATCH_SIZE:-512 (default)}"
+  echo "  Engram:      --load-mode ${LOAD_MODE} --lazy-mode ${LAZY_MODE} ($([ "$LAZY_MODE" = "off" ] && echo "RAM-resident" || echo "SSD stream"))"
+  echo "  Slot cache:  ${SLOT_SAVE_PATH:-off} | --cache-reuse ${CACHE_REUSE}"
   echo "  Web UI:      ${WEBUI}"
   echo "  Idle unload: ${IDLE_UNLOAD} (timeout=${IDLE_TIMEOUT}s)"
   echo "  Keepalive:   ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
   echo "  Tunnel:      ${TUNNEL} (${TUNNEL_MODE:-quick}, protocol=${TUNNEL_PROTOCOL:-http2})"
   echo "  Thermal:     --poll ${POLL_LEVEL}, --cache-ram ${CACHE_RAM}, --no-warmup ${NO_WARMUP}, threads=${THREADS}"
-  echo "  Wired:       ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    echo "  Wired:       ${WIRED_TARGET} MB (current sysctl: $(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?'))"
+  fi
   echo "  Free RAM:    $(free_ram_mb) MB right now"
 }
 
@@ -2622,8 +2772,8 @@ PY
     echo "API:         http://${HOST}:${PORT}/v1 (model: ${ALIAS})"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     echo "Keepalive:   every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
-    echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (max=${MTP_MAX}) | KV ${KV_TYPE}"
-    echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --no-warmup ${NO_WARMUP} | threads=${THREADS}"
+    echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}) | KV ${KV_TYPE_K}/${KV_TYPE_V} | lazy=${LAZY_MODE}"
+    echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --cache-reuse ${CACHE_REUSE} | batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default} | slot-save=${SLOT_SAVE_PATH:-off} | threads=${THREADS}"
     echo "Free RAM:    $(free_ram_mb) MB"
     if [ -n "$pid" ]; then
       lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
@@ -2668,7 +2818,7 @@ PY
     fi
   else
     echo "Status:      STOPPED"
-    echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (max=${MTP_MAX}), uncensored=${UNCENSORED}, webui=${WEBUI}, wired_limit=${wired_mb} MB"
+    echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}), KV=${KV_TYPE_K}/${KV_TYPE_V}, batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default}, lazy=${LAZY_MODE}, slot-save=${SLOT_SAVE_PATH:-off}, uncensored=${UNCENSORED}, webui=${WEBUI}, wired_limit=${wired_mb} MB"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     if auth_enabled; then
       echo "Auth:        ENABLED (user: ${AUTH_USER})"
@@ -2799,7 +2949,7 @@ Usage:
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
-  qwen4 profile [status|turbo|balanced|lite|eco]  # Show or set permanent RAM budget
+  qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -2813,10 +2963,13 @@ On-Demand Idle Sleep & Anti-524 (default: ON, 10s idle timeout, 15s keepalive):
   - Finished: Auto-unloads llama-server after ${IDLE_TIMEOUT}s -> Mac RAM returns to ~7 GB immediately.
 
 RAM Profiles (qwen4 profile <name>):
-  turbo    ~12 GB active RSS   80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
-  balanced ~10 GB active RSS   40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
-  lite     ~8-9 GB active RSS  24K ctx, q4_0 KV, MTP 2, -ngl 35
-  eco      ~6-7 GB active RSS   8K ctx, q4_0 KV, no MTP, -ngl 30
+  desktop  24-32 GB+ VRAM / 64 GB+ RAM  256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save, 8 GB RAM cache (qwengine defaults)
+  ultra    16 GB+ GPU / 64 GB RAM       256K ctx, k8v8, Engram in RAM (--lazy-mode off), MTP 4, slot-save, 8 GB RAM cache
+  cool     Mac mini 16 GB (low heat)    128K ctx, k8v4 KV, -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle
+  turbo    ~12 GB active RSS             80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
+  balanced ~10 GB active RSS             40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
+  lite     ~8-9 GB active RSS            24K ctx, q4_0 KV, MTP 2, -ngl 35
+  eco      ~6-7 GB active RSS             8K ctx, q4_0 KV, no MTP, -ngl 30
 
 Config file: ${CONFIG_FILE}
 EOF
