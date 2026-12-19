@@ -35,6 +35,9 @@ if [ "$(uname -s)" = "Linux" ] && [ -d "${HOME}/.local/lib/llama.cpp" ]; then
   esac
 fi
 
+TURBOQUANT_GH_REPO="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
+TURBOQUANT_LIB_DIR="${HOME}/.local/lib/turboquant"
+
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
@@ -297,12 +300,14 @@ llama_supports() {
     fi
     LLAMA_HELP_CACHE="$("$LLAMA_BIN_CMD" --help 2>&1 || true)"
   fi
-  printf '%s\n' "$LLAMA_HELP_CACHE" | grep -q -- "$1"
+  grep -Fq -- "$1" <<<"$LLAMA_HELP_CACHE"
 }
 
 llama_supports_turbo_kv() {
   llama_supports "--cache-type-k" || return 1
-  printf '%s\n' "$LLAMA_HELP_CACHE" | grep -A2 -- "--cache-type-k" | grep -qE "turbo4|turbo3"
+  local _block
+  _block="$(grep -A4 -- "--cache-type-k" <<<"$LLAMA_HELP_CACHE" || true)"
+  grep -Eq "turbo4|turbo3" <<<"$_block"
 }
 
 resolve_threads() {
@@ -856,17 +861,28 @@ build_cmd() {
       -ot "per_layer_token_embd=CPU"
     )
   fi
+  local _kvk="${KV_TYPE_K:-$KV_TYPE}"
+  local _kvv="${KV_TYPE_V:-$KV_TYPE}"
+  if [[ "$_kvk" == turbo* || "$_kvv" == turbo* ]] && ! llama_supports_turbo_kv; then
+    echo "Warning: KV cache ${_kvk}/${_kvv} requires TurboQuant+ engine; falling back to q4_0 on default llama-server." >&2
+    [[ "$_kvk" == turbo* ]] && _kvk="q4_0"
+    [[ "$_kvv" == turbo* ]] && _kvv="q4_0"
+  fi
   CMD+=(
     -ngl "$NGL"
     -c "$CONTEXT"
     -np "$SLOTS"
     -fa on
-    -ctk "${KV_TYPE_K:-$KV_TYPE}"
-    -ctv "${KV_TYPE_V:-$KV_TYPE}"
+    -ctk "$_kvk"
+    -ctv "$_kvv"
     --alias "$ALIAS"
     --host "$bhost"
     --port "$bport"
   )
+  # Keep RAM-resident speed on 16 GB MoE models unless user explicitly enables LLMTuning (LLMTUNING=on)
+  if [ "${LLMTUNING:-off}" != "on" ] && llama_supports "--no-turbo-async"; then
+    CMD+=(--no-turbo-async)
+  fi
   if [ -n "${BATCH_SIZE:-}" ]; then
     CMD+=(-b "$BATCH_SIZE")
   fi
@@ -3036,23 +3052,93 @@ cmd_uncensored() {
 
 engine_turbo_candidates() {
   printf '%s\n' \
+    "${TURBOQUANT_LIB_DIR}/llama-server" \
     "${HOME}/Documents/GitHub/TurboTuning/llama-cpp-turboquant/build/bin/llama-server" \
-    "${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant/build/bin/llama-server" \
-    "${HOME}/.local/lib/turboquant/llama-server"
+    "${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant/build/bin/llama-server"
+}
+
+engine_turbo_asset_name() {
+  local os arch
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "${os}:${arch}" in
+    Darwin:arm64|Darwin:aarch64) echo "turboquant-llama-macos-arm64.tar.gz" ;;
+    Darwin:x86_64)               echo "turboquant-llama-macos-x64.tar.gz" ;;
+    Linux:x86_64|Linux:amd64)    echo "turboquant-llama-linux-x64.tar.gz" ;;
+    Linux:aarch64|Linux:arm64)   echo "turboquant-llama-linux-arm64.tar.gz" ;;
+    *)                           echo "" ;;
+  esac
+}
+
+download_turboquant_release() {
+  local asset url tmpdir archive found_bin
+  asset="$(engine_turbo_asset_name)"
+  if [ -z "$asset" ]; then
+    echo "Unsupported OS/arch for prebuilt TurboQuant+ release: $(uname -s)/$(uname -m)" >&2
+    return 1
+  fi
+  echo "Checking https://github.com/${TURBOQUANT_GH_REPO}/releases for ${asset}..."
+  url="$(curl -fsSL -H "User-Agent: qwen4-mac" "https://api.github.com/repos/${TURBOQUANT_GH_REPO}/releases?per_page=10" 2>/dev/null | python3 -c '
+import sys, json
+target = sys.argv[1]
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if isinstance(rels, list):
+    for rel in rels:
+        for a in rel.get("assets", []):
+            if a.get("name") == target and a.get("browser_download_url"):
+                print(a["browser_download_url"])
+                sys.exit(0)
+' "$asset" 2>/dev/null || true)"
+  if [ -z "$url" ]; then
+    return 1
+  fi
+  tmpdir="$(mktemp -d)"
+  archive="${tmpdir}/${asset}"
+  echo "Downloading ${asset}..."
+  if ! curl -fL --retry 4 --retry-delay 2 --progress-bar -o "$archive" "$url"; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  mkdir -p "$TURBOQUANT_LIB_DIR"
+  if ! tar -xzf "$archive" -C "$tmpdir"; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  found_bin="$(find "$tmpdir" -maxdepth 4 -type f -name "llama-server" | head -n 1 || true)"
+  if [ -z "$found_bin" ]; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  local src_dir
+  src_dir="$(dirname "$found_bin")"
+  rm -rf "${TURBOQUANT_LIB_DIR:?}"/*
+  cp -a "${src_dir}/." "${TURBOQUANT_LIB_DIR}/"
+  chmod +x "${TURBOQUANT_LIB_DIR}/llama-server"
+  [ -f "${TURBOQUANT_LIB_DIR}/llama-cli" ] && chmod +x "${TURBOQUANT_LIB_DIR}/llama-cli"
+  [ -f "${TURBOQUANT_LIB_DIR}/llama-bench" ] && chmod +x "${TURBOQUANT_LIB_DIR}/llama-bench"
+  rm -rf "$tmpdir"
+  echo "Installed TurboQuant+ release to ${TURBOQUANT_LIB_DIR}/llama-server"
+  return 0
 }
 
 engine_version_line() {
   local bin="$1"
-  "$bin" --version 2>/dev/null | head -n 1 || true
+  "$bin" --version 2>&1 | head -n 1 || true
 }
 
+# Inspect a binary's --help output for turbo4/turbo3/turbo2 under --cache-type-k.
+# Usage: engine_turbo_kv_flags <bin>  (prints "turbo4 turbo3", "turbo2", or "none")
 engine_turbo_kv_flags() {
-  local bin="$1" help_text
+  local bin="$1" help_text _block
   help_text="$("$bin" --help 2>&1 || true)"
+  _block="$(grep -A4 -- "--cache-type-k" <<<"$help_text" || true)"
   local flags=""
-  if printf '%s\n' "$help_text" | grep -A2 -- "--cache-type-k" | grep -qE "turbo4|turbo3"; then
+  if grep -Eq "turbo4|turbo3" <<<"$_block"; then
     flags="turbo4 turbo3"
-  elif printf '%s\n' "$help_text" | grep -A2 -- "--cache-type-k" | grep -q "turbo2"; then
+  elif grep -Fq "turbo2" <<<"$_block"; then
     flags="turbo2"
   fi
   [ -n "$flags" ] && echo "$flags" || echo "none"
@@ -3090,13 +3176,24 @@ cmd_engine() {
       fi
       ;;
     turboquant)
+      local force_update=0
+      if [ "${2:-}" = "--update" ] || [ "${2:-}" = "--download" ]; then
+        force_update=1
+      fi
       local cand found=""
-      while IFS= read -r cand; do
-        if [ -x "$cand" ]; then
-          found="$cand"
-          break
+      if [ "$force_update" -eq 0 ]; then
+        while IFS= read -r cand; do
+          if [ -x "$cand" ]; then
+            found="$cand"
+            break
+          fi
+        done < <(engine_turbo_candidates)
+      fi
+      if [ -z "$found" ]; then
+        if download_turboquant_release && [ -x "${TURBOQUANT_LIB_DIR}/llama-server" ]; then
+          found="${TURBOQUANT_LIB_DIR}/llama-server"
         fi
-      done < <(engine_turbo_candidates)
+      fi
       if [ -n "$found" ]; then
         set_config_kv "ENGINE" "turboquant"
         set_config_kv "LLAMA_SERVER_BIN" "$found"
@@ -3108,14 +3205,14 @@ cmd_engine() {
           echo "Restart to apply: qwen4 stop && qwen4 start -d"
         fi
       else
-        echo "Error: TurboQuant+ llama-server not found in common locations:" >&2
+        echo "Error: TurboQuant+ llama-server not found locally and no matching release asset ($(engine_turbo_asset_name)) is published yet at https://github.com/${TURBOQUANT_GH_REPO}/releases" >&2
+        echo "Checked local locations:" >&2
         engine_turbo_candidates | sed 's/^/  - /' >&2
         echo "" >&2
-        echo "Build it with:" >&2
-        echo "  git clone https://github.com/alicangnll/turboquant_plus.git \"${HOME}/Documents/GitHub/turboquant_plus\"" >&2
+        echo "Or build locally with:" >&2
+        echo "  git clone https://github.com/${TURBOQUANT_GH_REPO}.git \"${HOME}/Documents/GitHub/turboquant_plus\"" >&2
         echo "  cd \"${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant\"" >&2
-        echo "  cmake -B build -DGGML_METAL=ON && cmake --build build --config Release -j" >&2
-        echo "  # binary lands at build/bin/llama-server, then: qwen4 engine turboquant" >&2
+        echo "  cmake -B build -DGGML_METAL=ON && cmake --build build --target llama-server -j" >&2
         return 1
       fi
       ;;

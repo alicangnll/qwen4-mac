@@ -11,13 +11,14 @@
 ## 一条命令安装并启动
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 ```
 
 **中国大陆用户可使用镜像加速下载（支持断点续传）：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com MODEL=qwen4 bash
 ```
 
 脚本会自动完成以下 4 步：

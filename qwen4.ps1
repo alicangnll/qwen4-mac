@@ -110,7 +110,10 @@ function Get-LlamaBin($cfg) {
 }
 
 function Get-LlamaHelpText($bin) {
-  try { return (& $bin --help 2>&1 | Out-String) } catch { return "" }
+  try {
+    $txt = (& $bin --help 2>&1 | Out-String)
+    return $txt -split "`r?`n"
+  } catch { return @() }
 }
 
 function Test-TurboKv($cfg) {
@@ -122,7 +125,7 @@ function Test-TurboKv($cfg) {
       if ($help[$i] -match "--cache-type-k") { $kIdx = $i; break }
     }
     if ($kIdx -lt 0) { return $false }
-    $window = $help[([Math]::Max(0, $kIdx))..([Math]::Min($help.Count - 1, $kIdx + 2))] -join "`n"
+    $window = $help[([Math]::Max(0, $kIdx))..([Math]::Min($help.Count - 1, $kIdx + 4))] -join "`n"
     return ($window -match "turbo4" -or $window -match "turbo3")
   } catch { return $false }
 }
@@ -304,13 +307,17 @@ function Cmd-Status {
     $p = [int](Get-Content $PidFile | Select-Object -First 1)
     $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
     $rssGb = if ($proc) { [Math]::Round($proc.WorkingSet64 / 1GB, 2) } else { 0 }
+    $engineBin = if ($cfg.LLAMA_SERVER_BIN) { $cfg.LLAMA_SERVER_BIN } else { "system llama-server" }
     Write-Host "Status:      RUNNING (PID $p | RAM ${rssGb} GB)"
+    Write-Host "Engine:      $($cfg.ENGINE) ($engineBin)"
     Write-Host "Model:       $display ($($cfg.QUANT))"
     Write-Host "Web UI:      http://$($cfg.HOST):$($cfg.PORT)"
     Write-Host "OpenAI API:  http://$($cfg.HOST):$($cfg.PORT)/v1 (model: $($cfg.ALIAS))"
     Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
   } else {
+    $engineBin = if ($cfg.LLAMA_SERVER_BIN) { $cfg.LLAMA_SERVER_BIN } else { "system llama-server" }
     Write-Host "Status:      STOPPED"
+    Write-Host "Engine:      $($cfg.ENGINE) ($engineBin)"
     Write-Host "Model:       $display ($($cfg.QUANT), alias=$($cfg.ALIAS))"
     Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
     Write-Host "Start:       qwen4 start -d"
@@ -471,6 +478,8 @@ function Cmd-Profile($subArgs) {
   if ($name -eq "status") {
     Write-Host "Active profile config ($ConfigFile):"
     Write-Host "  Model:      $($cfg.MODEL) ($($cfg.QUANT), alias=$($cfg.ALIAS))"
+    $engineBin = if ($cfg.LLAMA_SERVER_BIN) { $cfg.LLAMA_SERVER_BIN } else { "system llama-server" }
+    Write-Host "  Engine:     $($cfg.ENGINE) ($engineBin)"
     Write-Host "  Context:    $($cfg.CONTEXT)"
     Write-Host "  GPU layers: -ngl $($cfg.NGL)"
     Write-Host "  KV cache:   K=$($cfg.KV_TYPE_K) / V=$($cfg.KV_TYPE_V)"
@@ -482,19 +491,48 @@ function Cmd-Profile($subArgs) {
   }
 
   $isMuse = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
+  $isBaked = $isMuse
   $ramGb = Get-TotalRamGb
+  $turboKv = $false
+  if ($name -in @("max16", "1m")) {
+    $turboKv = Test-TurboKv $cfg
+  }
   switch ($name) {
     "desktop"  { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="4096"; $ubs="4096"; $lazy="off" }
     "ultra"    { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="4"; $kvk="q8_0"; $kvv="q8_0"; $bs="";     $ubs="";     $lazy="off" }
+    "max16" {
+      if ($turboKv) {
+        $kvk = "turbo4"; $kvv = "turbo3"
+        $ctx = if ($isBaked) { "262144" } else { "196608" }
+      } else {
+        $kvk = "q4_0"; $kvv = "q4_0"
+        if ($cfg.MODEL -eq "muse-glimmer") { $ctx = "262144" }
+        elseif ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
+        else { $ctx = "131072" }
+      }
+      $ngl="99"; $mtp="on"; $mmax="2"; $bs="1024"; $ubs="256"; $lazy="on"
+    }
+    "1m" {
+      if ($turboKv) { $kvk = "turbo4"; $kvv = "turbo3" } else { $kvk = "q4_0"; $kvv = "q4_0" }
+      $ctx="1048576"; $ngl="99"; $mtp="on"; $mmax="2"; $bs="1024"; $ubs="256"; $lazy="on"
+      $slot = (Join-Path $ConfDir "slots")
+      New-Item -ItemType Directory -Force -Path $slot | Out-Null
+      if ($ramGb -gt 0 -and $ramGb -lt 24) {
+        Write-Host "Warning: detected $ramGb GB RAM (< 24 GB). A 1M-token KV cache needs ~24+ GB free even with quantized KV (turbo4/turbo3 or q4_0); llama-server will OOM or swap hard during prefill." -ForegroundColor Yellow
+        Write-Host "         1M context is only safe on 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer)." -ForegroundColor Yellow
+      }
+    }
     "cool"     { $ctx="131072"; $ngl="99"; $mtp="on";  $mmax="2"; $kvk="q8_0"; $kvv="q4_0"; $bs="1024"; $ubs="256";  $lazy="on"  }
     "turbo"    { $ctx="81920";  $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="";     $ubs="";     $lazy="on"  }
     "balanced" { $ctx="40960";  $ngl="99"; $mtp="on";  $mmax="2"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
     "lite"     { $ctx="24576";  $ngl="35"; $mtp="on";  $mmax="2"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
     "eco"      { $ctx="8192";   $ngl="30"; $mtp="off"; $mmax="0"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
     default {
-      Write-Host "Usage: qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]"
+      Write-Host "Usage: qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]"
       Write-Host "  desktop   256K ctx (262144), k8v8, -b/-ub 4096, RAM-resident"
       Write-Host "  ultra     256K ctx (262144), k8v8, RAM-resident"
+      Write-Host "  max16     16 GB machines: max safe ctx w/o OOM (turbo4/turbo3 KV w/ TurboQuant+ engine, else q4_0)"
+      Write-Host "  1m        1M ctx (1048576) for 24-64 GB+ machines, turbo4/turbo3 KV (else q4_0)"
       Write-Host "  cool      128K ctx (131072), k8v4, -b 1024 -ub 256"
       Write-Host "  turbo      80K ctx (81920),  q8_0 (k8v4 on 16GB muse-glimmer) [default]"
       Write-Host "  balanced   40K ctx (40960),  q4_0"
@@ -522,8 +560,125 @@ function Cmd-Profile($subArgs) {
   Set-ConfigKv "KV_TYPE_V" $kvv
   Set-ConfigKv "BATCH_SIZE" $bs
   Set-ConfigKv "UBATCH_SIZE" $ubs
-  Write-Host "Profile '$name' saved: -c $ctx, -ngl $ngl, KV=$kvk/$kvv, batch=$(if($bs){$bs}else{'default'})/$(if($ubs){$ubs}else{'default'})" -ForegroundColor Green
+  if ($name -eq "1m") { Set-ConfigKv "SLOT_SAVE_PATH" $slot } else { Set-ConfigKv "SLOT_SAVE_PATH" "" }
+  Write-Host "Profile '$name' saved: -c $ctx, -ngl $ngl, KV=$kvk/$kvv, batch=$(if($bs){$bs}else{'default'})/$(if($ubs){$ubs}else{'default'})$(if ($name -eq '1m') { ', slot-save=' + $slot })" -ForegroundColor Green
   if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+}
+
+function Get-EngineTurboFlags($bin) {
+  $help = Get-LlamaHelpText $bin
+  $kIdx = -1
+  for ($i = 0; $i -lt $help.Count; $i++) {
+    if ($help[$i] -match "--cache-type-k") { $kIdx = $i; break }
+  }
+  if ($kIdx -lt 0) { return "none" }
+  $window = $help[([Math]::Max(0, $kIdx))..([Math]::Min($help.Count - 1, $kIdx + 4))] -join "`n"
+  if ($window -match "turbo4" -or $window -match "turbo3") { return "turbo4 turbo3" }
+  if ($window -match "turbo2") { return "turbo2" }
+  return "none"
+}
+
+function Install-TurboQuantRelease {
+  $repo = if ($env:TURBOQUANT_GH_REPO) { $env:TURBOQUANT_GH_REPO } else { "alicangnll/turboquant_plus" }
+  $assetName = "turboquant-llama-windows-x64.zip"
+  $targetDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
+  Write-Host "Checking https://github.com/$repo/releases for $assetName..."
+  try {
+    $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=10" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+    $url = $null
+    foreach ($r in $rels) {
+      foreach ($a in $r.assets) {
+        if ($a.name -eq $assetName -and $a.browser_download_url) { $url = $a.browser_download_url; break }
+      }
+      if ($url) { break }
+    }
+    if (-not $url) { return $null }
+    $tmp = Join-Path $env:TEMP ("tq-rel-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $zipPath = Join-Path $tmp $assetName
+    Write-Host "Downloading $assetName..."
+    & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zipPath $url
+    if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
+    Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+    $foundExe = Get-ChildItem -Path $tmp -Recurse -Filter "llama-server.exe" | Select-Object -First 1
+    if (-not $foundExe) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
+    New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    $exeOut = Join-Path $targetDir "llama-server.exe"
+    if (Test-Path $exeOut) {
+      Write-Host "Installed TurboQuant+ release to $exeOut" -ForegroundColor Green
+      return $exeOut
+    }
+  } catch {}
+  return $null
+}
+
+function Cmd-Engine($subArgs) {
+  $cfg = Load-Config
+  $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  $flag = if ($subArgs.Count -gt 1) { $subArgs[1] } else { "" }
+  switch ($mode) {
+    "status" {
+      $bin = Get-LlamaBin $cfg
+      Write-Host "Engine:      $($cfg.ENGINE)"
+      Write-Host "Binary:      $bin"
+      $ver = (& $bin --version 2>$null | Select-Object -First 1)
+      if (-not $ver) { $ver = "?" }
+      Write-Host "Version:     $ver"
+      Write-Host "Turbo KV:    $(Get-EngineTurboFlags $bin)"
+    }
+    "default" {
+      Set-ConfigKv "ENGINE" "default"
+      Set-ConfigKv "LLAMA_SERVER_BIN" ""
+      Write-Host "Engine set to default (system llama-server on PATH)."
+      if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
+    }
+    "turboquant" {
+      $candidates = @(
+        (Join-Path $env:USERPROFILE ".local\lib\turboquant\llama-server.exe"),
+        (Join-Path $env:LOCALAPPDATA "qwen4-mac\llama.cpp-turboquant\llama-server.exe"),
+        (Join-Path $env:USERPROFILE "Documents\GitHub\TurboTuning\llama-cpp-turboquant\build\bin\llama-server.exe"),
+        (Join-Path $env:USERPROFILE "Documents\GitHub\turboquant_plus\llama-cpp-turboquant\build\bin\llama-server.exe")
+      )
+      $found = $null
+      if ($flag -ne "--update" -and $flag -ne "-Update") {
+        $found = $candidates | Where-Object { (Test-Path $_) } | Select-Object -First 1
+      }
+      if (-not $found) {
+        $found = Install-TurboQuantRelease
+      }
+      if ($found) {
+        Set-ConfigKv "ENGINE" "turboquant"
+        Set-ConfigKv "LLAMA_SERVER_BIN" $found
+        Write-Host "TurboQuant+ engine saved: $found"
+        Write-Host "Turbo KV flags: $(Get-EngineTurboFlags $found)"
+        if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
+      } else {
+        Write-Host "Error: TurboQuant+ llama-server.exe not found locally and no Windows release asset is published yet." -ForegroundColor Red
+        foreach ($c in $candidates) { Write-Host "  - $c" }
+        Write-Host ""
+        Write-Host "Build it with:"
+        Write-Host '  git clone https://github.com/alicangnll/turboquant_plus.git "$env:USERPROFILE\Documents\GitHub\turboquant_plus"'
+        Write-Host '  cd "$env:USERPROFILE\Documents\GitHub\turboquant_plus\llama-cpp-turboquant"'
+        Write-Host '  cmake -B build -DGGML_CUDA=ON && cmake --build build --config Release --target llama-server -j'
+        exit 1
+      }
+    }
+    default {
+      $p = $mode
+      if (-not (Test-Path $p) -or (Get-Item $p).PSIsContainer) {
+        Write-Host "Error: not an executable file: $p" -ForegroundColor Red
+        Write-Host "Usage: qwen4 engine [status | default | turboquant | <path-to-llama-server>]"
+        exit 1
+      }
+      Set-ConfigKv "ENGINE" "custom"
+      Set-ConfigKv "LLAMA_SERVER_BIN" $p
+      Write-Host "Custom engine saved: $p"
+      Write-Host "Turbo KV flags: $(Get-EngineTurboFlags $p)"
+      if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
+    }
+  }
 }
 
 function Cmd-Uncensored($subArgs) {
@@ -611,14 +766,15 @@ function Cmd-Uninstall($subArgs) {
 
 function Show-Usage {
   @"
-qwen4 (Windows) — Run Qwen4-35B-A3B or Muse-Glimmer-1.5-30B-Uncensored locally via llama.cpp
+qwen4 (Windows) — Run Qwen4-35B-A3B, Inkling-2-Mini-Uncensored, or Muse-Glimmer-1.5-30B-Uncensored locally via llama.cpp
 
 Usage:
   qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]
   qwen4 stop
   qwen4 status
-  qwen4 model [list | use <qwen4|muse-glimmer> [QUANT] [--vision]]
-  qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]
+  qwen4 model [list | use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]]
+  qwen4 engine [status|default|turboquant [--update]|<path>]  # Switch llama-server engine (auto-downloads TurboQuant+ release)
+  qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]
   qwen4 uncensored [on|off|status]
   qwen4 auth [status|show|random|off]
   qwen4 bench
@@ -633,6 +789,7 @@ switch ($Command.ToLowerInvariant()) {
   "status"     { Cmd-Status }
   "model"      { Cmd-Model $Rest }
   "profile"    { Cmd-Profile $Rest }
+  "engine"     { Cmd-Engine $Rest }
   "uncensored" { Cmd-Uncensored $Rest }
   "auth"       { Cmd-Auth $Rest }
   "bench"      { Cmd-Bench }

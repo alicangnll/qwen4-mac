@@ -42,10 +42,11 @@ $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/ma
 
 > **Multi-Model (`MODEL=both`) on 16 GB Machines:** Downloads both fast MoE models (`qwen4-35b-a3b` + `inkling-2-mini-uncensored`) to disk. `/v1/models` exposes every installed model (`qwen4-35b-a3b`, `inkling-2-mini-uncensored`, `muse-glimmer-1.5-30b-uncensored`), and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
 
-Downloads automatically benchmark `huggingface.co` vs `hf-mirror.com` and pick the fastest mirror (and use `aria2c` 16-connection acceleration when installed). You can still pin a custom mirror via `HF_ENDPOINT`:
+Downloads automatically benchmark `huggingface.co` vs `hf-mirror.com` and pick the fastest mirror. You can pin a custom mirror via `HF_ENDPOINT` or opt into `aria2c` 16-connection acceleration with `USE_ARIA2=1`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com MODEL=qwen4 bash
 ```
 
 ### Supported Models
@@ -201,6 +202,8 @@ The `Turbo` profile reserves ~11.6–12.4 GB RSS (80K context, `-ngl 99`, 14336 
 ```bash
 qwen4 profile desktop    # Desktop 24-32 GB+ VRAM / 64 GB+ RAM (qwengine defaults): 256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save
 qwen4 profile ultra      # 16 GB+ GPU / 64 GB RAM: 256K ctx, Engram in RAM (--lazy-mode off), MTP 4, --slot-save-path, 8 GB RAM cache
+qwen4 profile max16      # 16 GB machines: max safe ctx without OOM — turbo4/turbo3 KV with TurboQuant+ engine (else q4_0)
+qwen4 profile 1m         # 24-64 GB+ machines (or 16 GB + TurboQuant+ Muse-Glimmer): 1M ctx, turbo4/turbo3 KV (else q4_0), slot-save
 qwen4 profile cool       # Mac mini 16 GB (long ctx + low heat): 128K ctx, k8v4 KV (q8_0/q4_0), -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle
 qwen4 profile turbo      # ~12 GB: 80K ctx, KV q8_0, MTP 3, -ngl 99 (default)
 qwen4 profile balanced   # ~10 GB: 40K ctx, KV q4_0, MTP 2
@@ -213,9 +216,22 @@ Then apply: `sudo sysctl -w iogpu.wired_limit_mb=<value> && qwen4 stop && qwen4 
 
 Additionally, `qwen4 start` now measures **live free RAM** before launching and auto-clamps the context window if other processes are eating memory, so the server never OOM-kills mid-load. KV cache types are independently configurable via `KV_TYPE_K` / `KV_TYPE_V` (e.g., `k8v4` = `q8_0` K + `q4_0` V in `cool` profile for ~25% smaller KV with minimal quality impact).
 
-### Optional: TurboQuant+ KV compression
+### Optional: TurboQuant+ KV compression (Prebuilt OS Releases)
 
-For even smaller KV cache on long contexts, build the [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus) llama.cpp fork (Walsh-Hadamard + 2–4 bit KV quantization) and set `EXTRA_ARGS="--cache-type-k turbo4 --cache-type-v turbo3"`. Its LLMTuning module also evicts weight pages via `madvise` for ~1 GB steady-state weight RSS on mmap-loaded models.
+By default, `qwen4` uses the **stock `llama-server`** (`ENGINE=default`) for maximum decode speed on short contexts and 2-bit quants. When you need **long context (`196K–256K+` on 16 GB Macs)** without OOM or `q4_0` quality loss, switch to the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) engine (`llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV cache):
+
+```bash
+qwen4 engine turboquant            # Auto-downloads OS-appropriate prebuilt release to ~/.local/lib/turboquant/
+                                   # (macos-arm64, linux-x64, linux-arm64, windows-x64)
+qwen4 engine turboquant --update   # Force re-download the latest release bundle
+qwen4 profile max16                # 196K (Qwen4) / 256K (Inkling & Muse-Glimmer) with turbo4/turbo3 KV on 16 GB
+qwen4 engine status                # Active engine, resolved binary path, version, and turbo2/turbo3/turbo4 KV support
+qwen4 engine default               # Switch back to stock llama-server anytime (fastest for short/2-bit runs)
+qwen4 engine /path/to/llama-server # Use any custom llama-server binary
+```
+
+- **Live-measured on Apple M4 16 GB (`Qwen4-35B-A3B UD-IQ2_XXS`, `max16` @ `196,608` ctx, `KV=turbo4/turbo3`, `--no-turbo-async`):** **12.5–12.7 GB RSS**, **264.2 tok/s prefill** (11K-token prompt, **100% exact needle recall**), **33.8–39.7 tok/s decode** (74.6% MTP acceptance).
+- `qwen4` auto-detects `turbo4`/`turbo3` KV support, automatically passes `--no-turbo-async` so 16 GB models stay RAM-resident at full speed (set `LLMTUNING=on` to enable SSD weight paging for 70B+ models), and safely falls back to `q4_0` if you switch back to `qwen4 engine default`.
 
 ## Daily CLI Commands
 
@@ -233,7 +249,8 @@ qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (HTTPS)
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost [MB]               # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
-qwen4 profile [desktop|ultra|cool|turbo|balanced|lite|eco]  # Set permanent RAM/performance profile
+qwen4 engine [status|default|turboquant|<path>]  # Switch between stock llama-server and TurboQuant+ engine
+qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Set permanent RAM/performance profile
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
