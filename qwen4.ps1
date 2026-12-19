@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.2"
+$Qwen4Version = "1.2.3"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -657,14 +657,20 @@ function Cmd-Upgrade($subArgs) {
   if ($doCli) {
     if ($useMain) { $latestTag = "main" }
     else {
+      $cands = @()
       try {
         $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$cliRepo/releases/latest" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
-        $latestTag = [string]$rel.tag_name
+        if ($rel.tag_name) { $cands += [string]$rel.tag_name }
       } catch {}
-      if (-not $latestTag) {
+      try {
+        $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/$cliRepo/tags?per_page=20" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+        foreach ($t in $tags) { if ($t.name -match '^v?\d+\.\d+') { $cands += [string]$t.name } }
+      } catch {}
+      $bestVer = [version]"0.0.0"
+      foreach ($c in $cands) {
         try {
-          $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/$cliRepo/tags?per_page=5" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
-          foreach ($t in $tags) { if ($t.name -like "v*") { $latestTag = [string]$t.name; break } }
+          $v = [version](($c -replace '^v','') -replace '[^0-9.].*$','')
+          if ($v -ge $bestVer) { $bestVer = $v; $latestTag = $c }
         } catch {}
       }
     }
@@ -686,8 +692,12 @@ function Cmd-Upgrade($subArgs) {
   if ($doCli) {
     $ref = if ($latestTag) { $latestTag } else { "main" }
     $latestVer = $ref -replace '^v',''
-    if (-not $force -and -not $useMain -and $latestVer -eq $Qwen4Version) {
-      Write-Host "qwen4 CLI is already up to date (v$Qwen4Version)."
+    $isUpToDate = $false
+    if (-not $useMain -and $latestVer -match '^\d+\.\d+') {
+      try { $isUpToDate = ([version]$Qwen4Version -ge [version]($latestVer -replace '[^0-9.].*$','')) } catch { $isUpToDate = ($latestVer -eq $Qwen4Version) }
+    }
+    if (-not $force -and -not $useMain -and $isUpToDate) {
+      Write-Host "qwen4 CLI is already up to date (v$Qwen4Version, latest=$ref)."
     } else {
       $url = "https://raw.githubusercontent.com/$cliRepo/$ref/qwen4.ps1"
       $tmp = Join-Path $env:TEMP ("qwen4-upgrade-" + [guid]::NewGuid().ToString("N") + ".ps1")
