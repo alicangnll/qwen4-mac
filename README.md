@@ -8,15 +8,25 @@ Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB u
 
 ![Benchmark on Apple M4 16GB — Turbo Mode](assets/benchmark-en.png)
 
-## One-Line Install & Start
+## One-Line Install & Start (macOS, Linux & Windows)
 
+### macOS & Linux
 ```bash
-# Opens a native macOS GUI picker to choose model & options (falls back to terminal menu over SSH)
+# Opens a native GUI picker (macOS osascript / Linux zenity or kdialog; terminal menu over SSH)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 
 # Skip GUI picker and install a specific model directly:
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=qwen4 bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
+```
+
+### Windows (PowerShell 5.1 / 7 — Native GUI + CUDA / Vulkan / CPU)
+```powershell
+# Opens a native Windows GUI picker, downloads llama.cpp + model, and installs `qwen4` CLI
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# Skip GUI picker and install Muse-Glimmer directly:
+$env:MODEL="muse-glimmer"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
 
 If Hugging Face is slow in your region, pass a mirror via `HF_ENDPOINT` (resumable downloads):
@@ -218,10 +228,11 @@ qwen4 logs [server|gateway]   # Tail server / gateway logs
 qwen4 uninstall [--purge-models] [--reset-wired] [--all]  # Remove CLI/config (and optionally models / wired daemon)
 ```
 
-## Uninstall
+## Uninstall (macOS, Linux & Windows)
 
-Run the standalone `uninstall.sh` script (stops gateway, tunnel & `llama-server`, removes `~/.local/bin/qwen4` and `~/.config/qwen4-mac`, and optionally deletes downloaded models and the Metal wired LaunchDaemon):
+Run the standalone uninstaller (stops gateway, tunnel & `llama-server`, removes CLI & config, and optionally deletes downloaded models and the macOS Metal LaunchDaemon):
 
+**macOS & Linux:**
 ```bash
 # Interactive uninstall (asks before deleting models or LaunchDaemon)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash
@@ -231,6 +242,15 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall
 
 # Or locally with flags:
 ./uninstall.sh --purge-models --reset-wired --yes
+```
+
+**Windows (PowerShell):**
+```powershell
+# Interactive uninstall
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.ps1 | iex
+
+# Full non-interactive purge (CLI + runtime + config + downloaded models)
+$env:PURGE="1"; $env:YES="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.ps1 | iex
 ```
 
 ## Connect Orca (`Pi` Agent) & Other Coding Agents

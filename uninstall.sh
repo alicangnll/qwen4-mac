@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Clean uninstaller for qwen4-mac (Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored)
+# Clean uninstaller for qwen4-mac (macOS & Linux; delegates to uninstall.ps1 on Windows Git Bash)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash -s -- --all
@@ -13,7 +13,21 @@ set -euo pipefail
 #   REMOVE_WIRED=1    (same as --reset-wired: also remove Metal wired LaunchDaemon & reset sysctl)
 #   YES=1             (same as --yes: non-interactive, no prompts)
 
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/alicangnll/qwen4-mac/main}"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/uninstall.ps1" ]; then
+      exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${SCRIPT_DIR}/uninstall.ps1"
+    else
+      exec powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm '${REPO_RAW}/uninstall.ps1' | iex"
+    fi
+    ;;
+esac
+
 BIN_PATH="${HOME}/.local/bin/qwen4"
+LLAMA_LIB_DIR="${HOME}/.local/lib/llama.cpp"
+LLAMA_LINK="${HOME}/.local/bin/llama-server"
 CONF_DIR="${HOME}/.config/qwen4-mac"
 CONFIG_FILE="${CONF_DIR}/config.env"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
@@ -130,8 +144,14 @@ else
   ok "${CONF_DIR} not present (already removed)"
 fi
 
-# 3. Optional: remove Metal GPU wired memory LaunchDaemon (macOS)
-if [ -f "$LAUNCH_DAEMON" ]; then
+if [ "$(uname -s)" = "Linux" ] && [ -d "$LLAMA_LIB_DIR" ]; then
+  rm -rf "$LLAMA_LIB_DIR"
+  [ -L "$LLAMA_LINK" ] && rm -f "$LLAMA_LINK"
+  ok "Removed bundled Linux llama.cpp runtime (${LLAMA_LIB_DIR})"
+fi
+
+# 3. Optional: remove Metal GPU wired memory LaunchDaemon (macOS only)
+if [ "$(uname -s)" = "Darwin" ] && [ -f "$LAUNCH_DAEMON" ]; then
   DO_WIRED="$RESET_WIRED"
   if [ "$DO_WIRED" -eq 0 ] && can_prompt; then
     echo ""
@@ -195,5 +215,7 @@ fi
 
 echo ""
 ok "qwen4-mac uninstall complete."
-echo "  Note: Homebrew packages (llama.cpp, cloudflared) were not touched."
-echo "  If you no longer need them: brew uninstall llama.cpp cloudflared"
+if command -v brew >/dev/null 2>&1; then
+  echo "  Note: Homebrew packages (llama.cpp, cloudflared) were not touched."
+  echo "  If you no longer need them: brew uninstall llama.cpp cloudflared"
+fi

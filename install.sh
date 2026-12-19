@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line installer for running Qwen4-35B-A3B or Muse-Glimmer-1.5-30B-Uncensored locally on 16GB+ Apple Silicon Macs
+# One-line cross-platform installer for Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored (macOS & Linux; delegates to install.ps1 on Windows Git Bash)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
-#     (opens a native macOS GUI picker to choose model & options; falls back to terminal menu over SSH)
+#     (opens a native GUI picker on macOS/Linux desktop; falls back to terminal menu over SSH)
 #   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 #     (skip GUI picker and install directly)
 #
@@ -15,7 +15,7 @@ set -euo pipefail
 #   VISION=off                    (muse-glimmer only: set VISION=on to also download 3.85 GB mmproj vision projector)
 #   MMPROJ_QUANT=                 (muse-glimmer vision projector: auto F16 on 16GB, BF16 on 24GB+)
 #   NGL=99                        (GPU layers; 99 offloads all layers to Metal GPU)
-#   CONTEXT=81920                 (80K context on 16GB Turbo for qwen4, 64K for muse-glimmer, 98304 on 24GB, 131072 on 32GB+)
+#   CONTEXT=81920                 (80K context on 16GB Turbo for both models, 98304 on 24GB, 131072 on 32GB+)
 #   HOST=0.0.0.0                  (bind address; 0.0.0.0 enables LAN & remote Orca/Pi access, 127.0.0.1 for local-only)
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (qwen4 only: MTP speculative draft depth)
@@ -68,33 +68,96 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# 1. Check macOS & Apple Silicon
-[ "$(uname -s)" = "Darwin" ] || die "This installer is built for macOS (Apple Silicon)."
-[ "$(uname -m)" = "arm64" ]  || die "Apple Silicon (M1/M2/M3/M4/M5) is required."
+# 1. Detect OS, architecture, CPU, RAM, and GPU
+OS_NAME="$(uname -s)"
+ARCH_NAME="$(uname -m)"
 
-CHIP="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
-MEM_BYTES="$(sysctl -n hw.memsize)"
-MEM_GB="$(( MEM_BYTES / 1073741824 ))"
+case "$OS_NAME" in
+  MINGW*|MSYS*|CYGWIN*)
+    say "Windows Git Bash detected — launching native Windows PowerShell installer (install.ps1)..."
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/install.ps1" ]; then
+      exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${SCRIPT_DIR}/install.ps1"
+    else
+      exec powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm '${REPO_RAW}/install.ps1' | iex"
+    fi
+    ;;
+  Darwin)
+    [ "$ARCH_NAME" = "arm64" ] || die "On macOS, Apple Silicon (M1/M2/M3/M4/M5) is required."
+    CHIP="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
+    MEM_BYTES="$(sysctl -n hw.memsize)"
+    MEM_GB="$(( MEM_BYTES / 1073741824 ))"
+    GPU_BACKEND="metal"
+    GPU_NAME="$CHIP (Metal)"
+    VRAM_GB="$MEM_GB"
+    ;;
+  Linux)
+    CHIP="$(awk -F: '/^model name/ {gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
+    MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+    MEM_GB="$(( (MEM_KB + 524288) / 1048576 ))"
+    GPU_BACKEND="cpu"
+    GPU_NAME="CPU"
+    VRAM_GB=0
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      _nv="$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 || true)"
+      if [ -n "$_nv" ]; then
+        GPU_BACKEND="cuda"
+        GPU_NAME="${_nv%%,*}"
+        _vmb="${_nv##*,}"
+        _vmb="$(printf '%s' "$_vmb" | tr -dc '0-9')"
+        VRAM_GB="$(( (${_vmb:-0} + 512) / 1024 ))"
+      fi
+    fi
+    if [ "$GPU_BACKEND" = "cpu" ]; then
+      for _vf in /sys/class/drm/card*/device/mem_info_vram_total; do
+        if [ -r "$_vf" ]; then
+          _vb="$(cat "$_vf" 2>/dev/null || echo 0)"
+          if [ "${_vb:-0}" -ge 2147483648 ] 2>/dev/null; then
+            GPU_BACKEND="vulkan"
+            VRAM_GB="$(( _vb / 1073741824 ))"
+            GPU_NAME="AMD/Vulkan GPU (${VRAM_GB} GB VRAM)"
+            break
+          fi
+        fi
+      done
+    fi
+    ;;
+  *)
+    die "Unsupported OS '${OS_NAME}'. Supported: macOS (Apple Silicon), Linux (x86_64/arm64), Windows (install.ps1)."
+    ;;
+esac
 
-say "Detected: ${CHIP} (${MEM_GB} GB unified memory)"
-if [ "$MEM_GB" -lt 16 ]; then
-  die "At least 16 GB unified memory is required (detected ${MEM_GB} GB)."
+if [ "$OS_NAME" = "Darwin" ]; then
+  say "Detected: ${CHIP} (${MEM_GB} GB unified memory)"
+else
+  say "Detected: Linux (${ARCH_NAME}) | ${CHIP} | ${MEM_GB} GB RAM | GPU: ${GPU_NAME}${VRAM_GB:+ (${VRAM_GB} GB VRAM, ${GPU_BACKEND})}"
 fi
 
-# 1b. Simple graphical (native macOS) or terminal model picker when MODEL was not passed explicitly
+if [ "$MEM_GB" -lt 16 ]; then
+  die "At least 16 GB system RAM is required (detected ${MEM_GB} GB)."
+fi
+
+# 1b. Simple graphical (macOS osascript / Linux zenity|kdialog) or terminal model picker when MODEL was not passed explicitly
 gui_available() {
   [ "$NO_GUI" != "1" ] && \
   [ "$YES" != "1" ] && \
   [ -z "${SSH_CONNECTION:-}" ] && \
-  [ -z "${SSH_TTY:-}" ] && \
-  command -v osascript >/dev/null 2>&1 && \
-  [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]
+  [ -z "${SSH_TTY:-}" ] || return 1
+
+  if [ "$OS_NAME" = "Darwin" ]; then
+    command -v osascript >/dev/null 2>&1 && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]
+  elif [ "$OS_NAME" = "Linux" ]; then
+    { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && { command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1; }
+  else
+    return 1
+  fi
 }
 
 gui_choose() {
   local title="$1" prompt="$2" ok_btn="$3"
   shift 3
-  osascript - "$title" "$prompt" "$ok_btn" "$@" <<'APPLESCRIPT'
+  if [ "$OS_NAME" = "Darwin" ]; then
+    osascript - "$title" "$prompt" "$ok_btn" "$@" <<'APPLESCRIPT'
 on run argv
   set dlgTitle to item 1 of argv
   set dlgPrompt to item 2 of argv
@@ -108,21 +171,59 @@ on run argv
   return item 1 of picked
 end run
 APPLESCRIPT
+  elif command -v zenity >/dev/null 2>&1; then
+    local out rc=0
+    out="$(zenity --list --title="$title" --text="$prompt" --ok-label="$ok_btn" --cancel-label="Cancel" \
+      --column="Option" --hide-header --width=660 --height=320 "$@" 2>/dev/null)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+      echo "__CANCELLED__"
+    else
+      echo "$out"
+    fi
+  elif command -v kdialog >/dev/null 2>&1; then
+    local args=() idx=1 opt out rc=0
+    for opt in "$@"; do
+      args+=("$idx" "$opt")
+      idx=$((idx + 1))
+    done
+    out="$(kdialog --title "$title" --menu "$prompt" "${args[@]}" 2>/dev/null)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+      echo "__CANCELLED__"
+    else
+      idx=1
+      for opt in "$@"; do
+        if [ "$idx" = "$out" ]; then
+          echo "$opt"
+          return 0
+        fi
+        idx=$((idx + 1))
+      done
+      echo "__CANCELLED__"
+    fi
+  else
+    echo "__GUI_ERR__"
+  fi
 }
 
-if [ "$MEM_GB" -ge 32 ]; then
+# Size tier uses VRAM on discrete GPU Linux systems, or unified RAM on macOS / CPU-only Linux
+TIER_GB="$MEM_GB"
+if [ "$OS_NAME" = "Linux" ] && [ "$VRAM_GB" -ge 8 ] && [ "$VRAM_GB" -lt "$MEM_GB" ]; then
+  TIER_GB="$VRAM_GB"
+fi
+
+if [ "$TIER_GB" -ge 32 ]; then
   _Q4_Q="UD-IQ4_XS"; _Q4_SZ="~31 GB"
-elif [ "$MEM_GB" -ge 24 ]; then
+elif [ "$TIER_GB" -ge 24 ]; then
   _Q4_Q="UD-IQ3_XXS"; _Q4_SZ="~26 GB"
 else
   _Q4_Q="UD-IQ2_XXS"; _Q4_SZ="~23.4 GB"
 fi
 
-if [ "$MEM_GB" -ge 48 ]; then
+if [ "$TIER_GB" -ge 48 ]; then
   _MG_Q="Q6_K"; _MG_SZ="22.9 GB"
-elif [ "$MEM_GB" -ge 32 ]; then
+elif [ "$TIER_GB" -ge 32 ]; then
   _MG_Q="Q5_K_M"; _MG_SZ="19.8 GB"
-elif [ "$MEM_GB" -ge 24 ]; then
+elif [ "$TIER_GB" -ge 24 ]; then
   _MG_Q="IQ4_XS"; _MG_SZ="15.2 GB"
 else
   _MG_Q="IQ2_M"; _MG_SZ="9.85 GB"
@@ -131,9 +232,15 @@ fi
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
 Choose what you want to install:"
+  local _mg_ctx_lbl="128K ctx"
+  if [ "$MEM_GB" -lt 24 ]; then
+    _mg_ctx_lbl="80K ctx, ~10.1 GB RAM"
+  elif [ "$MEM_GB" -lt 32 ]; then
+    _mg_ctx_lbl="96K ctx"
+  fi
   local opt1="1) Qwen4-35B-A3B — Fast Default (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
   local opt2="2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
-  local opt3="3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ})"
+  local opt3="3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ}, ${_mg_ctx_lbl})"
   local opt4="4) Muse-Glimmer-1.5-30B-Uncensored + Vision (${_MG_Q} + 3.85 GB mmproj)"
   local opt5="5) Custom — Pick model & quantization manually..."
 
@@ -222,7 +329,7 @@ run_tui_picker() {
 
 if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$YES" != "1" ]; then
   if gui_available; then
-    say "Opening macOS model selector..."
+    say "Opening graphical model selector..."
     if ! run_gui_picker; then
       if [ -t 0 ] || [ -e /dev/tty ]; then
         run_tui_picker
@@ -239,13 +346,15 @@ fi
 
 MODEL="$(normalize_model "${MODEL:-qwen4}")"
 
-# 2. Unlock Metal wired memory on 16 GB Macs for full 40-layer GPU offload (-ngl 99) + 80K context
-WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
-if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 14200 ]; then
-  say "Unlocking Metal GPU wired limit (14336 MB) so all 40 MoE layers + fused top-k + 80K context run on GPU..."
-  if sudo -n true 2>/dev/null || [ -t 0 ] || [ -e /dev/tty ]; then
-    if sudo sysctl -w iogpu.wired_limit_mb=14336 </dev/tty 2>/dev/null; then
-      sudo tee "$LAUNCH_DAEMON" >/dev/null </dev/tty <<'PLIST' || true
+# 2. macOS only: Unlock Metal wired memory on 16 GB Macs for full GPU offload (-ngl 99)
+WIRED_MB=0
+if [ "$OS_NAME" = "Darwin" ]; then
+  WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+  if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 14200 ]; then
+    say "Unlocking Metal GPU wired limit (14336 MB) so all layers run on Metal GPU..."
+    if sudo -n true 2>/dev/null || [ -t 0 ] || [ -e /dev/tty ]; then
+      if sudo sysctl -w iogpu.wired_limit_mb=14336 </dev/tty 2>/dev/null; then
+        sudo tee "$LAUNCH_DAEMON" >/dev/null <<'PLIST' || true
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -262,32 +371,25 @@ if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 14
 </dict>
 </plist>
 PLIST
-      sudo chown root:wheel "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
-      sudo chmod 644 "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
-      WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
-      ok "Metal GPU wired limit unlocked (${WIRED_MB} MB) and persisted across reboots"
+        sudo chown root:wheel "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
+        sudo chmod 644 "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
+        WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+        ok "Metal GPU wired limit unlocked (${WIRED_MB} MB) and persisted across reboots"
+      else
+        warn "Could not set iogpu.wired_limit_mb automatically; falling back to conservative GPU profile (run 'qwen4 boost' anytime)."
+      fi
     else
-      warn "Could not set iogpu.wired_limit_mb automatically; falling back to conservative GPU profile (run 'qwen4 boost' anytime)."
+      warn "Non-interactive shell without passwordless sudo; run 'qwen4 boost' after install for full GPU offload."
     fi
-  else
-    warn "Non-interactive shell without passwordless sudo; run 'qwen4 boost' after install for ~48 tok/s + 80K context."
   fi
 fi
 
-# 3. Pick optimal defaults by model & memory tier
+# 3. Pick optimal defaults by model & memory/VRAM tier
 if [ "$MODEL" = "muse-glimmer" ]; then
   HF_REPO="$MUSE_HF_REPO"
   MODEL_DISPLAY="Muse-Glimmer-1.5-30B-Uncensored"
   if [ -z "${QUANT:-}" ]; then
-    if [ "$MEM_GB" -ge 48 ]; then
-      QUANT="Q6_K"
-    elif [ "$MEM_GB" -ge 32 ]; then
-      QUANT="Q5_K_M"
-    elif [ "$MEM_GB" -ge 24 ]; then
-      QUANT="IQ4_XS"
-    else
-      QUANT="IQ2_M"
-    fi
+    QUANT="$_MG_Q"
   fi
   case "$QUANT" in
     IQ2_XXS|IQ2_XS|IQ2_S|IQ2_M|Q2_K|IQ3_XXS|IQ3_S|Q3_K_M|IQ4_XS|Q4_K_M|Q5_K_M|Q6_K|Q8_0) ;;
@@ -297,60 +399,76 @@ else
   HF_REPO="$QWEN4_HF_REPO"
   MODEL_DISPLAY="Qwen4-35B-A3B"
   if [ -z "${QUANT:-}" ]; then
-    if [ "$MEM_GB" -ge 32 ]; then
-      QUANT="UD-IQ4_XS"
-    elif [ "$MEM_GB" -ge 24 ]; then
-      QUANT="UD-IQ3_XXS"
-    else
-      QUANT="UD-IQ2_XXS"
-    fi
+    QUANT="$_Q4_Q"
   fi
 fi
 
 if [ -z "${NGL:-}" ]; then
-  if [ "$MEM_GB" -ge 24 ] || [ "${WIRED_MB:-0}" -ge 13500 ]; then
-    NGL="99"
-  elif echo "$CHIP" | grep -qiE "Pro|Max|Ultra"; then
-    NGL="35"
+  if [ "$OS_NAME" = "Darwin" ]; then
+    if [ "$MEM_GB" -ge 24 ] || [ "${WIRED_MB:-0}" -ge 13500 ]; then
+      NGL="99"
+    elif echo "$CHIP" | grep -qiE "Pro|Max|Ultra"; then
+      NGL="35"
+    else
+      NGL="30"
+    fi
   else
-    NGL="30"
+    if [ "$GPU_BACKEND" = "cpu" ]; then
+      NGL="0"
+    elif [ "$VRAM_GB" -ge 12 ]; then
+      NGL="99"
+    elif [ "$VRAM_GB" -ge 8 ]; then
+      NGL="35"
+    else
+      NGL="20"
+    fi
   fi
 fi
 
 if [ -z "${CONTEXT:-}" ]; then
-  if [ "$MEM_GB" -ge 32 ]; then
-    CONTEXT="131072"
-  elif [ "$MEM_GB" -ge 24 ]; then
-    CONTEXT="98304"
-  elif [ "${WIRED_MB:-0}" -ge 14200 ]; then
-    if [ "$MODEL" = "muse-glimmer" ]; then
-      CONTEXT="65536"
+  if [ "$OS_NAME" = "Darwin" ]; then
+    if [ "$MEM_GB" -ge 32 ]; then
+      CONTEXT="131072"
+    elif [ "$MEM_GB" -ge 24 ]; then
+      CONTEXT="98304"
+    elif [ "${WIRED_MB:-0}" -ge 13500 ]; then
+      if [ "$MODEL" = "qwen4" ] && [ "${WIRED_MB:-0}" -lt 14200 ] && [ "${UNCENSORED:-off}" = "on" ]; then
+        CONTEXT="65536"
+      else
+        CONTEXT="81920"
+      fi
     else
-      CONTEXT="81920"
-    fi
-  elif [ "${WIRED_MB:-0}" -ge 13500 ]; then
-    if [ "$MODEL" = "muse-glimmer" ] || [ "${UNCENSORED:-off}" = "on" ]; then
-      CONTEXT="65536"
-    else
-      CONTEXT="81920"
+      CONTEXT="16384"
     fi
   else
-    CONTEXT="16384"
+    if [ "$TIER_GB" -ge 32 ]; then
+      CONTEXT="131072"
+    elif [ "$TIER_GB" -ge 24 ]; then
+      CONTEXT="98304"
+    else
+      CONTEXT="81920"
+    fi
   fi
 fi
 
 BATCH_SIZE="${BATCH_SIZE:-}"
 UBATCH_SIZE="${UBATCH_SIZE:-}"
+KV_TYPE="${KV_TYPE:-q8_0}"
+KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
+KV_TYPE_V="${KV_TYPE_V:-}"
 if [ "$MODEL" = "muse-glimmer" ] && [ "$MEM_GB" -lt 24 ]; then
-  # Trim Metal compute/logits scratch (~500 MB saved on 202K vocab) so 16 GB Mac mini stays well under wired cap
+  # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on 202K vocab)
+  # + asymmetric k8v4 KV (~430 MB at 80K) -> ~10.1 GiB total RSS with IQ2_M.
   BATCH_SIZE="${BATCH_SIZE:-1024}"
   UBATCH_SIZE="${UBATCH_SIZE:-256}"
+  KV_TYPE_V="${KV_TYPE_V:-q4_0}"
+else
+  KV_TYPE_V="${KV_TYPE_V:-$KV_TYPE}"
 fi
 
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
 SLOTS="${SLOTS:-1}"
-KV_TYPE="${KV_TYPE:-q8_0}"
 REASONING_PRESERVE="${REASONING_PRESERVE:-off}"
 VISION="${VISION:-off}"
 if [ -z "${MMPROJ_QUANT:-}" ]; then
@@ -376,7 +494,13 @@ AUTH_PASS="${AUTH_PASS:-}"
 if [ "$AUTH" != "off" ] && [ "$AUTH" != "0" ]; then
   AUTH_USER="${AUTH_USER:-admin}"
   if [ -z "$AUTH_PASS" ]; then
-    AUTH_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+    if command -v python3 >/dev/null 2>&1; then
+      AUTH_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+    elif command -v openssl >/dev/null 2>&1; then
+      AUTH_PASS="$(openssl rand -base64 18 | tr '+/' '-_' | tr -d '=')"
+    else
+      AUTH_PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+    fi
   fi
 fi
 
@@ -418,7 +542,11 @@ else
   ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
 fi
 
-# 4. Check free disk space
+# 4. Check free disk space (POSIX df -Pk works on both macOS and Linux)
+free_disk_gb() {
+  df -Pk "${HOME}" | awk 'NR==2 {print int($4 / 1048576)}'
+}
+
 if [ "$MODEL" = "muse-glimmer" ]; then
   case "$QUANT" in
     IQ2_XXS) NEED_GB=10 ;;
@@ -438,7 +566,7 @@ if [ "$MODEL" = "muse-glimmer" ]; then
     NEED_GB=$(( NEED_GB + 4 ))
   fi
   if [ ! -f "$MODEL_FILE_PATH" ]; then
-    FREE_GB="$(df -g "${HOME}" | awk 'NR==2 {print $4}')"
+    FREE_GB="$(free_disk_gb)"
     if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then
       die "Not enough free disk space (${FREE_GB} GB free). At least ${NEED_GB} GB is needed for ${MODEL_DISPLAY} ${QUANT}."
     fi
@@ -451,7 +579,7 @@ else
   SHARD2_PATH="${MODEL_DIR}/${SHARD2_NAME}"
 
   if [ ! -f "$SHARD1_PATH" ] || [ ! -f "$SHARD2_PATH" ]; then
-    FREE_GB="$(df -g "${HOME}" | awk 'NR==2 {print $4}')"
+    FREE_GB="$(free_disk_gb)"
     if [ "${FREE_GB:-0}" -lt 26 ]; then
       die "Not enough free disk space (${FREE_GB} GB free). At least 26 GB is needed for ${QUANT}."
     fi
@@ -459,29 +587,139 @@ else
   fi
 fi
 
-# 5. Install or upgrade llama.cpp via Homebrew
-if ! command -v brew >/dev/null 2>&1; then
-  die "Homebrew is required. Install it from https://brew.sh and re-run."
+# 5. Install or upgrade llama.cpp (Homebrew on macOS; official prebuilt binaries or Linuxbrew on Linux)
+BIN_DIR="${HOME}/.local/bin"
+LLAMA_LIB_DIR="${HOME}/.local/lib/llama.cpp"
+mkdir -p "$BIN_DIR"
+export PATH="${LLAMA_LIB_DIR}:${BIN_DIR}:${PATH}"
+if [ "$OS_NAME" = "Linux" ] && [ -d "$LLAMA_LIB_DIR" ]; then
+  export LD_LIBRARY_PATH="${LLAMA_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
 
+install_linux_llama_prebuilt() {
+  local want_pat cudart_pat=""
+  if [ "$ARCH_NAME" = "x86_64" ] || [ "$ARCH_NAME" = "amd64" ]; then
+    if [ "$GPU_BACKEND" = "cuda" ]; then
+      want_pat="bin-ubuntu-cuda-12.8-x64.tar.gz"
+      cudart_pat="cudart-llama-.*-bin-ubuntu-cuda-12.8-x64.tar.gz"
+    elif [ "$GPU_BACKEND" = "vulkan" ]; then
+      want_pat="bin-ubuntu-vulkan-x64.tar.gz"
+    else
+      want_pat="bin-ubuntu-x64.tar.gz"
+    fi
+  elif [ "$ARCH_NAME" = "aarch64" ] || [ "$ARCH_NAME" = "arm64" ]; then
+    if [ "$GPU_BACKEND" = "cuda" ]; then
+      want_pat="bin-ubuntu-cuda-13.5-arm64.tar.gz"
+      cudart_pat="cudart-llama-.*-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+    elif [ "$GPU_BACKEND" = "vulkan" ]; then
+      want_pat="bin-ubuntu-vulkan-arm64.tar.gz"
+    else
+      want_pat="bin-ubuntu-arm64.tar.gz"
+    fi
+  else
+    return 1
+  fi
+
+  command -v python3 >/dev/null 2>&1 || return 1
+  say "Fetching latest official llama.cpp Linux (${GPU_BACKEND}/${ARCH_NAME}) release..."
+  local urls
+  urls="$(curl -fsSL "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10" | python3 -c '
+import json, re, sys
+want_pat, cudart_pat = sys.argv[1], sys.argv[2]
+for rel in json.load(sys.stdin):
+    main_url = ""
+    cudart_url = ""
+    for a in rel.get("assets", []):
+        name = a.get("name", "")
+        if name.startswith("llama-") and name.endswith(want_pat):
+            main_url = a.get("browser_download_url", "")
+        elif cudart_pat and re.match(cudart_pat, name):
+            cudart_url = a.get("browser_download_url", "")
+    if main_url:
+        print(main_url)
+        if cudart_url:
+            print(cudart_url)
+        sys.exit(0)
+sys.exit(1)
+' "$want_pat" "$cudart_pat")" || return 1
+
+  local tmp_dl
+  tmp_dl="$(mktemp -d)"
+  rm -rf "$LLAMA_LIB_DIR"
+  mkdir -p "$LLAMA_LIB_DIR"
+  while IFS= read -r u; do
+    [ -z "$u" ] && continue
+    local bn="${u##*/}"
+    say "Downloading ${bn}..."
+    curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${tmp_dl}/${bn}" "$u" || { rm -rf "$tmp_dl"; return 1; }
+    tar -xzf "${tmp_dl}/${bn}" -C "$LLAMA_LIB_DIR" --strip-components=1 2>/dev/null || tar -xzf "${tmp_dl}/${bn}" -C "$LLAMA_LIB_DIR"
+  done <<< "$urls"
+  rm -rf "$tmp_dl"
+
+  local srv_bin
+  srv_bin="$(find "$LLAMA_LIB_DIR" -maxdepth 3 -type f -name llama-server -perm -u+x | head -n 1 || true)"
+  if [ -n "$srv_bin" ]; then
+    local srv_dir
+    srv_dir="$(dirname "$srv_bin")"
+    if [ "$srv_dir" != "$LLAMA_LIB_DIR" ]; then
+      cp -a "${srv_dir}/." "$LLAMA_LIB_DIR/" 2>/dev/null || true
+    fi
+    ln -sf "${LLAMA_LIB_DIR}/llama-server" "${BIN_DIR}/llama-server"
+    export LD_LIBRARY_PATH="${LLAMA_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    return 0
+  fi
+  return 1
+}
+
 say "Checking llama.cpp..."
-if ! command -v llama-server >/dev/null 2>&1; then
-  say "Installing llama.cpp via Homebrew..."
-  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp
-elif ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
-  say "Upgrading llama.cpp for Qwen4 --lazy-mode support..."
-  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
+if [ "$OS_NAME" = "Darwin" ]; then
+  if ! command -v brew >/dev/null 2>&1; then
+    die "Homebrew is required on macOS. Install it from https://brew.sh and re-run."
+  fi
+  if ! command -v llama-server >/dev/null 2>&1; then
+    say "Installing llama.cpp via Homebrew..."
+    (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp
+  elif ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+    say "Upgrading llama.cpp for Qwen4/Muse-Glimmer support..."
+    (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
+  fi
+else
+  if ! command -v llama-server >/dev/null 2>&1 || ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+    if ! install_linux_llama_prebuilt; then
+      if command -v brew >/dev/null 2>&1; then
+        say "Installing/upgrading llama.cpp via Homebrew..."
+        (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp || (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
+      else
+        die "Could not install llama.cpp automatically. Install a recent llama.cpp release (>= 1.1.1) from https://github.com/ggml-org/llama.cpp/releases and ensure llama-server is on PATH."
+      fi
+    fi
+  fi
 fi
 
 if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
-  die "Your llama-server does not support --lazy-mode yet. Run: brew update && brew upgrade llama.cpp"
+  die "Your llama-server does not support --lazy-mode yet (needs llama.cpp >= 1.1.1). Update llama.cpp and re-run."
 fi
 ok "llama-server ready: $(llama-server --version 2>&1 | head -n 1)"
 
 # 5b. Install cloudflared (optional, for 'qwen4 tunnel' Cloudflare Tunnel support)
 if ! command -v cloudflared >/dev/null 2>&1; then
-  say "Installing cloudflared via Homebrew (for 'qwen4 tunnel' / public URL support)..."
-  (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install cloudflared || warn "cloudflared install failed (you can install it later: brew install cloudflared)"
+  if [ "$OS_NAME" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+    say "Installing cloudflared via Homebrew (for 'qwen4 tunnel' / public URL support)..."
+    (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install cloudflared || warn "cloudflared install failed (you can install it later: brew install cloudflared)"
+  elif [ "$OS_NAME" = "Linux" ]; then
+    _cf_arch=""
+    case "$ARCH_NAME" in x86_64|amd64) _cf_arch="amd64" ;; aarch64|arm64) _cf_arch="arm64" ;; esac
+    if [ -n "$_cf_arch" ]; then
+      say "Installing cloudflared (${_cf_arch}) to ${BIN_DIR}/cloudflared..."
+      if curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${_cf_arch}" -o "${BIN_DIR}/cloudflared"; then
+        chmod +x "${BIN_DIR}/cloudflared"
+        ok "cloudflared ready"
+      else
+        rm -f "${BIN_DIR}/cloudflared"
+        warn "cloudflared download failed (optional — tunnel feature can be set up later)."
+      fi
+    fi
+  fi
 else
   ok "cloudflared already installed ($(cloudflared --version 2>&1 | head -n 1))"
 fi
@@ -569,6 +807,8 @@ MTP="${MTP}"
 MTP_MAX="${MTP_MAX}"
 LAZY_MODE="${LAZY_MODE}"
 KV_TYPE="${KV_TYPE}"
+KV_TYPE_K="${KV_TYPE_K}"
+KV_TYPE_V="${KV_TYPE_V}"
 BATCH_SIZE="${BATCH_SIZE}"
 UBATCH_SIZE="${UBATCH_SIZE}"
 REASONING_PRESERVE="${REASONING_PRESERVE}"
@@ -594,7 +834,9 @@ ok "Saved config to ${CONF_DIR}/config.env"
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
-    warn "${BIN_DIR} is not in your PATH. Add this to ~/.zshrc:"
+    _rc_file="~/.zshrc"
+    [ "$OS_NAME" = "Linux" ] && _rc_file="~/.bashrc"
+    warn "${BIN_DIR} is not in your PATH. Add this to ${_rc_file}:"
     echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
     ;;
 esac

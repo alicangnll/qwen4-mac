@@ -1,0 +1,553 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Native Windows CLI launcher & manager for Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored
+#>
+param(
+  [Parameter(Position = 0)]
+  [string]$Command = "help",
+  [Parameter(ValueFromRemainingArguments = $true)]
+  [string[]]$Rest = @()
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
+$BinDir     = Join-Path $AppRoot "bin"
+$LlamaDir   = Join-Path $AppRoot "llama.cpp"
+$ConfDir    = Join-Path $env:USERPROFILE ".config\qwen4-mac"
+$ConfigFile = Join-Path $ConfDir "config.env"
+$PidFile    = Join-Path $ConfDir "server.pid"
+$TunnelPid  = Join-Path $ConfDir "tunnel.pid"
+$LogFile    = Join-Path $ConfDir "server.log"
+$TunnelLog  = Join-Path $ConfDir "tunnel.log"
+$ModelsRoot = Join-Path $env:USERPROFILE "models"
+
+$Qwen4Repo  = "unsloth/Qwen4-35B-A3B-GGUF"
+$MuseRepo   = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+$HereticRel = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+
+function Load-Config {
+  $cfg = @{
+    MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""
+    LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
+    MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
+    BATCH_SIZE = ""; UBATCH_SIZE = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"
+    AUTH_USER = ""; AUTH_PASS = ""; ALIAS = ""; EXTRA_ARGS = ""; TUNNEL = "off"
+    TUNNEL_MODE = "quick"; TUNNEL_TOKEN = ""; TUNNEL_HOSTNAME = ""
+  }
+  if (Test-Path $ConfigFile) {
+    foreach ($line in Get-Content $ConfigFile) {
+      if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$') {
+        $k = $Matches[1]
+        $v = $Matches[2].Trim()
+        if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) {
+          $v = $v.Substring(1, $v.Length - 2)
+        }
+        $cfg[$k] = $v
+      }
+    }
+  }
+  if (-not $cfg.KV_TYPE_K) { $cfg.KV_TYPE_K = $cfg.KV_TYPE }
+  if (-not $cfg.KV_TYPE_V) { $cfg.KV_TYPE_V = $cfg.KV_TYPE }
+  if ($cfg.MODEL -eq "muse-glimmer") {
+    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT)" }
+    if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf" }
+    if (-not $cfg.ALIAS) { $cfg.ALIAS = "muse-glimmer-1.5-30b-uncensored" }
+  } else {
+    $cfg.MODEL = "qwen4"
+    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Qwen4-35B-A3B-$($cfg.QUANT)" }
+    if (-not $cfg.ALIAS) { $cfg.ALIAS = "qwen4-35b-a3b" }
+  }
+  return $cfg
+}
+
+function Set-ConfigKv([string]$Key, [string]$Val) {
+  New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+  $lines = if (Test-Path $ConfigFile) { @(Get-Content $ConfigFile) } else { @() }
+  $found = $false
+  $out = foreach ($l in $lines) {
+    if ($l -match "^\s*$([regex]::Escape($Key))=") {
+      $found = $true
+      "$Key=`"$Val`""
+    } else { $l }
+  }
+  if (-not $found) { $out += "$Key=`"$Val`"" }
+  $out | Set-Content -Path $ConfigFile -Encoding UTF8
+}
+
+function Get-ModelPath($cfg) {
+  if ($cfg.MODEL_FILE) { return $cfg.MODEL_FILE }
+  if ($cfg.MODEL -eq "muse-glimmer") {
+    return (Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf")
+  }
+  return (Join-Path $cfg.MODEL_DIR "Qwen4-35B-A3B-$($cfg.QUANT)-00001-of-00002.gguf")
+}
+
+function Get-LlamaBin($cfg) {
+  if ($cfg.LLAMA_BIN -and (Test-Path $cfg.LLAMA_BIN)) { return $cfg.LLAMA_BIN }
+  $c1 = Join-Path $LlamaDir "llama-server.exe"
+  if (Test-Path $c1) { return $c1 }
+  $cmd = Get-Command llama-server.exe -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  throw "llama-server.exe not found. Re-run install.ps1."
+}
+
+function Get-TotalRamGb {
+  $b = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).TotalPhysicalMemory
+  if ($b) { return [int][Math]::Round($b / 1GB) }
+  return 16
+}
+
+function Test-ServerRunning {
+  if (Test-Path $PidFile) {
+    $p = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($p -and (Get-Process -Id ([int]$p) -ErrorAction SilentlyContinue)) { return $true }
+  }
+  return $false
+}
+
+function Get-HealthHost($cfg) {
+  if ($cfg.HOST -eq "0.0.0.0" -or $cfg.HOST -eq "::") { return "127.0.0.1" }
+  return $cfg.HOST
+}
+
+function Get-AuthHeaders($cfg) {
+  if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
+    return @{ "Authorization" = "Bearer $($cfg.AUTH_USER):$($cfg.AUTH_PASS)" }
+  }
+  return @{}
+}
+
+function Build-LlamaArgs($cfg) {
+  $mpath = Get-ModelPath $cfg
+  $argsList = @("-m", $mpath)
+  $ramGb = Get-TotalRamGb
+  if ($cfg.MODEL -eq "muse-glimmer") {
+    $argsList += "--jinja"
+    if ($cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
+      $argsList += @("--mmproj", $cfg.MMPROJ_FILE, "--image-max-tokens", "4096")
+      if ($ramGb -lt 24) { $argsList += "--no-mmproj-offload" }
+    }
+  } else {
+    $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
+  }
+  $argsList += @(
+    "-ngl", $cfg.NGL,
+    "-c", $cfg.CONTEXT,
+    "-np", $cfg.SLOTS,
+    "-fa", "on",
+    "-ctk", $cfg.KV_TYPE_K,
+    "-ctv", $cfg.KV_TYPE_V,
+    "--alias", $cfg.ALIAS,
+    "--host", $cfg.HOST,
+    "--port", $cfg.PORT,
+    "--no-warmup"
+  )
+  if ($cfg.BATCH_SIZE)  { $argsList += @("-b", $cfg.BATCH_SIZE) }
+  if ($cfg.UBATCH_SIZE) { $argsList += @("-ub", $cfg.UBATCH_SIZE) }
+  if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
+    $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
+  }
+  if ($cfg.MODEL -ne "muse-glimmer" -and $cfg.MTP -eq "on") {
+    $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
+  }
+  if ($cfg.REASONING_PRESERVE -eq "off") {
+    $argsList += "--no-reasoning-preserve"
+  }
+  if ($cfg.MODEL -ne "muse-glimmer" -and $cfg.UNCENSORED -eq "on") {
+    $loraPath = Join-Path $cfg.MODEL_DIR "lora\Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+    if (-not (Test-Path $loraPath)) {
+      New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
+      $hf = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
+      Write-Host "Downloading Heretic-v3 Uncensored LoRA (~190 MB)..."
+      & curl.exe -fL -C - --retry 5 --retry-delay 2 --progress-bar -o $loraPath "$hf/$HereticRel"
+    }
+    $argsList += @("--lora", $loraPath)
+  }
+  if ($cfg.EXTRA_ARGS) {
+    $argsList += ($cfg.EXTRA_ARGS -split '\s+' | Where-Object { $_ })
+  }
+  return $argsList
+}
+
+function Cmd-Start($subArgs) {
+  $cfg = Load-Config
+  $daemon = $false
+  for ($i = 0; $i -lt $subArgs.Count; $i++) {
+    switch ($subArgs[$i]) {
+      { $_ -in @("-d", "--daemon") } { $daemon = $true }
+      "--ngl"       { $i++; $cfg.NGL = $subArgs[$i] }
+      { $_ -in @("-c", "--context") } { $i++; $cfg.CONTEXT = $subArgs[$i] }
+      "--host"      { $i++; $cfg.HOST = $subArgs[$i] }
+      { $_ -in @("-p", "--port") }    { $i++; $cfg.PORT = $subArgs[$i] }
+      "--uncensored" { $cfg.UNCENSORED = "on" }
+      "--censored"   { $cfg.UNCENSORED = "off" }
+      "--no-thinking" { $cfg.EXTRA_ARGS = "$($cfg.EXTRA_ARGS) --reasoning-budget 0".Trim() }
+    }
+  }
+  $exe = Get-LlamaBin $cfg
+  $mpath = Get-ModelPath $cfg
+  if (-not (Test-Path $mpath)) {
+    Write-Host "Model file not found: $mpath" -ForegroundColor Red
+    Write-Host "Download it with: qwen4 model use $($cfg.MODEL) $($cfg.QUANT)"
+    exit 1
+  }
+  if (Test-ServerRunning) {
+    $p = Get-Content $PidFile | Select-Object -First 1
+    Write-Host "qwen4 is already running (PID $p) at http://$($cfg.HOST):$($cfg.PORT)"
+    return
+  }
+  New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+  $argsList = Build-LlamaArgs $cfg
+  $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+
+  if ($daemon) {
+    Write-Host "Starting $display ($($cfg.QUANT), -ngl $($cfg.NGL), -c $($cfg.CONTEXT))..."
+    $proc = Start-Process -FilePath $exe -ArgumentList $argsList -RedirectStandardOutput $LogFile -RedirectStandardError "$LogFile.err" -WindowStyle Hidden -PassThru
+    Set-Content -Path $PidFile -Value $proc.Id
+    $hhost = Get-HealthHost $cfg
+    $hdrs = Get-AuthHeaders $cfg
+    Write-Host -NoNewline "Waiting for http://${hhost}:$($cfg.PORT)/health "
+    $ready = $false
+    for ($w = 0; $w -lt 45; $w++) {
+      if ($proc.HasExited) {
+        Write-Host ""
+        Write-Host "Server exited unexpectedly. Check log: $LogFile.err" -ForegroundColor Red
+        exit 1
+      }
+      try {
+        $r = Invoke-WebRequest -Uri "http://${hhost}:$($cfg.PORT)/health" -Headers $hdrs -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+        if ($r.StatusCode -eq 200) { $ready = $true; break }
+      } catch {}
+      Write-Host -NoNewline "."
+      Start-Sleep -Seconds 1
+    }
+    Write-Host ""
+    if (-not $ready) {
+      Write-Host "Timed out waiting for server. Check log: $LogFile" -ForegroundColor Red
+      exit 1
+    }
+    Write-Host "Ready! (PID $($proc.Id))" -ForegroundColor Green
+    Write-Host "  Web UI:     http://$($cfg.HOST):$($cfg.PORT)"
+    Write-Host "  OpenAI API: http://$($cfg.HOST):$($cfg.PORT)/v1"
+    Write-Host "  Model ID:   $($cfg.ALIAS)"
+    Write-Host "  Log:        $LogFile"
+  } else {
+    Write-Host "Starting $display in foreground (Ctrl+C to stop)..."
+    & $exe @argsList
+  }
+}
+
+function Cmd-Stop {
+  $stopped = $false
+  if (Test-Path $TunnelPid) {
+    $tp = Get-Content $TunnelPid -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($tp) { Stop-Process -Id ([int]$tp) -Force -ErrorAction SilentlyContinue; $stopped = $true }
+    Remove-Item $TunnelPid -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path $PidFile) {
+    $p = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($p) {
+      Stop-Process -Id ([int]$p) -Force -ErrorAction SilentlyContinue
+      Write-Host "Stopped llama-server (PID $p)."
+      $stopped = $true
+    }
+    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+  }
+  Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | ForEach-Object {
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    $stopped = $true
+  }
+  if (-not $stopped) { Write-Host "qwen4 is not running." }
+}
+
+function Cmd-Status {
+  $cfg = Load-Config
+  $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+  if (Test-ServerRunning) {
+    $p = [int](Get-Content $PidFile | Select-Object -First 1)
+    $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
+    $rssGb = if ($proc) { [Math]::Round($proc.WorkingSet64 / 1GB, 2) } else { 0 }
+    Write-Host "Status:      RUNNING (PID $p | RAM ${rssGb} GB)"
+    Write-Host "Model:       $display ($($cfg.QUANT))"
+    Write-Host "Web UI:      http://$($cfg.HOST):$($cfg.PORT)"
+    Write-Host "OpenAI API:  http://$($cfg.HOST):$($cfg.PORT)/v1 (model: $($cfg.ALIAS))"
+    Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
+  } else {
+    Write-Host "Status:      STOPPED"
+    Write-Host "Model:       $display ($($cfg.QUANT), alias=$($cfg.ALIAS))"
+    Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
+    Write-Host "Start:       qwen4 start -d"
+  }
+}
+
+function Cmd-Model($subArgs) {
+  $cfg = Load-Config
+  $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
+  switch ($sub) {
+    { $_ -in @("list", "ls", "status") } {
+      $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+      Write-Host "Active model: $($cfg.MODEL) ($display)"
+      Write-Host "  Quant:      $($cfg.QUANT)"
+      Write-Host "  Alias:      $($cfg.ALIAS)"
+      Write-Host "  File:       $(Get-ModelPath $cfg)"
+      Write-Host ""
+      Write-Host "Available models:"
+      Write-Host "  qwen4         Qwen4-35B-A3B ($Qwen4Repo)"
+      Write-Host "  muse-glimmer  Muse-Glimmer-1.5-30B-Uncensored ($MuseRepo)"
+      Write-Host ""
+      Write-Host "Switch: qwen4 model use <qwen4|muse-glimmer> [QUANT] [--vision]"
+    }
+    { $_ -in @("use", "switch", "select") } {
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|muse-glimmer> [QUANT] [--vision]"; exit 1 }
+      $rawM = $subArgs[1].ToLowerInvariant()
+      $targetM = if ($rawM -match "^(muse|glimmer)") { "muse-glimmer" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM" }
+      $targetQ = ""; $wantVision = $false
+      for ($i = 2; $i -lt $subArgs.Count; $i++) {
+        if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
+        elseif ($subArgs[$i] -notlike "-*") { $targetQ = $subArgs[$i] }
+      }
+      $ramGb = Get-TotalRamGb
+      $hf = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
+      if ($targetM -eq "muse-glimmer") {
+        if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "Q6_K" } elseif ($ramGb -ge 32) { "Q5_K_M" } elseif ($ramGb -ge 24) { "IQ4_XS" } else { "IQ2_M" } }
+        $newDir = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$targetQ"
+        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        $fn = "Muse-Glimmer-1.5-30B-Uncensored-$targetQ.gguf"
+        $fp = Join-Path $newDir $fn
+        if (-not (Test-Path $fp)) {
+          Write-Host "Downloading $fn..."
+          & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $fp "$hf/$MuseRepo/resolve/main/$fn"
+        }
+        $mm = ""
+        if ($wantVision) {
+          $mq = if ($ramGb -lt 24) { "F16" } else { "BF16" }
+          $mn = "mmproj-Muse-Glimmer-1.5-30B-Uncensored-$mq.gguf"
+          $mm = Join-Path $newDir $mn
+          if (-not (Test-Path $mm)) {
+            Write-Host "Downloading $mn..."
+            & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $mm "$hf/$MuseRepo/resolve/main/$mn"
+          }
+        }
+        Set-ConfigKv "MODEL" "muse-glimmer"
+        Set-ConfigKv "QUANT" $targetQ
+        Set-ConfigKv "MODEL_DIR" $newDir
+        Set-ConfigKv "MODEL_FILE" $fp
+        Set-ConfigKv "MMPROJ_FILE" $mm
+        Set-ConfigKv "ALIAS" "muse-glimmer-1.5-30b-uncensored"
+        Set-ConfigKv "MTP" "off"
+        Set-ConfigKv "MTP_MAX" "0"
+        Set-ConfigKv "LAZY_MODE" "off"
+        Set-ConfigKv "UNCENSORED" "baked"
+        if ($ramGb -lt 24) {
+          Set-ConfigKv "BATCH_SIZE" "1024"
+          Set-ConfigKv "UBATCH_SIZE" "256"
+          Set-ConfigKv "KV_TYPE_K" "q8_0"
+          Set-ConfigKv "KV_TYPE_V" "q4_0"
+        }
+      } else {
+        if (-not $targetQ) { $targetQ = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" } }
+        $newDir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$targetQ"
+        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        foreach ($idx in @("00001", "00002")) {
+          $sn = "Qwen4-35B-A3B-$targetQ-$idx-of-00002.gguf"
+          $sp = Join-Path $newDir $sn
+          if (-not (Test-Path $sp)) {
+            Write-Host "Downloading $sn..."
+            & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $sp "$hf/$Qwen4Repo/resolve/main/$targetQ/$sn"
+          }
+        }
+        Set-ConfigKv "MODEL" "qwen4"
+        Set-ConfigKv "QUANT" $targetQ
+        Set-ConfigKv "MODEL_DIR" $newDir
+        Set-ConfigKv "MODEL_FILE" ""
+        Set-ConfigKv "MMPROJ_FILE" ""
+        Set-ConfigKv "ALIAS" "qwen4-35b-a3b"
+        Set-ConfigKv "MTP" "on"
+        Set-ConfigKv "MTP_MAX" "3"
+        Set-ConfigKv "LAZY_MODE" $(if ($ramGb -ge 48) { "off" } else { "on" })
+        Set-ConfigKv "UNCENSORED" "off"
+      }
+      Write-Host "Switched active model to $targetM ($targetQ)." -ForegroundColor Green
+      if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+    }
+  }
+}
+
+function Cmd-Profile($subArgs) {
+  $cfg = Load-Config
+  $name = if ($subArgs.Count -gt 0) { $subArgs[0].ToLowerInvariant() } else { "status" }
+  if ($name -eq "status") {
+    Write-Host "Active profile config ($ConfigFile):"
+    Write-Host "  Model:      $($cfg.MODEL) ($($cfg.QUANT), alias=$($cfg.ALIAS))"
+    Write-Host "  Context:    $($cfg.CONTEXT)"
+    Write-Host "  GPU layers: -ngl $($cfg.NGL)"
+    Write-Host "  KV cache:   K=$($cfg.KV_TYPE_K) / V=$($cfg.KV_TYPE_V)"
+    Write-Host "  Batch:      -b $(if ($cfg.BATCH_SIZE) { $cfg.BATCH_SIZE } else { 'default' }) -ub $(if ($cfg.UBATCH_SIZE) { $cfg.UBATCH_SIZE } else { 'default' })"
+    if ($cfg.MODEL -ne "muse-glimmer") {
+      Write-Host "  MTP:        $($cfg.MTP) (max=$($cfg.MTP_MAX)) | lazy=$($cfg.LAZY_MODE)"
+    }
+    return
+  }
+
+  $isMuse = ($cfg.MODEL -eq "muse-glimmer")
+  $ramGb = Get-TotalRamGb
+  switch ($name) {
+    "desktop"  { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="4096"; $ubs="4096"; $lazy="off" }
+    "ultra"    { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="4"; $kvk="q8_0"; $kvv="q8_0"; $bs="";     $ubs="";     $lazy="off" }
+    "cool"     { $ctx="131072"; $ngl="99"; $mtp="on";  $mmax="2"; $kvk="q8_0"; $kvv="q4_0"; $bs="1024"; $ubs="256";  $lazy="on"  }
+    "turbo"    { $ctx="81920";  $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="";     $ubs="";     $lazy="on"  }
+    "balanced" { $ctx="40960";  $ngl="99"; $mtp="on";  $mmax="2"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
+    "lite"     { $ctx="24576";  $ngl="35"; $mtp="on";  $mmax="2"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
+    "eco"      { $ctx="8192";   $ngl="30"; $mtp="off"; $mmax="0"; $kvk="q4_0"; $kvv="q4_0"; $bs="";     $ubs="";     $lazy="on"  }
+    default {
+      Write-Host "Usage: qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]"
+      Write-Host "  desktop   256K ctx (262144), k8v8, -b/-ub 4096, RAM-resident"
+      Write-Host "  ultra     256K ctx (262144), k8v8, RAM-resident"
+      Write-Host "  cool      128K ctx (131072), k8v4, -b 1024 -ub 256"
+      Write-Host "  turbo      80K ctx (81920),  q8_0 (k8v4 on 16GB muse-glimmer) [default]"
+      Write-Host "  balanced   40K ctx (40960),  q4_0"
+      Write-Host "  lite       24K ctx (24576),  q4_0, -ngl 35"
+      Write-Host "  eco         8K ctx (8192),   q4_0, -ngl 30"
+      exit 1
+    }
+  }
+
+  if ($isMuse) {
+    $mtp = "off"; $mmax = "0"; $lazy = "off"
+    if ($ramGb -lt 24) {
+      $bs = "1024"; $ubs = "256"
+      if ($name -eq "turbo") { $kvk = "q8_0"; $kvv = "q4_0" }
+    }
+  }
+
+  Set-ConfigKv "CONTEXT" $ctx
+  Set-ConfigKv "NGL" $ngl
+  Set-ConfigKv "MTP" $mtp
+  Set-ConfigKv "MTP_MAX" $mmax
+  Set-ConfigKv "LAZY_MODE" $lazy
+  Set-ConfigKv "KV_TYPE" $kvk
+  Set-ConfigKv "KV_TYPE_K" $kvk
+  Set-ConfigKv "KV_TYPE_V" $kvv
+  Set-ConfigKv "BATCH_SIZE" $bs
+  Set-ConfigKv "UBATCH_SIZE" $ubs
+  Write-Host "Profile '$name' saved: -c $ctx, -ngl $ngl, KV=$kvk/$kvv, batch=$(if($bs){$bs}else{'default'})/$(if($ubs){$ubs}else{'default'})" -ForegroundColor Green
+  if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+}
+
+function Cmd-Uncensored($subArgs) {
+  $cfg = Load-Config
+  if ($cfg.MODEL -eq "muse-glimmer") {
+    Write-Host "Muse-Glimmer-1.5-30B-Uncensored already has refusal-direction ablation baked in."
+    return
+  }
+  $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  switch ($mode) {
+    "on"  { Set-ConfigKv "UNCENSORED" "on"; Write-Host "UNCENSORED=on saved."; if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") } }
+    "off" { Set-ConfigKv "UNCENSORED" "off"; Write-Host "UNCENSORED=off saved."; if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") } }
+    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED)" }
+  }
+}
+
+function Cmd-Auth($subArgs) {
+  $cfg = Load-Config
+  $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  switch ($mode) {
+    "show" {
+      if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
+        Write-Host "Username:   $($cfg.AUTH_USER)"
+        Write-Host "Password:   $($cfg.AUTH_PASS)"
+        Write-Host "OpenAI Key: $($cfg.AUTH_USER):$($cfg.AUTH_PASS)"
+      } else { Write-Host "Auth: DISABLED" }
+    }
+    "off" { Set-ConfigKv "AUTH_USER" ""; Set-ConfigKv "AUTH_PASS" ""; Write-Host "Auth disabled." }
+    "random" {
+      $u = if ($subArgs.Count -gt 1) { $subArgs[1] } elseif ($cfg.AUTH_USER) { $cfg.AUTH_USER } else { "admin" }
+      $b = New-Object byte[] 18
+      [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+      $p = [Convert]::ToBase64String($b).Replace('+','-').Replace('/','_').TrimEnd('=')
+      Set-ConfigKv "AUTH_USER" $u; Set-ConfigKv "AUTH_PASS" $p
+      Write-Host "OpenAI Key: ${u}:${p}"
+    }
+    default { Write-Host $(if ($cfg.AUTH_USER) { "Auth: ENABLED (user: $($cfg.AUTH_USER))" } else { "Auth: DISABLED" }) }
+  }
+}
+
+function Cmd-Bench {
+  $cfg = Load-Config
+  $hhost = Get-HealthHost $cfg
+  $hdrs = Get-AuthHeaders $cfg
+  $hdrs["Content-Type"] = "application/json"
+  $tmpl = if ($cfg.MODEL -eq "muse-glimmer") { @{ reasoning_effort = "low" } } else { @{ enable_thinking = $false } }
+  $body = @{
+    model = $cfg.ALIAS
+    messages = @(@{ role = "user"; content = "Write a Python LRU cache class with TTL expiration (under 35 lines) and a 2-line usage example." })
+    max_tokens = 350
+    temperature = 0.6
+    chat_template_kwargs = $tmpl
+  } | ConvertTo-Json -Depth 6
+  Write-Host "Running benchmark against http://${hhost}:$($cfg.PORT)/v1/chat/completions ..."
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $res = Invoke-RestMethod -Uri "http://${hhost}:$($cfg.PORT)/v1/chat/completions" -Method Post -Headers $hdrs -Body $body -TimeoutSec 180
+  $sw.Stop()
+  $t = $res.timings
+  Write-Host ("Elapsed:  {0:N2} s" -f $sw.Elapsed.TotalSeconds)
+  if ($t) {
+    Write-Host ("Prefill:  {0:N2} tok/s ({1} tokens)" -f $t.prompt_per_second, $t.prompt_n)
+    Write-Host ("Decode:   {0:N2} tok/s ({1} tokens)" -f $t.predicted_per_second, $t.predicted_n)
+  }
+}
+
+function Cmd-Logs {
+  if (Test-Path "$LogFile.err") { Get-Content "$LogFile.err" -Tail 50 }
+  elseif (Test-Path $LogFile) { Get-Content $LogFile -Tail 50 }
+  else { Write-Host "No log file found at $LogFile" }
+}
+
+function Cmd-Uninstall($subArgs) {
+  $uPs1 = Join-Path (Split-Path $PSCommandPath) "uninstall.ps1"
+  $all = ($subArgs -contains "--all")
+  $pm  = ($subArgs -contains "--purge-models") -or $all
+  Cmd-Stop
+  if (Test-Path $ConfDir) { Remove-Item -Recurse -Force $ConfDir }
+  if ($pm) {
+    Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Muse-Glimmer-1.5-30B-Uncensored-*" } |
+      ForEach-Object { Remove-Item -Recurse -Force $_.FullName; Write-Host "Removed $($_.FullName)" }
+  }
+  Write-Host "Removed config. To also remove $AppRoot and PATH entry, run uninstall.ps1."
+}
+
+function Show-Usage {
+  @"
+qwen4 (Windows) — Run Qwen4-35B-A3B or Muse-Glimmer-1.5-30B-Uncensored locally via llama.cpp
+
+Usage:
+  qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]
+  qwen4 stop
+  qwen4 status
+  qwen4 model [list | use <qwen4|muse-glimmer> [QUANT] [--vision]]
+  qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]
+  qwen4 uncensored [on|off|status]
+  qwen4 auth [status|show|random|off]
+  qwen4 bench
+  qwen4 logs
+  qwen4 uninstall [--purge-models|--all]
+"@ | Write-Host
+}
+
+switch ($Command.ToLowerInvariant()) {
+  "start"      { Cmd-Start $Rest }
+  "stop"       { Cmd-Stop }
+  "status"     { Cmd-Status }
+  "model"      { Cmd-Model $Rest }
+  "profile"    { Cmd-Profile $Rest }
+  "uncensored" { Cmd-Uncensored $Rest }
+  "auth"       { Cmd-Auth $Rest }
+  "bench"      { Cmd-Bench }
+  "logs"       { Cmd-Logs }
+  "uninstall"  { Cmd-Uninstall $Rest }
+  default      { Show-Usage }
+}
