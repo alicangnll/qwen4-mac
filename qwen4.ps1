@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.1"
+$Qwen4Version = "1.2.2"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -596,40 +596,144 @@ function Get-EngineTurboFlags($bin) {
   return "none"
 }
 
-function Install-TurboQuantRelease {
+function Get-LatestTurboQuantReleaseInfo {
   $repo = if ($env:TURBOQUANT_GH_REPO) { $env:TURBOQUANT_GH_REPO } else { "alicangnll/turboquant_plus" }
   $assetName = "turboquant-llama-windows-x64.zip"
-  $targetDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
-  Write-Host "Checking https://github.com/$repo/releases for $assetName..."
   try {
     $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=10" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
-    $url = $null
     foreach ($r in $rels) {
       foreach ($a in $r.assets) {
-        if ($a.name -eq $assetName -and $a.browser_download_url) { $url = $a.browser_download_url; break }
+        if ($a.name -eq $assetName -and $a.browser_download_url) {
+          return @{ Tag = [string]$r.tag_name; Updated = [string]$a.updated_at; Url = [string]$a.browser_download_url; Asset = $assetName; Repo = $repo }
+        }
       }
-      if ($url) { break }
     }
-    if (-not $url) { return $null }
+  } catch {}
+  return $null
+}
+
+function Install-TurboQuantRelease {
+  $targetDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
+  $info = Get-LatestTurboQuantReleaseInfo
+  if (-not $info) { return $null }
+  Write-Host "Downloading $($info.Asset) ($($info.Tag))..."
+  try {
     $tmp = Join-Path $env:TEMP ("tq-rel-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    $zipPath = Join-Path $tmp $assetName
-    Write-Host "Downloading $assetName..."
-    & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zipPath $url
+    $zipPath = Join-Path $tmp $info.Asset
+    & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zipPath $info.Url
     if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
     Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
     $foundExe = Get-ChildItem -Path $tmp -Recurse -Filter "llama-server.exe" | Select-Object -First 1
     if (-not $foundExe) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force
+    "$($info.Tag)|$($info.Updated)" | Set-Content -Path (Join-Path $targetDir ".release_stamp") -Encoding UTF8
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     $exeOut = Join-Path $targetDir "llama-server.exe"
     if (Test-Path $exeOut) {
-      Write-Host "Installed TurboQuant+ release to $exeOut" -ForegroundColor Green
+      Write-Host "Installed TurboQuant+ release ($($info.Tag)) to $exeOut" -ForegroundColor Green
       return $exeOut
     }
   } catch {}
   return $null
+}
+
+function Cmd-Upgrade($subArgs) {
+  $doCli = $true; $doEng = $true; $checkOnly = $false; $force = $false; $useMain = $false
+  foreach ($a in $subArgs) {
+    switch ($a) {
+      "--cli"    { $doCli = $true; $doEng = $false }
+      "--engine" { $doCli = $false; $doEng = $true }
+      "--check"  { $checkOnly = $true }
+      "--force"  { $force = $true }
+      "-f"       { $force = $true }
+      "--main"   { $useMain = $true }
+      default    { Write-Host "Usage: qwen4 upgrade [--check] [--cli] [--engine] [--force] [--main]"; return }
+    }
+  }
+  $cliRepo = if ($env:QWEN4_GH_REPO) { $env:QWEN4_GH_REPO } else { "alicangnll/qwen4-mac" }
+  $latestTag = ""
+  if ($doCli) {
+    if ($useMain) { $latestTag = "main" }
+    else {
+      try {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$cliRepo/releases/latest" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+        $latestTag = [string]$rel.tag_name
+      } catch {}
+      if (-not $latestTag) {
+        try {
+          $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/$cliRepo/tags?per_page=5" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+          foreach ($t in $tags) { if ($t.name -like "v*") { $latestTag = [string]$t.name; break } }
+        } catch {}
+      }
+    }
+  }
+  $tqInfo = if ($doEng) { Get-LatestTurboQuantReleaseInfo } else { $null }
+  $stampFile = Join-Path $env:USERPROFILE ".local\lib\turboquant\.release_stamp"
+  $curStamp = if (Test-Path $stampFile) { (Get-Content $stampFile -Raw).Trim() } else { "" }
+
+  if ($checkOnly) {
+    Write-Host "qwen4 CLI:        installed=$Qwen4Version | latest=$(if($latestTag){$latestTag}else{'unknown'}) ($PSCommandPath)"
+    Write-Host "TurboQuant+ eng:  installed=$(if($curStamp){$curStamp}else{'untracked'}) | latest=$(if($tqInfo){"$($tqInfo.Tag) ($($tqInfo.Updated))"}else{'unknown'})"
+    return
+  }
+
+  $wasRunning = Test-ServerRunning
+  $changed = $false
+  $cfg = Load-Config
+
+  if ($doCli) {
+    $ref = if ($latestTag) { $latestTag } else { "main" }
+    $latestVer = $ref -replace '^v',''
+    if (-not $force -and -not $useMain -and $latestVer -eq $Qwen4Version) {
+      Write-Host "qwen4 CLI is already up to date (v$Qwen4Version)."
+    } else {
+      $url = "https://raw.githubusercontent.com/$cliRepo/$ref/qwen4.ps1"
+      $tmp = Join-Path $env:TEMP ("qwen4-upgrade-" + [guid]::NewGuid().ToString("N") + ".ps1")
+      Write-Host "Downloading qwen4.ps1 ($ref)..."
+      & curl.exe -fsSL --retry 3 --retry-delay 2 -o $tmp $url
+      if ($LASTEXITCODE -ne 0) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; Write-Host "Error: failed to download qwen4.ps1." -ForegroundColor Red; exit 1 }
+      $tokens = $null; $errs = $null
+      [void][System.Management.Automation.Language.Parser]::ParseFile($tmp, [ref]$tokens, [ref]$errs)
+      if ($errs -and $errs.Count -gt 0) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; Write-Host "Error: downloaded qwen4.ps1 failed syntax check." -ForegroundColor Red; exit 1 }
+      Copy-Item -Force $tmp $PSCommandPath
+      Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+      Write-Host "Upgraded qwen4 CLI -> $ref ($PSCommandPath)" -ForegroundColor Green
+      $changed = $true
+    }
+  }
+
+  if ($doEng) {
+    if ($cfg.ENGINE -ne "turboquant" -and -not $force) {
+      Write-Host "Engine is '$($cfg.ENGINE)' (not turboquant) — skipping TurboQuant+ download (use --engine --force to install)."
+    } elseif (-not $tqInfo) {
+      Write-Host "Warning: no Windows TurboQuant+ release asset found." -ForegroundColor Yellow
+    } else {
+      $latestStamp = "$($tqInfo.Tag)|$($tqInfo.Updated)"
+      $exePath = Join-Path $env:USERPROFILE ".local\lib\turboquant\llama-server.exe"
+      if (-not $force -and (Test-Path $exePath) -and $curStamp -eq $latestStamp) {
+        Write-Host "TurboQuant+ engine is already up to date ($($tqInfo.Tag), $($tqInfo.Updated))."
+      } else {
+        $installed = Install-TurboQuantRelease
+        if ($installed) {
+          Set-ConfigKv "ENGINE" "turboquant"
+          Set-ConfigKv "LLAMA_SERVER_BIN" $installed
+          $changed = $true
+        } else {
+          Write-Host "Error: failed to install TurboQuant+ release." -ForegroundColor Red; exit 1
+        }
+      }
+    }
+  }
+
+  if ($changed -and $wasRunning) {
+    Write-Host "Restarting qwen4 server to apply upgrade..."
+    Cmd-Stop
+    Cmd-Start @("-d")
+  } elseif (-not $changed) {
+    Write-Host "Everything is already up to date."
+  }
 }
 
 function Sync-PiModelsContext([int]$NewCtx) {
@@ -956,6 +1060,7 @@ Usage:
   qwen4 auth [status|show|random|off]
   qwen4 bench
   qwen4 logs
+  qwen4 upgrade [--check|--cli|--engine|--force]              # Auto-download & install latest CLI + TurboQuant+ release
   qwen4 version
   qwen4 uninstall [--purge-models|--all]
 "@ | Write-Host
@@ -976,6 +1081,8 @@ switch ($Command.ToLowerInvariant()) {
   "auth"       { Cmd-Auth $Rest }
   "bench"      { Cmd-Bench }
   "logs"       { Cmd-Logs }
+  "upgrade"    { Cmd-Upgrade $Rest }
+  "update"     { Cmd-Upgrade $Rest }
   "version"    { Write-Host "qwen4 $Qwen4Version" }
   "--version"  { Write-Host "qwen4 $Qwen4Version" }
   "-v"         { Write-Host "qwen4 $Qwen4Version" }

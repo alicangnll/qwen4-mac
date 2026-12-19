@@ -192,6 +192,7 @@ qwen4 uncensored on|off        # 热切换 Heretic-v3 无审查 LoRA
 qwen4 tunnel on|off|status     # 开启/关闭 Cloudflare Tunnel 公网 HTTPS
 qwen4 boost [MB]               # 解锁并持久化 macOS Metal 显存上限
 qwen4 status                   # 查看健康状态、引擎、LLMTuning、Metal 上限、PID 与实时 RSS
+qwen4 upgrade [--check|--cli|--engine|--force]  # 一键拉取并安装最新 CLI 与 TurboQuant+ 预编译 Release
 qwen4 version                  # 查看当前 qwen4 CLI 版本
 qwen4 bench                    # 运行内置速度与 MTP 接受率基准测试
 qwen4 logs [server|gateway]    # 查看后端 / 网关日志

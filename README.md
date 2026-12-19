@@ -269,6 +269,7 @@ qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]  # Show or permanently c
 qwen4 llmtuning [status|on|off]                  # Toggle LLMTuning SSD weight paging (--turbo-async / --no-turbo-async)
 qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Set permanent RAM/performance profile
 qwen4 status                   # Show health, engine, LLMTuning state, Metal wired limit, PID, and live RSS usage
+qwen4 upgrade [--check|--cli|--engine|--force]  # Auto-download & install latest CLI + TurboQuant+ release
 qwen4 version                  # Print installed qwen4 CLI version
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
