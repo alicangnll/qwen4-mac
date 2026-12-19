@@ -4,6 +4,8 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B, Inkling-2-Mini-Uncensored & Muse-Glimmer-1.5-30B-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
+QWEN4_VERSION="1.2.0"
+
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
   while [ -L "$src" ]; do
@@ -4197,6 +4199,7 @@ Usage:
   qwen4 status
   qwen4 bench
   qwen4 logs [server|gateway|tunnel]
+  qwen4 version                   # Show launcher version
   qwen4 uninstall [--purge-models] [--reset-wired] [--all]
 
 On-Demand Idle Sleep & Anti-524 (default: ON, 10s idle timeout, 15s keepalive):
@@ -4240,6 +4243,7 @@ case "${1:-help}" in
   status) cmd_status ;;
   bench) cmd_bench ;;
   logs) shift; cmd_logs "${1:-server}" ;;
+  version|--version|-V) echo "qwen4 ${QWEN4_VERSION}" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   -h|--help|help) usage ;;
   *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
