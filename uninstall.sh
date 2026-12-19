@@ -27,6 +27,7 @@ esac
 
 BIN_PATH="${HOME}/.local/bin/qwen4"
 LLAMA_LIB_DIR="${HOME}/.local/lib/llama.cpp"
+TURBOQUANT_LIB_DIR="${HOME}/.local/lib/turboquant"
 LLAMA_LINK="${HOME}/.local/bin/llama-server"
 CONF_DIR="${HOME}/.config/qwen4-mac"
 CONFIG_FILE="${CONF_DIR}/config.env"
@@ -149,6 +150,11 @@ if [ -d "$CONF_DIR" ]; then
   ok "Removed ${CONF_DIR}"
 else
   ok "${CONF_DIR} not present (already removed)"
+fi
+
+if [ -d "$TURBOQUANT_LIB_DIR" ]; then
+  rm -rf "$TURBOQUANT_LIB_DIR"
+  ok "Removed TurboQuant+ runtime (${TURBOQUANT_LIB_DIR})"
 fi
 
 if [ "$(uname -s)" = "Linux" ] && [ -d "$LLAMA_LIB_DIR" ]; then

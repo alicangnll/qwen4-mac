@@ -100,7 +100,11 @@ case "$OS_NAME" in
     VRAM_GB="$MEM_GB"
     ;;
   Linux)
-    CHIP="$(awk -F: '/^model name/ {gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
+    CHIP="$(awk -F: '/^model name/ {gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)"
+    if [ -z "$CHIP" ] && command -v lscpu >/dev/null 2>&1; then
+      CHIP="$(lscpu 2>/dev/null | awk -F: '/Model name/ {gsub(/^[ \t]+/,"",$2); print $2; exit}' || true)"
+    fi
+    [ -z "$CHIP" ] && CHIP="$ARCH_NAME"
     MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
     MEM_GB="$(( (MEM_KB + 524288) / 1048576 ))"
     GPU_BACKEND="cpu"
@@ -627,29 +631,41 @@ BIN_DIR="${HOME}/.local/bin"
 LLAMA_LIB_DIR="${HOME}/.local/lib/llama.cpp"
 mkdir -p "$BIN_DIR"
 export PATH="${LLAMA_LIB_DIR}:${BIN_DIR}:${PATH}"
-if [ "$OS_NAME" = "Linux" ] && [ -d "$LLAMA_LIB_DIR" ]; then
-  export LD_LIBRARY_PATH="${LLAMA_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-fi
+
+run_stock_llama() {
+  if [ "$OS_NAME" = "Linux" ] && [ -d "$LLAMA_LIB_DIR" ]; then
+    LD_LIBRARY_PATH="${LLAMA_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" llama-server "$@"
+  else
+    llama-server "$@"
+  fi
+}
+
+llama_has_lazy_mode() {
+  local _h
+  _h="$(run_stock_llama --help 2>&1 || true)"
+  grep -Fq -- "--lazy-mode" <<<"$_h"
+}
 
 install_linux_llama_prebuilt() {
-  local want_pat cudart_pat=""
+  local want_re cudart_re="" fallback_re=""
   if [ "$ARCH_NAME" = "x86_64" ] || [ "$ARCH_NAME" = "amd64" ]; then
     if [ "$GPU_BACKEND" = "cuda" ]; then
-      want_pat="bin-ubuntu-cuda-12.8-x64.tar.gz"
-      cudart_pat="cudart-llama-.*-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-cuda-12\..*-x64\.tar\.gz$'
+      fallback_re='^llama-.*-bin-ubuntu-cuda-.*-x64\.tar\.gz$'
+      cudart_re='^cudart-llama-.*-bin-ubuntu-cuda-.*-x64\.tar\.gz$'
     elif [ "$GPU_BACKEND" = "vulkan" ]; then
-      want_pat="bin-ubuntu-vulkan-x64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-vulkan-x64\.tar\.gz$'
     else
-      want_pat="bin-ubuntu-x64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-x64\.tar\.gz$'
     fi
   elif [ "$ARCH_NAME" = "aarch64" ] || [ "$ARCH_NAME" = "arm64" ]; then
     if [ "$GPU_BACKEND" = "cuda" ]; then
-      want_pat="bin-ubuntu-cuda-13.5-arm64.tar.gz"
-      cudart_pat="cudart-llama-.*-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-cuda-.*-arm64\.tar\.gz$'
+      cudart_re='^cudart-llama-.*-bin-ubuntu-cuda-.*-arm64\.tar\.gz$'
     elif [ "$GPU_BACKEND" = "vulkan" ]; then
-      want_pat="bin-ubuntu-vulkan-arm64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-vulkan-arm64\.tar\.gz$'
     else
-      want_pat="bin-ubuntu-arm64.tar.gz"
+      want_re='^llama-.*-bin-ubuntu-arm64\.tar\.gz$'
     fi
   else
     return 1
@@ -660,23 +676,38 @@ install_linux_llama_prebuilt() {
   local urls
   urls="$(curl -fsSL "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10" | python3 -c '
 import json, re, sys
-want_pat, cudart_pat = sys.argv[1], sys.argv[2]
+want_re, fallback_re, cudart_re = sys.argv[1], sys.argv[2], sys.argv[3]
 for rel in json.load(sys.stdin):
+    assets = rel.get("assets", [])
+    main_name = ""
     main_url = ""
+    for pat in [p for p in (want_re, fallback_re) if p]:
+        for a in assets:
+            name = a.get("name", "")
+            if re.match(pat, name) and a.get("browser_download_url"):
+                main_name = name
+                main_url = a["browser_download_url"]
+                break
+        if main_url:
+            break
+    if not main_url:
+        continue
     cudart_url = ""
-    for a in rel.get("assets", []):
-        name = a.get("name", "")
-        if name.startswith("llama-") and name.endswith(want_pat):
-            main_url = a.get("browser_download_url", "")
-        elif cudart_pat and re.match(cudart_pat, name):
-            cudart_url = a.get("browser_download_url", "")
-    if main_url:
-        print(main_url)
-        if cudart_url:
-            print(cudart_url)
-        sys.exit(0)
+    if cudart_re:
+        # Prefer matching CUDA version suffix (e.g. cuda-12.8-x64)
+        m_ver = re.search(r"(cuda-[0-9.]+-(?:x64|arm64)\.tar\.gz)$", main_name)
+        for a in assets:
+            name = a.get("name", "")
+            if re.match(cudart_re, name) and a.get("browser_download_url"):
+                if not m_ver or name.endswith(m_ver.group(1)):
+                    cudart_url = a["browser_download_url"]
+                    break
+    print(main_url)
+    if cudart_url:
+        print(cudart_url)
+    sys.exit(0)
 sys.exit(1)
-' "$want_pat" "$cudart_pat")" || return 1
+' "$want_re" "$fallback_re" "$cudart_re")" || return 1
 
   local tmp_dl
   tmp_dl="$(mktemp -d)"
@@ -700,7 +731,6 @@ sys.exit(1)
       cp -a "${srv_dir}/." "$LLAMA_LIB_DIR/" 2>/dev/null || true
     fi
     ln -sf "${LLAMA_LIB_DIR}/llama-server" "${BIN_DIR}/llama-server"
-    export LD_LIBRARY_PATH="${LLAMA_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
     return 0
   fi
   return 1
@@ -714,12 +744,12 @@ if [ "$OS_NAME" = "Darwin" ]; then
   if ! command -v llama-server >/dev/null 2>&1; then
     say "Installing llama.cpp via Homebrew..."
     (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp
-  elif ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+  elif ! llama_has_lazy_mode; then
     say "Upgrading llama.cpp for Qwen4/Inkling support..."
     (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
   fi
 else
-  if ! command -v llama-server >/dev/null 2>&1 || ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+  if ! command -v llama-server >/dev/null 2>&1 || ! llama_has_lazy_mode; then
     if ! install_linux_llama_prebuilt; then
       if command -v brew >/dev/null 2>&1; then
         say "Installing/upgrading llama.cpp via Homebrew..."
@@ -731,10 +761,10 @@ else
   fi
 fi
 
-if ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
+if ! llama_has_lazy_mode; then
   die "Your llama-server does not support --lazy-mode yet (needs llama.cpp >= 1.1.1). Update llama.cpp and re-run."
 fi
-ok "llama-server ready: $(llama-server --version 2>&1 | head -n 1)"
+ok "llama-server ready: $(run_stock_llama --version 2>&1 | head -n 1)"
 
 # 5b. Install cloudflared (optional, for 'qwen4 tunnel' Cloudflare Tunnel support)
 if ! command -v cloudflared >/dev/null 2>&1; then

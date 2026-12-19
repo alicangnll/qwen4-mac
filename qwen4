@@ -30,12 +30,9 @@ for _d in "${HOME}/.local/lib/llama.cpp" "${HOME}/.local/bin" /home/linuxbrew/.l
     esac
   fi
 done
-if [ "$(uname -s)" = "Linux" ] && [ -d "${HOME}/.local/lib/llama.cpp" ]; then
-  case ":${LD_LIBRARY_PATH:-}:" in
-    *":${HOME}/.local/lib/llama.cpp:"*) ;;
-    *) export LD_LIBRARY_PATH="${HOME}/.local/lib/llama.cpp${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-  esac
-fi
+# Note: Do NOT export global LD_LIBRARY_PATH here — Linux binaries in ~/.local/lib/turboquant
+# and ~/.local/lib/llama.cpp carry sibling libllama.so/libggml.so; run_llama_bin scopes
+# LD_LIBRARY_PATH per-binary so TurboQuant+ and stock llama-server never collide.
 
 QWEN4_GH_REPO="${QWEN4_GH_REPO:-alicangnll/qwen4-mac}"
 TURBOQUANT_GH_REPO="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
@@ -295,12 +292,26 @@ resolve_llama_bin() {
   return 1
 }
 
+run_llama_bin() {
+  local bin="$1"
+  shift
+  if [ "$(uname -s)" = "Linux" ]; then
+    local bin_dir
+    bin_dir="$(dirname "$bin")"
+    if [ -e "${bin_dir}/libllama.so" ] || compgen -G "${bin_dir}/libllama.so.*" >/dev/null 2>&1; then
+      LD_LIBRARY_PATH="${bin_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin" "$@"
+      return $?
+    fi
+  fi
+  "$bin" "$@"
+}
+
 llama_supports() {
   if [ -z "$LLAMA_HELP_CACHE" ]; then
     if ! resolve_llama_bin; then
       return 1
     fi
-    LLAMA_HELP_CACHE="$("$LLAMA_BIN_CMD" --help 2>&1 || true)"
+    LLAMA_HELP_CACHE="$(run_llama_bin "$LLAMA_BIN_CMD" --help 2>&1 || true)"
   fi
   grep -Fq -- "$1" <<<"$LLAMA_HELP_CACHE"
 }
@@ -1010,6 +1021,13 @@ cmd_backend_exec() {
   ensure_llama_server
   check_16gb_metal_guard
   build_cmd
+  if [ "$(uname -s)" = "Linux" ]; then
+    local _bin_dir
+    _bin_dir="$(dirname "${CMD[0]}")"
+    if [ -e "${_bin_dir}/libllama.so" ] || compgen -G "${_bin_dir}/libllama.so.*" >/dev/null 2>&1; then
+      exec env LD_LIBRARY_PATH="${_bin_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${CMD[@]}"
+    fi
+  fi
   exec "${CMD[@]}"
 }
 
@@ -3021,14 +3039,43 @@ engine_turbo_candidates() {
     "${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant/build/bin/llama-server"
 }
 
+detect_linux_gpu_backend() {
+  if [ -n "${TURBOQUANT_BACKEND:-}" ]; then
+    echo "$TURBOQUANT_BACKEND"
+    return 0
+  fi
+  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    echo "cuda"
+    return 0
+  fi
+  local _vf _vb
+  for _vf in /sys/class/drm/card*/device/mem_info_vram_total; do
+    if [ -r "$_vf" ]; then
+      _vb="$(cat "$_vf" 2>/dev/null || echo 0)"
+      if [ "${_vb:-0}" -ge 2147483648 ] 2>/dev/null; then
+        echo "vulkan"
+        return 0
+      fi
+    fi
+  done
+  echo "cpu"
+}
+
 engine_turbo_asset_name() {
-  local os arch
+  local os arch gpu
   os="$(uname -s)"
   arch="$(uname -m)"
   case "${os}:${arch}" in
     Darwin:arm64|Darwin:aarch64) echo "turboquant-llama-macos-arm64.tar.gz" ;;
     Darwin:x86_64)               echo "turboquant-llama-macos-x64.tar.gz" ;;
-    Linux:x86_64|Linux:amd64)    echo "turboquant-llama-linux-x64.tar.gz" ;;
+    Linux:x86_64|Linux:amd64)
+      gpu="$(detect_linux_gpu_backend)"
+      case "$gpu" in
+        cuda)   echo "turboquant-llama-linux-x64-cuda.tar.gz" ;;
+        vulkan) echo "turboquant-llama-linux-x64-vulkan.tar.gz" ;;
+        *)      echo "turboquant-llama-linux-x64.tar.gz" ;;
+      esac
+      ;;
     Linux:aarch64|Linux:arm64)   echo "turboquant-llama-linux-arm64.tar.gz" ;;
     *)                           echo "" ;;
   esac
@@ -3265,14 +3312,14 @@ cmd_upgrade() {
 
 engine_version_line() {
   local bin="$1"
-  "$bin" --version 2>&1 | head -n 1 || true
+  run_llama_bin "$bin" --version 2>&1 | head -n 1 || true
 }
 
 # Inspect a binary's --help output for turbo4/turbo3/turbo2 under --cache-type-k.
 # Usage: engine_turbo_kv_flags <bin>  (prints "turbo4 turbo3", "turbo2", or "none")
 engine_turbo_kv_flags() {
   local bin="$1" help_text _block
-  help_text="$("$bin" --help 2>&1 || true)"
+  help_text="$(run_llama_bin "$bin" --help 2>&1 || true)"
   _block="$(grep -A4 -- "--cache-type-k" <<<"$help_text" || true)"
   local flags=""
   if grep -Eq "turbo4|turbo3" <<<"$_block"; then
@@ -4252,7 +4299,11 @@ PY
         gpu_desc=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -n 1 || echo "NVIDIA GPU")
       fi
       if is_single_file_baked_model; then
-        echo "GPU:         ${gpu_desc} | -ngl ${NGL} | -c ${CONTEXT} | KV ${KV_TYPE_K}/${KV_TYPE_V} | vision=${MMPROJ_FILE:+on}${MMPROJ_FILE:-off}"
+        local _dspark_lbl="off"
+        if [ "${MTP:-on}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ]; then
+          _dspark_lbl="on (draft-dspark, max=${MTP_MAX:-3})"
+        fi
+        echo "GPU:         ${gpu_desc} | -ngl ${NGL} | -c ${CONTEXT} | DSpark ${_dspark_lbl} | KV ${KV_TYPE_K}/${KV_TYPE_V} | vision=${MMPROJ_FILE:+on}${MMPROJ_FILE:-off}"
       else
         echo "GPU:         ${gpu_desc} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}) | KV ${KV_TYPE_K}/${KV_TYPE_V} | lazy=${LAZY_MODE}"
       fi
@@ -4419,6 +4470,15 @@ cmd_uninstall() {
     fi
   done
   rm -rf "${HOME}/.config/qwen4-mac"
+  if [ -d "$TURBOQUANT_LIB_DIR" ]; then
+    rm -rf "$TURBOQUANT_LIB_DIR"
+    echo "Removed TurboQuant+ runtime (${TURBOQUANT_LIB_DIR})."
+  fi
+  if [ "$(uname -s)" = "Linux" ] && [ -d "${HOME}/.local/lib/llama.cpp" ]; then
+    rm -rf "${HOME}/.local/lib/llama.cpp"
+    [ -L "${HOME}/.local/bin/llama-server" ] && rm -f "${HOME}/.local/bin/llama-server"
+    echo "Removed bundled Linux llama.cpp runtime (${HOME}/.local/lib/llama.cpp)."
+  fi
   echo "CLI and config removed."
 
   if [ -f "$LAUNCH_DAEMON" ]; then
