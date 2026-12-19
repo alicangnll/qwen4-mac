@@ -486,7 +486,7 @@ if (-not (Test-LlamaSupportsLazy $LlamaExe)) {
 }
 Ok "llama-server ready: $LlamaExe"
 
-# 4. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable via aria2c or curl.exe)
+# 4. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable curl.exe; set $env:USE_ARIA2="1" for aria2c)
 function Select-FastestHfEndpoint([string]$RelPath) {
   if ($HfEndpoint) { return $HfEndpoint }
   $cands = @("https://huggingface.co", "https://hf-mirror.com")
@@ -505,7 +505,7 @@ function Select-FastestHfEndpoint([string]$RelPath) {
 
 function Invoke-ResumableDownload([string]$Url, [string]$Dest) {
   $aria = Get-Command aria2c.exe -ErrorAction SilentlyContinue
-  if ($aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
+  if ($env:USE_ARIA2 -eq "1" -and $aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
     & $aria.Source -c -x 16 -s 16 --min-split-size=4M --file-allocation=none --auto-file-renaming=false --allow-overwrite=true --console-log-level=warn --summary-interval=5 -d (Split-Path $Dest) -o (Split-Path $Dest -Leaf) $Url
     if ($LASTEXITCODE -ne 0) { Die "Download interrupted for $Dest. Re-run the installer to resume." }
     return

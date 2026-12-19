@@ -849,7 +849,7 @@ else
   ok "cloudflared already installed ($(cloudflared --version 2>&1 | head -n 1))"
 fi
 
-# 6. Auto-select fastest HuggingFace mirror & download GGUF model file(s) (resumable, aria2c-accelerated when available)
+# 6. Auto-select fastest HuggingFace mirror & download GGUF model file(s) (resumable curl; set USE_ARIA2=1 for aria2c)
 select_fastest_hf_endpoint() {
   local rel_path="$1"
   if [ -n "${HF_ENDPOINT:-}" ]; then
@@ -912,7 +912,7 @@ download_resumable() {
     return $?
   fi
 
-  if command -v aria2c >/dev/null 2>&1; then
+  if [ "${USE_ARIA2:-0}" = "1" ] && command -v aria2c >/dev/null 2>&1; then
     aria2c -c -x 16 -s 16 --min-split-size=4M --file-allocation=none \
       --auto-file-renaming=false --allow-overwrite=true \
       --lowest-speed-limit=20K --timeout=30 --max-tries=5 --retry-wait=3 \

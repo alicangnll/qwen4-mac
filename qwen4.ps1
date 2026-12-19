@@ -32,6 +32,7 @@ $HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/mai
 function Load-Config {
   $cfg = @{
     MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""
+    ENGINE = "default"; LLAMA_SERVER_BIN = ""
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
     BATCH_SIZE = ""; UBATCH_SIZE = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"
@@ -94,12 +95,36 @@ function Get-ModelPath($cfg) {
 }
 
 function Get-LlamaBin($cfg) {
+  if ($cfg.LLAMA_SERVER_BIN) {
+    if (Test-Path $cfg.LLAMA_SERVER_BIN) { return $cfg.LLAMA_SERVER_BIN }
+    Write-Host "Error: configured LLAMA_SERVER_BIN is not accessible: $($cfg.LLAMA_SERVER_BIN)" -ForegroundColor Red
+    Write-Host "Fix it with: qwen4 engine default   (or edit $ConfigFile)"
+    exit 1
+  }
   if ($cfg.LLAMA_BIN -and (Test-Path $cfg.LLAMA_BIN)) { return $cfg.LLAMA_BIN }
   $c1 = Join-Path $LlamaDir "llama-server.exe"
   if (Test-Path $c1) { return $c1 }
   $cmd = Get-Command llama-server.exe -ErrorAction SilentlyContinue
   if ($cmd) { return $cmd.Source }
   throw "llama-server.exe not found. Re-run install.ps1."
+}
+
+function Get-LlamaHelpText($bin) {
+  try { return (& $bin --help 2>&1 | Out-String) } catch { return "" }
+}
+
+function Test-TurboKv($cfg) {
+  try {
+    $bin = Get-LlamaBin $cfg
+    $help = Get-LlamaHelpText $bin
+    $kIdx = -1
+    for ($i = 0; $i -lt $help.Count; $i++) {
+      if ($help[$i] -match "--cache-type-k") { $kIdx = $i; break }
+    }
+    if ($kIdx -lt 0) { return $false }
+    $window = $help[([Math]::Max(0, $kIdx))..([Math]::Min($help.Count - 1, $kIdx + 2))] -join "`n"
+    return ($window -match "turbo4" -or $window -match "turbo3")
+  } catch { return $false }
 }
 
 function Get-TotalRamGb {
@@ -309,8 +334,9 @@ function Select-FastestHfEndpoint([string]$RelPath) {
 }
 
 function Invoke-FastDownload([string]$Url, [string]$Dest) {
+  # aria2c only when explicitly requested ($env:USE_ARIA2="1"); curl progress bar is the default
   $aria = Get-Command aria2c.exe -ErrorAction SilentlyContinue
-  if ($aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
+  if ($env:USE_ARIA2 -eq "1" -and $aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
     & $aria.Source -c -x 16 -s 16 --min-split-size=4M --file-allocation=none --auto-file-renaming=false --allow-overwrite=true --console-log-level=warn --summary-interval=5 -d (Split-Path $Dest) -o (Split-Path $Dest -Leaf) $Url
     return
   }

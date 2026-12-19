@@ -84,6 +84,12 @@ AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
+# Inference engine selection: 'default' = system llama-server on PATH,
+# 'turboquant' = TurboQuant+ build (auto-discovered), 'custom' = explicit LLAMA_SERVER_BIN
+ENGINE="${ENGINE:-default}"
+LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-}"
+LLAMA_BIN_CMD=""
+
 # Cloudflare Tunnel settings
 TUNNEL="${TUNNEL:-off}"
 TUNNEL_MODE="${TUNNEL_MODE:-quick}"
@@ -238,6 +244,15 @@ api_curl() {
 }
 
 ensure_llama_server() {
+  if [ -n "${LLAMA_SERVER_BIN:-}" ]; then
+    if [ -x "$LLAMA_SERVER_BIN" ]; then
+      LLAMA_BIN_CMD="$LLAMA_SERVER_BIN"
+      return 0
+    fi
+    echo "Error: configured LLAMA_SERVER_BIN is not executable: ${LLAMA_SERVER_BIN}" >&2
+    echo "Fix it with: qwen4 engine default   (or edit ${CONFIG_FILE})" >&2
+    exit 1
+  fi
   if ! command -v llama-server >/dev/null 2>&1; then
     for _d in "${HOME}/.local/lib/llama.cpp" "${HOME}/.local/bin" /opt/homebrew/bin /home/linuxbrew/.linuxbrew/bin /usr/local/bin /opt/homebrew/opt/llama.cpp/bin /usr/local/opt/llama.cpp/bin; do
       if [ -x "$_d/llama-server" ]; then
@@ -255,13 +270,39 @@ ensure_llama_server() {
     fi
     exit 1
   fi
+  LLAMA_BIN_CMD="$(command -v llama-server)"
+}
+
+# Resolve the active llama-server binary (custom path > PATH) into LLAMA_BIN_CMD.
+# Non-fatal: returns 1 when nothing usable is found (callers decide whether to exit).
+resolve_llama_bin() {
+  if [ -n "${LLAMA_SERVER_BIN:-}" ]; then
+    if [ -x "$LLAMA_SERVER_BIN" ]; then
+      LLAMA_BIN_CMD="$LLAMA_SERVER_BIN"
+      return 0
+    fi
+    return 1
+  fi
+  if command -v llama-server >/dev/null 2>&1; then
+    LLAMA_BIN_CMD="$(command -v llama-server)"
+    return 0
+  fi
+  return 1
 }
 
 llama_supports() {
   if [ -z "$LLAMA_HELP_CACHE" ]; then
-    LLAMA_HELP_CACHE="$(llama-server --help 2>&1 || true)"
+    if ! resolve_llama_bin; then
+      return 1
+    fi
+    LLAMA_HELP_CACHE="$("$LLAMA_BIN_CMD" --help 2>&1 || true)"
   fi
   printf '%s\n' "$LLAMA_HELP_CACHE" | grep -q -- "$1"
+}
+
+llama_supports_turbo_kv() {
+  llama_supports "--cache-type-k" || return 1
+  printf '%s\n' "$LLAMA_HELP_CACHE" | grep -A2 -- "--cache-type-k" | grep -qE "turbo4|turbo3"
 }
 
 resolve_threads() {
@@ -362,7 +403,8 @@ download_resumable() {
     return $?
   fi
 
-  if command -v aria2c >/dev/null 2>&1; then
+  # aria2c only when explicitly requested (USE_ARIA2=1); curl progress bar is the default
+  if [ "${USE_ARIA2:-0}" = "1" ] && command -v aria2c >/dev/null 2>&1; then
     local ddir dbase
     ddir="$(dirname "$dest")"
     dbase="$(basename "$dest")"
@@ -747,14 +789,30 @@ check_16gb_metal_guard() {
   fr=$(free_ram_mb)
   if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${fr:-0}" -gt 0 ]; then
     ram_budget=$(( fr - 1200 ))
-    local k_half=2 v_half=2 kv_units
-    case "${KV_TYPE_K:-$KV_TYPE}" in q4_0|q4_1) k_half=1 ;; f16|bf16) k_half=4 ;; esac
-    case "${KV_TYPE_V:-$KV_TYPE}" in q4_0|q4_1) v_half=1 ;; f16|bf16) v_half=4 ;; esac
-    kv_units=$(( k_half + v_half ))
-    kv_bytes=$(( CONTEXT * 13 * 2 * kv_head_dim * kv_units / 2 ))
+    # Quarter-byte units (q4_0 = 0.5 B/elem = 2 units) so fractional types stay accurate:
+    # f16/bf16=16, q8_0=8, q4_0/q4_1=2, iq4_nl/turbo4=~2.24, turbo3=~1.64, turbo2=~1.24
+    local k_units=8 v_units=8 kv_units
+    case "${KV_TYPE_K:-$KV_TYPE}" in
+      q4_0|q4_1) k_units=2 ;;
+      iq4_nl) k_units=3 ;;
+      turbo4) k_units=2 ;;
+      turbo3) k_units=2 ;;
+      turbo2) k_units=1 ;;
+      f16|bf16) k_units=16 ;;
+    esac
+    case "${KV_TYPE_V:-$KV_TYPE}" in
+      q4_0|q4_1) v_units=2 ;;
+      iq4_nl) v_units=3 ;;
+      turbo4) v_units=2 ;;
+      turbo3) v_units=2 ;;
+      turbo2) v_units=1 ;;
+      f16|bf16) v_units=16 ;;
+    esac
+    kv_units=$(( k_units + v_units ))
+    kv_bytes=$(( CONTEXT * 13 * 2 * kv_head_dim * kv_units / 8 ))
     local kv_mb=$(( kv_bytes / 1048576 ))
     if [ "$ram_budget" -lt "$kv_mb" ] && [ "$ram_budget" -gt 0 ]; then
-      local new_ctx=$(( ( ram_budget * 1048576 * 2 ) / ( 13 * 2 * kv_head_dim * kv_units ) ))
+      local new_ctx=$(( ( ram_budget * 1048576 * 8 ) / ( 13 * 2 * kv_head_dim * kv_units ) ))
       new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
       [ "$new_ctx" -lt 8192 ] && new_ctx=8192
       if [ "$new_ctx" -lt "$CONTEXT" ]; then
@@ -772,7 +830,7 @@ build_cmd() {
   bhost=$(backend_host)
   bport=$(backend_port)
   CMD=(
-    llama-server
+    "${LLAMA_BIN_CMD:-llama-server}"
     -m "$MODEL_PATH"
   )
   if is_single_file_baked_model; then
@@ -2976,6 +3034,115 @@ cmd_uncensored() {
   esac
 }
 
+engine_turbo_candidates() {
+  printf '%s\n' \
+    "${HOME}/Documents/GitHub/TurboTuning/llama-cpp-turboquant/build/bin/llama-server" \
+    "${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant/build/bin/llama-server" \
+    "${HOME}/.local/lib/turboquant/llama-server"
+}
+
+engine_version_line() {
+  local bin="$1"
+  "$bin" --version 2>/dev/null | head -n 1 || true
+}
+
+engine_turbo_kv_flags() {
+  local bin="$1" help_text
+  help_text="$("$bin" --help 2>&1 || true)"
+  local flags=""
+  if printf '%s\n' "$help_text" | grep -A2 -- "--cache-type-k" | grep -qE "turbo4|turbo3"; then
+    flags="turbo4 turbo3"
+  elif printf '%s\n' "$help_text" | grep -A2 -- "--cache-type-k" | grep -q "turbo2"; then
+    flags="turbo2"
+  fi
+  [ -n "$flags" ] && echo "$flags" || echo "none"
+}
+
+cmd_engine() {
+  local sub="${1:-status}"
+  case "$sub" in
+    status)
+      local bin
+      if resolve_llama_bin; then
+        bin="$LLAMA_BIN_CMD"
+        echo "Engine:      ${ENGINE:-default}"
+        echo "Binary:      ${bin}"
+        echo "Version:     $(engine_version_line "$bin" || true)"
+        echo "Turbo KV:    $(engine_turbo_kv_flags "$bin")"
+      else
+        echo "Engine:      ${ENGINE:-default} (unresolved)"
+        if [ -n "${LLAMA_SERVER_BIN:-}" ]; then
+          echo "Binary:      ${LLAMA_SERVER_BIN} (NOT EXECUTABLE — fix with: qwen4 engine default)"
+        else
+          echo "Binary:      llama-server not found on PATH"
+        fi
+        return 1
+      fi
+      ;;
+    default)
+      set_config_kv "ENGINE" "default"
+      set_config_kv "LLAMA_SERVER_BIN" ""
+      ENGINE="default"
+      LLAMA_SERVER_BIN=""
+      echo "Engine set to default (system llama-server on PATH)."
+      if is_service_running; then
+        echo "Restart to apply: qwen4 stop && qwen4 start -d"
+      fi
+      ;;
+    turboquant)
+      local cand found=""
+      while IFS= read -r cand; do
+        if [ -x "$cand" ]; then
+          found="$cand"
+          break
+        fi
+      done < <(engine_turbo_candidates)
+      if [ -n "$found" ]; then
+        set_config_kv "ENGINE" "turboquant"
+        set_config_kv "LLAMA_SERVER_BIN" "$found"
+        ENGINE="turboquant"
+        LLAMA_SERVER_BIN="$found"
+        echo "TurboQuant+ engine saved: ${found}"
+        echo "Turbo KV flags: $(engine_turbo_kv_flags "$found")"
+        if is_service_running; then
+          echo "Restart to apply: qwen4 stop && qwen4 start -d"
+        fi
+      else
+        echo "Error: TurboQuant+ llama-server not found in common locations:" >&2
+        engine_turbo_candidates | sed 's/^/  - /' >&2
+        echo "" >&2
+        echo "Build it with:" >&2
+        echo "  git clone https://github.com/alicangnll/turboquant_plus.git \"${HOME}/Documents/GitHub/turboquant_plus\"" >&2
+        echo "  cd \"${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant\"" >&2
+        echo "  cmake -B build -DGGML_METAL=ON && cmake --build build --config Release -j" >&2
+        echo "  # binary lands at build/bin/llama-server, then: qwen4 engine turboquant" >&2
+        return 1
+      fi
+      ;;
+    *)
+      # Treat anything else as an explicit path
+      local p="$sub"
+      if [ -z "$p" ]; then
+        echo "Usage: qwen4 engine [status | default | turboquant | <path-to-llama-server>]" >&2
+        return 1
+      fi
+      if [ ! -f "$p" ] || [ ! -x "$p" ]; then
+        echo "Error: not an executable file: ${p}" >&2
+        return 1
+      fi
+      set_config_kv "ENGINE" "custom"
+      set_config_kv "LLAMA_SERVER_BIN" "$p"
+      ENGINE="custom"
+      LLAMA_SERVER_BIN="$p"
+      echo "Custom engine saved: ${p}"
+      echo "Turbo KV flags: $(engine_turbo_kv_flags "$p")"
+      if is_service_running; then
+        echo "Restart to apply: qwen4 stop && qwen4 start -d"
+      fi
+      ;;
+  esac
+}
+
 cmd_boost() {
   if [ "$(uname -s)" != "Darwin" ]; then
     echo "Note: 'qwen4 boost' unlocks macOS Apple Silicon Metal wired memory (not needed on Linux)."
@@ -3090,6 +3257,47 @@ apply_profile() {
       BATCH_SIZE=""; UBATCH_SIZE=""
       LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
       WIRED_TARGET=9216 ;;
+    max16)
+      # 16 GB machines: maximize safe context without OOM. TurboQuant+ KV (turbo4/turbo3)
+      # roughly halves KV bytes vs q4_0, unlocking 262K on inkling/muse-glimmer.
+      if llama_supports_turbo_kv; then
+        KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+        case "$MODEL" in
+          inkling|muse-glimmer) CONTEXT=262144 ;;
+          *) CONTEXT=196608 ;;
+        esac
+      else
+        KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
+        case "$MODEL" in
+          muse-glimmer) CONTEXT=262144 ;;
+          inkling) CONTEXT=196608 ;;
+          *) CONTEXT=131072 ;;
+        esac
+      fi
+      KV_TYPE="$KV_TYPE_K"
+      NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
+      BATCH_SIZE=1024; UBATCH_SIZE=256
+      LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=14336 ;;
+    1m)
+      # 1M context for 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer).
+      if llama_supports_turbo_kv; then
+        KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+      else
+        KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
+      fi
+      KV_TYPE="$KV_TYPE_K"
+      CONTEXT=1048576; NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
+      BATCH_SIZE=1024; UBATCH_SIZE=256
+      LAZY_MODE=on; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=0; CACHE_REUSE=0
+      WIRED_TARGET=14336
+      local _ram1m
+      _ram1m=$(total_ram_gb)
+      if [ "${_ram1m:-0}" -gt 0 ] && [ "${_ram1m}" -lt 24 ]; then
+        echo "Warning: detected ${_ram1m} GB RAM (< 24 GB). A 1M-token KV cache needs ~24+ GB free even with" >&2
+        echo "         quantized KV (turbo4/turbo3 or q4_0); llama-server will OOM or swap hard during prefill." >&2
+        echo "         1M context is only safe on 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer)." >&2
+      fi ;;
     eco)
       CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; SPEC_TYPE="draft-mtp"
       KV_TYPE=q4_0; KV_TYPE_K=q4_0; KV_TYPE_V=q4_0
@@ -3097,9 +3305,11 @@ apply_profile() {
       LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
       WIRED_TARGET=8192 ;;
     *)
-      echo "Usage: qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]" >&2
+      echo "Usage: qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]" >&2
       echo "  desktop  24-32 GB+ VRAM / 64 GB+ RAM (qwengine defaults): 256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save" >&2
       echo "  ultra    16 GB+ GPU / 64 GB RAM: 256K ctx, k8v8, Engram in RAM (--lazy-mode off), MTP 4, --slot-save-path, 8 GB RAM cache" >&2
+      echo "  max16    16 GB machines: max safe ctx w/o OOM (turbo4/turbo3 KV w/ TurboQuant+ engine, else q4_0)" >&2
+      echo "  1m       24-64 GB+ machines: 1M ctx (1048576), turbo4/turbo3 KV (else q4_0), slot-save" >&2
       echo "  cool     Mac mini 16 GB (long ctx + low heat): 128K ctx, k8v4 KV, -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle" >&2
       echo "  turbo    ~12 GB active RSS, 80K ctx, 47 tok/s  (default; ~7 GB total idle with auto-sleep)" >&2
       echo "  balanced ~10 GB active RSS, 40K ctx, q4 KV, MTP 2" >&2
@@ -3167,6 +3377,7 @@ apply_profile() {
 check_profile() {
   echo "Active config (${CONFIG_FILE}):"
   echo "  Model:       ${MODEL} (${MODEL_DISPLAY}, ${QUANT}, alias=${ALIAS})"
+  echo "  Engine:      ${ENGINE:-default} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
   echo "  Context:     ${CONTEXT}"
   echo "  GPU layers:  -ngl ${NGL}"
   if is_single_file_baked_model; then
@@ -3500,6 +3711,7 @@ except Exception:
 PY
 )
       echo "Status:      RUNNING — ${gw_state}"
+      echo "Engine:      ${ENGINE:-default} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
     else
       echo "Status:      RUNNING"
     fi
@@ -3577,6 +3789,7 @@ PY
   else
     echo "Status:      STOPPED"
     echo "Model:       ${MODEL_DISPLAY} (${QUANT}, alias=${ALIAS})"
+    echo "Engine:      ${ENGINE:-default} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
     echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}), KV=${KV_TYPE_K}/${KV_TYPE_V}, batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default}, lazy=${LAZY_MODE}, slot-save=${SLOT_SAVE_PATH:-off}, uncensored=${UNCENSORED}, webui=${WEBUI}, wired_limit=${wired_mb} MB"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     if auth_enabled; then
@@ -3747,7 +3960,8 @@ Usage:
   qwen4 tunnel url                  # Print current public tunnel URL
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
-  qwen4 profile [status|desktop|ultra|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
+  qwen4 engine [status|default|turboquant|<path>]  # Show/switch llama-server engine (TurboQuant+ for turbo2/3/4 KV)
+  qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -3763,6 +3977,8 @@ On-Demand Idle Sleep & Anti-524 (default: ON, 10s idle timeout, 15s keepalive):
 RAM Profiles (qwen4 profile <name>):
   desktop  24-32 GB+ VRAM / 64 GB+ RAM  256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save, 8 GB RAM cache (qwengine defaults)
   ultra    16 GB+ GPU / 64 GB RAM       256K ctx, k8v8, Engram in RAM (--lazy-mode off), MTP 4, slot-save, 8 GB RAM cache
+  max16    16 GB machines: max safe ctx without OOM (turbo4/turbo3 KV with TurboQuant+ engine, else q4_0)
+  1m       24-64 GB+ machines           1M ctx (1048576), turbo4/turbo3 KV (else q4_0), slot-save
   cool     Mac mini 16 GB (low heat)    128K ctx, k8v4 KV, -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle
   turbo    ~12 GB active RSS             80K ctx, q8_0 KV, MTP 3, -ngl 99   (default, ~47 tok/s)
   balanced ~10 GB active RSS             40K ctx, q4_0 KV, MTP 2, -ngl 99   (~44 tok/s)
@@ -3786,6 +4002,7 @@ case "${1:-help}" in
   uncensored) shift; cmd_uncensored "${1:-status}" ;;
   tunnel) shift; cmd_tunnel "${1:-status}" "${2:-}" ;;
   boost) shift; cmd_boost "${1:-}" ;;
+  engine) shift; cmd_engine "${1:-status}" "${2:-}" ;;
   profile) shift; apply_profile "${1:-status}" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
