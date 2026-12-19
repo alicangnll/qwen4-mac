@@ -54,6 +54,7 @@ TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 # Defaults (Turbo performance on prompt + silent on-demand idle unload + Cloudflare anti-524)
@@ -62,6 +63,7 @@ QUANT="${QUANT:-UD-IQ2_XXS}"
 MODEL_DIR="${MODEL_DIR:-}"
 MODEL_FILE="${MODEL_FILE:-}"
 MMPROJ_FILE="${MMPROJ_FILE:-}"
+DSPARK_FILE="${DSPARK_FILE:-}"
 IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-4096}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
@@ -146,6 +148,9 @@ refresh_model_vars() {
     fi
     if [ -z "${ALIAS:-}" ]; then
       ALIAS="inkling-2-mini-uncensored"
+    fi
+    if [ -z "${DSPARK_FILE:-}" ] && [ -f "${MODEL_DIR}/${INKLING_DSPARK_NAME}" ]; then
+      DSPARK_FILE="${MODEL_DIR}/${INKLING_DSPARK_NAME}"
     fi
   else
     MODEL_DISPLAY="Qwen4-35B-A3B"
@@ -907,6 +912,10 @@ build_cmd() {
       spec_arg="draft-mtp"
     fi
     CMD+=(--spec-type "$spec_arg" --spec-draft-n-max "$MTP_MAX")
+  elif is_inkling_model && [ "${MTP:-on}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && llama_supports "draft-dspark"; then
+    local dspark_n="${MTP_MAX:-3}"
+    [ "${dspark_n:-0}" -le 0 ] 2>/dev/null && dspark_n=3
+    CMD+=(--spec-type draft-dspark -md "$DSPARK_FILE" -ngld "${NGL:-99}" --spec-draft-n-max "$dspark_n")
   fi
   if [ "$REASONING_PRESERVE" = "off" ] && llama_supports "--no-reasoning-preserve"; then
     CMD+=(--no-reasoning-preserve)
@@ -948,15 +957,18 @@ apply_start_overrides() {
       local _d _f _mem_gb
       _mem_gb=$(total_ram_gb)
       if [ "$MODEL" = "inkling" ]; then
-        MTP="off"
-        MTP_MAX="0"
+        MTP="on"
+        MTP_MAX="3"
+        SPEC_TYPE="draft-dspark"
         LAZY_MODE="off"
         UNCENSORED="baked"
+        DSPARK_FILE=""
         for _d in "${HOME}/models"/Inkling-2-Mini-Uncensored-*; do
           if [ -d "$_d" ]; then
             QUANT="${_d##*/Inkling-2-Mini-Uncensored-}"
             MODEL_DIR="$_d"
             MODEL_FILE="${_d}/Inkling-2-Mini-Uncensored-${QUANT}.gguf"
+            [ -f "${_d}/${INKLING_DSPARK_NAME}" ] && DSPARK_FILE="${_d}/${INKLING_DSPARK_NAME}"
             for _f in "${_d}"/mmproj-Inkling-2-Mini-Uncensored-*.gguf; do
               [ -f "$_f" ] && MMPROJ_FILE="$_f" && break
             done
@@ -2687,6 +2699,7 @@ cmd_model() {
       echo "  Alias:      ${ALIAS}"
       echo "  File:       ${MODEL_PATH}"
       if is_single_file_baked_model; then
+        echo "  DSpark MTP: $([ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && echo "on (${DSPARK_FILE})" || echo "off")"
         echo "  Vision:     ${MMPROJ_FILE:-off}"
         echo "  Uncensored: baked-in (refusal-direction ablation)"
       else
@@ -2695,7 +2708,7 @@ cmd_model() {
       echo ""
       echo "Available models:"
       echo "  qwen4         Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, ~45 tok/s)"
-      echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, ~25-32 tok/s, SWE 79%, 8.67 GB, 0.64 GB vision)"
+      echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, 0.64 GB vision)"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
@@ -2770,7 +2783,7 @@ cmd_model() {
       fi
 
       local hf_ep=""
-      local new_dir new_file new_mmproj="" new_alias new_mtp new_mtp_max new_lazy new_unc
+      local new_dir new_file new_mmproj="" new_dspark="" new_alias new_mtp new_mtp_max new_spec="draft-mtp" new_lazy new_unc
 
       if [ "$target_model" = "inkling" ]; then
         case "$target_quant" in
@@ -2784,15 +2797,24 @@ cmd_model() {
         new_dir="${HOME}/models/Inkling-2-Mini-Uncensored-${target_quant}"
         local fname="Inkling-2-Mini-Uncensored-${target_quant}.gguf"
         new_file="${new_dir}/${fname}"
+        new_dspark="${new_dir}/${INKLING_DSPARK_NAME}"
         new_alias="inkling-2-mini-uncensored"
-        new_mtp="off"
-        new_mtp_max="0"
+        new_mtp="on"
+        new_mtp_max="3"
+        new_spec="draft-dspark"
         new_lazy="off"
         new_unc="baked"
         mkdir -p "$new_dir"
         hf_ep="$(select_fastest_hf_endpoint "${INKLING_HF_REPO}/resolve/main/${fname}")"
         echo "Ensuring Inkling-2-Mini-Uncensored ${target_quant} from ${hf_ep}..."
         download_resumable "${hf_ep}/${INKLING_HF_REPO}/resolve/main/${fname}" "$new_file" 0
+        echo "Ensuring Inkling-2-Mini DSpark MTP draft head (~0.50 GB) from ${hf_ep}..."
+        if ! download_resumable "${hf_ep}/${INKLING_HF_REPO}/resolve/main/${INKLING_DSPARK_NAME}" "$new_dspark" 0; then
+          echo "Warning: DSpark MTP draft download failed; Inkling will still run without speculative decoding." >&2
+          new_dspark=""
+          new_mtp="off"
+          new_mtp_max="0"
+        fi
         if [ "$want_vision" -eq 1 ]; then
           case "$mmproj_q" in BF16|F16) ;; *) echo "Error: --mmproj-quant must be BF16 or F16" >&2; exit 1 ;; esac
           local mname="mmproj-Inkling-2-Mini-Uncensored-${mmproj_q}.gguf"
@@ -2809,6 +2831,7 @@ cmd_model() {
         new_alias="qwen4-35b-a3b"
         new_mtp="on"
         new_mtp_max="3"
+        new_spec="draft-mtp"
         new_lazy="on"
         new_unc="off"
         mkdir -p "$new_dir"
@@ -2831,9 +2854,11 @@ cmd_model() {
       set_config_kv "MODEL_DIR" "$new_dir"
       set_config_kv "MODEL_FILE" "$new_file"
       set_config_kv "MMPROJ_FILE" "$new_mmproj"
+      set_config_kv "DSPARK_FILE" "$new_dspark"
       set_config_kv "ALIAS" "$new_alias"
       set_config_kv "MTP" "$new_mtp"
       set_config_kv "MTP_MAX" "$new_mtp_max"
+      set_config_kv "SPEC_TYPE" "$new_spec"
       set_config_kv "LAZY_MODE" "$new_lazy"
       set_config_kv "UNCENSORED" "$new_unc"
 
@@ -3792,8 +3817,17 @@ apply_profile() {
       return 1 ;;
   esac
   if is_single_file_baked_model; then
-    MTP=off
-    MTP_MAX=0
+    if [ "$name" = "eco" ]; then
+      MTP=off
+      MTP_MAX=0
+    elif [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ]; then
+      MTP=on
+      MTP_MAX=3
+      SPEC_TYPE="draft-dspark"
+    else
+      MTP=off
+      MTP_MAX=0
+    fi
     LAZY_MODE=off
     local _pmem
     _pmem=$(total_ram_gb)
@@ -4204,7 +4238,11 @@ PY
     echo "Keepalive:   every ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
     if [ "$(uname -s)" = "Darwin" ]; then
       if is_single_file_baked_model; then
-        echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | KV ${KV_TYPE_K}/${KV_TYPE_V} | vision=${MMPROJ_FILE:+on}${MMPROJ_FILE:-off}"
+        local _dspark_lbl="off"
+        if [ "${MTP:-on}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ]; then
+          _dspark_lbl="on (draft-dspark, max=${MTP_MAX:-3})"
+        fi
+        echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | DSpark ${_dspark_lbl} | KV ${KV_TYPE_K}/${KV_TYPE_V} | vision=${MMPROJ_FILE:+on}${MMPROJ_FILE:-off}"
       else
         echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}) | KV ${KV_TYPE_K}/${KV_TYPE_V} | lazy=${LAZY_MODE}"
       fi

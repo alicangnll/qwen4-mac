@@ -27,11 +27,12 @@ $ModelsRoot = Join-Path $env:USERPROFILE "models"
 
 $Qwen4Repo   = "unsloth/Qwen4-35B-A3B-GGUF"
 $InklingRepo = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+$InklingDsparkName = "dspark-Inkling-2-Mini-Q8_0.gguf"
 $HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 function Load-Config {
   $cfg = @{
-    MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""
+    MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""; DSPARK_FILE = ""
     ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""; LLMTUNING = "off"
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
@@ -57,6 +58,10 @@ function Load-Config {
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$($cfg.QUANT)" }
     if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf" }
     if (-not $cfg.ALIAS) { $cfg.ALIAS = "inkling-2-mini-uncensored" }
+    if (-not $cfg.DSPARK_FILE) {
+      $candDspark = Join-Path $cfg.MODEL_DIR $InklingDsparkName
+      if (Test-Path $candDspark) { $cfg.DSPARK_FILE = $candDspark }
+    }
   } else {
     $cfg.MODEL = "qwen4"
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Qwen4-35B-A3B-$($cfg.QUANT)" }
@@ -191,6 +196,9 @@ function Build-LlamaArgs($cfg) {
   }
   if (-not $isBaked -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
+  } elseif ($cfg.MODEL -eq "inkling" -and $cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
+    $dn = if ($cfg.MTP_MAX -and [int]$cfg.MTP_MAX -gt 0) { $cfg.MTP_MAX } else { "3" }
+    $argsList += @("--spec-type", "draft-dspark", "-md", $cfg.DSPARK_FILE, "-ngld", $cfg.NGL, "--spec-draft-n-max", $dn)
   }
   if ($cfg.REASONING_PRESERVE -eq "off") {
     $argsList += "--no-reasoning-preserve"
@@ -392,6 +400,9 @@ function Cmd-Model($subArgs) {
         $hf = Select-FastestHfEndpoint "$InklingRepo/resolve/main/$fn"
         Write-Host "Ensuring $fn from $hf..."
         Invoke-FastDownload "$hf/$InklingRepo/resolve/main/$fn" $fp
+        $dsp = Join-Path $newDir $InklingDsparkName
+        Write-Host "Ensuring $InklingDsparkName (~0.50 GB DSpark MTP draft head) from $hf..."
+        try { Invoke-FastDownload "$hf/$InklingRepo/resolve/main/$InklingDsparkName" $dsp } catch { $dsp = "" }
         $mm = ""
         if ($wantVision) {
           $mq = if ($ramGb -lt 24) { "F16" } else { "BF16" }
@@ -405,9 +416,10 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MODEL_DIR" $newDir
         Set-ConfigKv "MODEL_FILE" $fp
         Set-ConfigKv "MMPROJ_FILE" $mm
+        Set-ConfigKv "DSPARK_FILE" $(if ($dsp -and (Test-Path $dsp)) { $dsp } else { "" })
         Set-ConfigKv "ALIAS" "inkling-2-mini-uncensored"
-        Set-ConfigKv "MTP" "off"
-        Set-ConfigKv "MTP_MAX" "0"
+        Set-ConfigKv "MTP" $(if ($dsp -and (Test-Path $dsp)) { "on" } else { "off" })
+        Set-ConfigKv "MTP_MAX" $(if ($dsp -and (Test-Path $dsp)) { "3" } else { "0" })
         Set-ConfigKv "LAZY_MODE" "off"
         Set-ConfigKv "UNCENSORED" "baked"
         if ($ramGb -lt 24) {
@@ -521,7 +533,12 @@ function Cmd-Profile($subArgs) {
   }
 
   if ($isBaked) {
-    $mtp = "off"; $mmax = "0"; $lazy = "off"
+    if ($name -eq "eco" -or -not ($cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE))) {
+      $mtp = "off"; $mmax = "0"
+    } else {
+      $mtp = "on"; $mmax = "3"
+    }
+    $lazy = "off"
     if ($ramGb -lt 24) {
       $bs = "1024"; $ubs = "256"
       if ($name -eq "turbo") { $kvk = "q8_0"; $kvv = "q4_0" }

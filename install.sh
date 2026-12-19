@@ -31,6 +31,7 @@ HF_ENDPOINT="${HF_ENDPOINT:-}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 INSTALLER_PREF_FILE="${HOME}/.config/qwen4-mac/installer.env"
@@ -546,14 +547,16 @@ if [ "$AUTH" != "off" ] && [ "$AUTH" != "0" ]; then
 fi
 
 if [ "$MODEL" = "inkling" ]; then
-  MTP="off"
-  MTP_MAX="0"
+  MTP="on"
+  MTP_MAX="3"
+  SPEC_TYPE="draft-dspark"
   LAZY_MODE="off"
   UNCENSORED="baked"
   ALIAS="${ALIAS:-inkling-2-mini-uncensored}"
   MODEL_DIR="${MODEL_DIR:-${HOME}/models/Inkling-2-Mini-Uncensored-${QUANT}}"
   MODEL_FILE_NAME="Inkling-2-Mini-Uncensored-${QUANT}.gguf"
   MODEL_FILE_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
+  DSPARK_FILE="${MODEL_DIR}/${INKLING_DSPARK_NAME}"
   if [ "$VISION" = "on" ] || [ "$VISION" = "1" ]; then
     case "$MMPROJ_QUANT" in
       BF16|F16) ;;
@@ -562,15 +565,17 @@ if [ "$MODEL" = "inkling" ]; then
     MMPROJ_NAME="mmproj-Inkling-2-Mini-Uncensored-${MMPROJ_QUANT}.gguf"
     MMPROJ_FILE="${MODEL_DIR}/${MMPROJ_NAME}"
   fi
-  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | vision ${VISION} | host ${HOST}"
+  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | DSpark MTP on | vision ${VISION} | host ${HOST}"
 else
   MTP="${MTP:-on}"
   MTP_MAX="${MTP_MAX:-3}"
+  SPEC_TYPE="${SPEC_TYPE:-draft-mtp}"
   LAZY_MODE="${LAZY_MODE:-on}"
   UNCENSORED="${UNCENSORED:-off}"
   ALIAS="${ALIAS:-qwen4-35b-a3b}"
   MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
   MODEL_FILE_PATH=""
+  DSPARK_FILE=""
   ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
 fi
 
@@ -842,6 +847,17 @@ if [ "$MODEL" = "inkling" ]; then
     || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
   ok "Model ready: $(du -h "$MODEL_FILE_PATH" | cut -f1)"
 
+  URL_DSPARK="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${INKLING_DSPARK_NAME}"
+  say "Downloading ${MODEL_DISPLAY} DSpark MTP draft head (~0.50 GB)..."
+  if download_resumable "$URL_DSPARK" "$DSPARK_FILE" 0; then
+    ok "DSpark MTP draft head ready: $(du -h "$DSPARK_FILE" | cut -f1)"
+  else
+    warn "DSpark MTP draft download failed — Inkling will still run without speculative decoding."
+    DSPARK_FILE=""
+    MTP="off"
+    MTP_MAX="0"
+  fi
+
   if [ -n "$MMPROJ_FILE" ]; then
     URL_MMPROJ="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MMPROJ_NAME}"
     say "Downloading ${MODEL_DISPLAY} vision projector (${MMPROJ_QUANT})..."
@@ -884,6 +900,8 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
     say "Downloading companion model Inkling-2-Mini-Uncensored (${_BOTH_INK_Q}) from ${HF_ENDPOINT}..."
     download_resumable "${HF_ENDPOINT}/${INKLING_HF_REPO}/resolve/main/${_BOTH_INK_NAME}" "$_BOTH_INK_PATH" 0 \
       || die "Companion model download interrupted. Re-run to resume."
+    download_resumable "${HF_ENDPOINT}/${INKLING_HF_REPO}/resolve/main/${INKLING_DSPARK_NAME}" "${_BOTH_INK_DIR}/${INKLING_DSPARK_NAME}" 0 \
+      || warn "Companion DSpark MTP draft download skipped."
     ok "Companion model ready: $(du -h "$_BOTH_INK_PATH" | cut -f1)"
   else
     _BOTH_Q4_Q="${QUANT_QWEN4:-$_Q4_Q}"
@@ -920,6 +938,7 @@ QUANT="${QUANT}"
 MODEL_DIR="${MODEL_DIR}"
 MODEL_FILE="${MODEL_FILE_PATH}"
 MMPROJ_FILE="${MMPROJ_FILE}"
+DSPARK_FILE="${DSPARK_FILE}"
 HOST="${HOST}"
 PORT="${PORT}"
 CONTEXT="${CONTEXT}"
@@ -927,6 +946,7 @@ NGL="${NGL}"
 SLOTS="${SLOTS}"
 MTP="${MTP}"
 MTP_MAX="${MTP_MAX}"
+SPEC_TYPE="${SPEC_TYPE}"
 LAZY_MODE="${LAZY_MODE}"
 KV_TYPE="${KV_TYPE}"
 KV_TYPE_K="${KV_TYPE_K}"

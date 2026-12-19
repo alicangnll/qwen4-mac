@@ -25,6 +25,7 @@ $RepoRaw       = if ($env:REPO_RAW) { $env:REPO_RAW.TrimEnd('/') } else { "https
 $HfEndpoint    = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "" }
 $Qwen4Repo     = "unsloth/Qwen4-35B-A3B-GGUF"
 $InklingRepo   = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+$InklingDspark = "dspark-Inkling-2-Mini-Q8_0.gguf"
 $HereticRel    = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 $AppRoot       = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -334,6 +335,9 @@ if ($ModelId -eq "inkling") {
   $Uncensored = "baked"
   $MmprojQ    = if ($env:MMPROJ_QUANT) { $env:MMPROJ_QUANT } elseif ($TierGb -lt 24) { "F16" } else { "BF16" }
   $MmprojFile = if ($Vision -eq "on" -or $Vision -eq "1") { Join-Path $ModelDir "mmproj-Inkling-2-Mini-Uncensored-$MmprojQ.gguf" } else { "" }
+  $DsparkFile = Join-Path $ModelDir $InklingDspark
+  $Mtp        = "on"
+  $MtpMax     = "3"
   $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
@@ -346,6 +350,7 @@ if ($ModelId -eq "inkling") {
   $ModelDir   = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-$QuantFinal" }
   $ModelFile  = ""
   $MmprojFile = ""
+  $DsparkFile = ""
   $Alias      = if ($env:ALIAS) { $env:ALIAS } else { "qwen4-35b-a3b" }
   $Mtp        = if ($env:MTP) { $env:MTP } else { "on" }
   $MtpMax     = if ($env:MTP_MAX) { $env:MTP_MAX } else { "3" }
@@ -473,6 +478,16 @@ if ($ModelId -eq "inkling") {
   Say "Downloading $ModelDisplay $QuantFinal (resumable)..."
   Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$ModelFname" $ModelFile
   Ok "Model ready: $ModelFile"
+  try {
+    Say "Downloading $ModelDisplay DSpark MTP draft head (~0.50 GB)..."
+    Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$InklingDspark" $DsparkFile
+    Ok "DSpark MTP draft head ready: $DsparkFile"
+  } catch {
+    Warn "DSpark MTP draft download skipped; Inkling will run without speculative decoding."
+    $DsparkFile = ""
+    $Mtp = "off"
+    $MtpMax = "0"
+  }
   if ($MmprojFile) {
     $mmName = [System.IO.Path]::GetFileName($MmprojFile)
     Say "Downloading $ModelDisplay vision projector ($MmprojQ)..."
@@ -510,6 +525,7 @@ if ($InstallBoth) {
     $bothInkPath = Join-Path $bothInkDir $bothInkName
     Say "Downloading companion model Inkling-2-Mini-Uncensored ($bothInkQ)..."
     Invoke-ResumableDownload "$HfEndpoint/$InklingRepo/resolve/main/$bothInkName" $bothInkPath
+    try { Invoke-ResumableDownload "$HfEndpoint/$InklingRepo/resolve/main/$InklingDspark" (Join-Path $bothInkDir $InklingDspark) } catch {}
     Ok "Companion model ready: $bothInkPath"
   } else {
     $bothQ4Q = if ($env:QUANT_QWEN4) { $env:QUANT_QWEN4 } else { $Q4AutoQ }
@@ -558,6 +574,7 @@ $cfgLines = @(
   "MODEL_DIR=`"$ModelDir`"",
   "MODEL_FILE=`"$ModelFile`"",
   "MMPROJ_FILE=`"$MmprojFile`"",
+  "DSPARK_FILE=`"$DsparkFile`"",
   "LLAMA_BIN=`"$LlamaExe`"",
   "HOST=`"$HostAddr`"",
   "PORT=`"$Port`"",

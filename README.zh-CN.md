@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | 模型（`MODEL=...`） | Hugging Face 仓库 | 架构 | 按内存自动选量化 | Model ID（`ALIAS`） |
 |---|---|---|---|---|
 | `qwen4` *(默认)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（M4 16GB ~42–46 tok/s） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
-| `inkling` *(原生无审查 MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心，原生无审查，0.64 GB 视觉，M4 16GB 实测 ~12.4–15.1 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `inkling` *(原生无审查 MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心 + DSpark MTP 草稿头，原生无审查，0.64 GB 视觉，M4 16GB 代码实测 ~16.7 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 安装后随时切换模型，无需重新运行安装脚本：
 
@@ -112,7 +112,7 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | **Apple M4 (16 GB) — Turbo + Heretic-v3 LoRA 复测** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`**（MTP 74–80%） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA（`KV=turbo4/turbo3`, QSA `use_sparse`）** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% 召回)* | **`38.92 tok/s` @ 128K**（短句 `43.7`） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` 无 LoRA（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
-| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE）** | **`204,800` / `262,144`** | **9.88 / 10.28 GB (62–64%)** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`12.4–12.8 tok/s`**（80K `q8_0` 为 `15.1`） |
+| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE + DSpark MTP）** | **`204,800` / `262,144`** | **10.78 GB（含 DSpark）/ 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`16.72 tok/s` 代码**（DSpark 58.4%，无 DSpark `12.4–12.8`） |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
