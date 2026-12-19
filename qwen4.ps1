@@ -283,6 +283,31 @@ function Cmd-Status {
   }
 }
 
+function Select-FastestHfEndpoint([string]$RelPath) {
+  if ($env:HF_ENDPOINT) { return $env:HF_ENDPOINT.TrimEnd('/') }
+  $cands = @("https://huggingface.co", "https://hf-mirror.com")
+  $bestEp = "https://huggingface.co"; $bestSpd = -1.0; $parts = @()
+  foreach ($ep in $cands) {
+    $res = (& curl.exe -fsSL -r 0-1048575 --connect-timeout 3 --max-time 6 -o NUL -w "%{http_code} %{speed_download}" "$ep/$RelPath" 2>$null)
+    $code = "000"; $spd = 0.0
+    if ($res -match '^(\d+)\s+([0-9.]+)') { $code = $Matches[1]; $spd = [double]$Matches[2] }
+    if ($code -notin @("200", "206")) { $spd = 0.0 }
+    $parts += ("{0}: {1:N2} MB/s" -f ($ep -replace '^https://',''), ($spd / 1MB))
+    if ($spd -gt $bestSpd) { $bestSpd = $spd; $bestEp = $ep }
+  }
+  Write-Host ("Auto-selected fastest mirror: $bestEp (" + ($parts -join ", ") + ")")
+  return $bestEp
+}
+
+function Invoke-FastDownload([string]$Url, [string]$Dest) {
+  $aria = Get-Command aria2c.exe -ErrorAction SilentlyContinue
+  if ($aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
+    & $aria.Source -c -x 16 -s 16 --min-split-size=4M --file-allocation=none --auto-file-renaming=false --allow-overwrite=true --console-log-level=warn --summary-interval=5 -d (Split-Path $Dest) -o (Split-Path $Dest -Leaf) $Url
+    return
+  }
+  & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $Dest $Url
+}
+
 function Cmd-Model($subArgs) {
   $cfg = Load-Config
   $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
@@ -310,26 +335,22 @@ function Cmd-Model($subArgs) {
         elseif ($subArgs[$i] -notlike "-*") { $targetQ = $subArgs[$i] }
       }
       $ramGb = Get-TotalRamGb
-      $hf = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
       if ($targetM -eq "muse-glimmer") {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "Q6_K" } elseif ($ramGb -ge 32) { "Q5_K_M" } elseif ($ramGb -ge 24) { "IQ4_XS" } else { "IQ2_M" } }
         $newDir = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$targetQ"
         New-Item -ItemType Directory -Force -Path $newDir | Out-Null
         $fn = "Muse-Glimmer-1.5-30B-Uncensored-$targetQ.gguf"
         $fp = Join-Path $newDir $fn
-        if (-not (Test-Path $fp)) {
-          Write-Host "Downloading $fn..."
-          & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $fp "$hf/$MuseRepo/resolve/main/$fn"
-        }
+        $hf = Select-FastestHfEndpoint "$MuseRepo/resolve/main/$fn"
+        Write-Host "Ensuring $fn from $hf..."
+        Invoke-FastDownload "$hf/$MuseRepo/resolve/main/$fn" $fp
         $mm = ""
         if ($wantVision) {
           $mq = if ($ramGb -lt 24) { "F16" } else { "BF16" }
           $mn = "mmproj-Muse-Glimmer-1.5-30B-Uncensored-$mq.gguf"
           $mm = Join-Path $newDir $mn
-          if (-not (Test-Path $mm)) {
-            Write-Host "Downloading $mn..."
-            & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $mm "$hf/$MuseRepo/resolve/main/$mn"
-          }
+          Write-Host "Ensuring $mn from $hf..."
+          Invoke-FastDownload "$hf/$MuseRepo/resolve/main/$mn" $mm
         }
         Set-ConfigKv "MODEL" "muse-glimmer"
         Set-ConfigKv "QUANT" $targetQ
@@ -351,13 +372,12 @@ function Cmd-Model($subArgs) {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" } }
         $newDir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$targetQ"
         New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        $hf = Select-FastestHfEndpoint "$Qwen4Repo/resolve/main/$targetQ/Qwen4-35B-A3B-$targetQ-00001-of-00002.gguf"
         foreach ($idx in @("00001", "00002")) {
           $sn = "Qwen4-35B-A3B-$targetQ-$idx-of-00002.gguf"
           $sp = Join-Path $newDir $sn
-          if (-not (Test-Path $sp)) {
-            Write-Host "Downloading $sn..."
-            & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $sp "$hf/$Qwen4Repo/resolve/main/$targetQ/$sn"
-          }
+          Write-Host "Ensuring $sn from $hf..."
+          Invoke-FastDownload "$hf/$Qwen4Repo/resolve/main/$targetQ/$sn" $sp
         }
         Set-ConfigKv "MODEL" "qwen4"
         Set-ConfigKv "QUANT" $targetQ

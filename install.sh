@@ -27,7 +27,7 @@ set -euo pipefail
 #   NO_START=1                    (install & download only, do not start server)
 
 REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/alicangnll/qwen4-mac/main}"
-HF_ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT="${HF_ENDPOINT:-}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 MUSE_HF_REPO="AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
@@ -767,57 +767,129 @@ else
   ok "cloudflared already installed ($(cloudflared --version 2>&1 | head -n 1))"
 fi
 
-# 6. Download GGUF model file(s) (resumable)
+# 6. Auto-select fastest HuggingFace mirror & download GGUF model file(s) (resumable, aria2c-accelerated when available)
+select_fastest_hf_endpoint() {
+  local rel_path="$1"
+  if [ -n "${HF_ENDPOINT:-}" ]; then
+    echo "${HF_ENDPOINT%/}"
+    return 0
+  fi
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  local eps=("https://huggingface.co" "https://hf-mirror.com")
+  local pids=() i=0 ep
+  for ep in "${eps[@]}"; do
+    (
+      local res code spd
+      res="$(curl -fsSL -r 0-1048575 --connect-timeout 3 --max-time 6 -o /dev/null -w "%{http_code} %{speed_download}" "${ep}/${rel_path}" 2>/dev/null || echo "000 0")"
+      code="${res%% *}"
+      spd="${res##* }"
+      spd="${spd%%.*}"
+      case "$code" in
+        200|206) echo "${spd:-0} ${ep}" > "${tmpdir}/${i}.out" ;;
+        *) echo "0 ${ep}" > "${tmpdir}/${i}.out" ;;
+      esac
+    ) &
+    pids+=($!)
+    i=$((i + 1))
+  done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+
+  local best_ep="https://huggingface.co" best_spd=-1 summary="" spd_val ep_val mbps f
+  for f in "${tmpdir}"/*.out; do
+    [ -f "$f" ] || continue
+    read -r spd_val ep_val < "$f" || continue
+    spd_val="${spd_val:-0}"
+    mbps=$(awk "BEGIN {printf \"%.2f\", ${spd_val}/1048576}")
+    summary="${summary}${summary:+, }${ep_val#https://}: ${mbps} MB/s"
+    if [ "$spd_val" -gt "$best_spd" ]; then
+      best_spd="$spd_val"
+      best_ep="$ep_val"
+    fi
+  done
+  rm -rf "$tmpdir"
+  ok "Auto-selected fastest mirror: ${best_ep} (${summary})" >&2
+  echo "$best_ep"
+}
+
+download_resumable() {
+  local url="$1" dest="$2" quiet="${3:-0}"
+  mkdir -p "$(dirname "$dest")"
+  if [ -f "$dest" ] && [ ! -f "${dest}.aria2" ]; then
+    local local_sz remote_sz
+    local_sz=$(stat -f%z "$dest" 2>/dev/null || stat -c%s "$dest" 2>/dev/null || echo 0)
+    remote_sz=$(curl -fsIL --connect-timeout 4 --max-time 8 "$url" 2>/dev/null | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); cl=$2} END{print cl+0}')
+    if [ "${remote_sz:-0}" -gt 0 ] && [ "${local_sz:-0}" -ge "${remote_sz:-0}" ]; then
+      return 0
+    fi
+    if [ "$quiet" -eq 1 ]; then
+      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+    else
+      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+    fi
+    return $?
+  fi
+
+  if command -v aria2c >/dev/null 2>&1; then
+    aria2c -c -x 16 -s 16 --min-split-size=4M --file-allocation=none \
+      --auto-file-renaming=false --allow-overwrite=true \
+      --console-log-level=warn --summary-interval=5 \
+      -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
+  else
+    if [ "$quiet" -eq 1 ]; then
+      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+    else
+      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+    fi
+  fi
+}
+
 mkdir -p "$MODEL_DIR"
 if [ "$MODEL" = "muse-glimmer" ]; then
+  HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
   URL_MODEL="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}"
   say "Downloading ${MODEL_DISPLAY} ${QUANT} from ${HF_ENDPOINT} (resumable)..."
   echo "  Destination: ${MODEL_FILE_PATH}"
-  echo "  Tip: if HuggingFace is slow in your region, stop (Ctrl+C) and re-run with:"
-  echo "       curl -fsSL ${REPO_RAW}/install.sh | MODEL=muse-glimmer HF_ENDPOINT=https://hf-mirror.com bash"
-  echo ""
-  curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$MODEL_FILE_PATH" "$URL_MODEL" \
+  download_resumable "$URL_MODEL" "$MODEL_FILE_PATH" 0 \
     || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
   ok "Model ready: $(du -h "$MODEL_FILE_PATH" | cut -f1)"
 
   if [ -n "$MMPROJ_FILE" ]; then
     URL_MMPROJ="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MMPROJ_NAME}"
     say "Downloading Muse-Glimmer vision projector (${MMPROJ_QUANT}, ~3.85 GB)..."
-    curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$MMPROJ_FILE" "$URL_MMPROJ" \
+    download_resumable "$URL_MMPROJ" "$MMPROJ_FILE" 0 \
       || die "Vision projector download interrupted. Re-run to resume."
     ok "Vision projector ready: $(du -h "$MMPROJ_FILE" | cut -f1)"
   fi
 else
+  HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}")"
   URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
   URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD2_NAME}"
 
-  say "Downloading Qwen4-35B-A3B ${QUANT} from ${HF_ENDPOINT} (resumable, 2 shards in parallel)..."
+  say "Downloading Qwen4-35B-A3B ${QUANT} from ${HF_ENDPOINT} (resumable)..."
   echo "  Destination: ${MODEL_DIR}"
-  echo "  Tip: if HuggingFace is slow in your region, stop (Ctrl+C) and re-run with:"
-  echo "       curl -fsSL ${REPO_RAW}/install.sh | HF_ENDPOINT=https://hf-mirror.com bash"
-  echo ""
-
-  curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$SHARD1_PATH" "$URL1" &
-  PID1=$!
-  curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$SHARD2_PATH" "$URL2" &
-  PID2=$!
-
-  FAIL=0
-  wait "$PID1" || FAIL=1
-  wait "$PID2" || FAIL=1
-  [ "$FAIL" -eq 0 ] || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
+  if command -v aria2c >/dev/null 2>&1; then
+    download_resumable "$URL1" "$SHARD1_PATH" 0 || die "Download interrupted. Re-run to resume."
+    download_resumable "$URL2" "$SHARD2_PATH" 0 || die "Download interrupted. Re-run to resume."
+  else
+    download_resumable "$URL1" "$SHARD1_PATH" 0 &
+    PID1=$!
+    download_resumable "$URL2" "$SHARD2_PATH" 1 &
+    PID2=$!
+    FAIL=0
+    wait "$PID1" || FAIL=1
+    wait "$PID2" || FAIL=1
+    [ "$FAIL" -eq 0 ] || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
+  fi
 
   ok "Shard 1 ready: $(du -h "$SHARD1_PATH" | cut -f1)"
   ok "Shard 2 ready (Engram table): $(du -h "$SHARD2_PATH" | cut -f1)"
 
   if [ "$UNCENSORED" = "on" ]; then
     LORA_DEST="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
-    if [ ! -f "$LORA_DEST" ]; then
-      mkdir -p "$(dirname "$LORA_DEST")"
-      say "Downloading Heretic-v3 Uncensored LoRA (~190 MB)..."
-      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$LORA_DEST" "${HF_ENDPOINT}/${HERETIC_LORA_REL}" \
-        || die "LoRA download interrupted. Re-run to resume."
-    fi
+    say "Ensuring Heretic-v3 Uncensored LoRA (~190 MB)..."
+    download_resumable "${HF_ENDPOINT}/${HERETIC_LORA_REL}" "$LORA_DEST" 0 \
+      || die "LoRA download interrupted. Re-run to resume."
     ok "Heretic-v3 Uncensored LoRA ready: $(du -h "$LORA_DEST" | cut -f1)"
   fi
 fi
@@ -830,9 +902,8 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
     _BOTH_MG_NAME="Muse-Glimmer-1.5-30B-Uncensored-${_BOTH_MG_Q}.gguf"
     _BOTH_MG_PATH="${_BOTH_MG_DIR}/${_BOTH_MG_NAME}"
     mkdir -p "$_BOTH_MG_DIR"
-    say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored (${_BOTH_MG_Q})..."
-    curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$_BOTH_MG_PATH" \
-      "${HF_ENDPOINT}/${MUSE_HF_REPO}/resolve/main/${_BOTH_MG_NAME}" \
+    say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored (${_BOTH_MG_Q}) from ${HF_ENDPOINT}..."
+    download_resumable "${HF_ENDPOINT}/${MUSE_HF_REPO}/resolve/main/${_BOTH_MG_NAME}" "$_BOTH_MG_PATH" 0 \
       || die "Companion model download interrupted. Re-run to resume."
     ok "Companion model ready: $(du -h "$_BOTH_MG_PATH" | cut -f1)"
   else
@@ -841,17 +912,20 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
     _BOTH_S1="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00001-of-00002.gguf"
     _BOTH_S2="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00002-of-00002.gguf"
     mkdir -p "$_BOTH_Q4_DIR"
-    say "Downloading companion model Qwen4-35B-A3B (${_BOTH_Q4_Q}, 2 shards in parallel)..."
-    curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "${_BOTH_Q4_DIR}/${_BOTH_S1}" \
-      "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" &
-    _BP1=$!
-    curl -fL -C - --retry 5 --retry-delay 3 -sS -o "${_BOTH_Q4_DIR}/${_BOTH_S2}" \
-      "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" &
-    _BP2=$!
-    _BFAIL=0
-    wait "$_BP1" || _BFAIL=1
-    wait "$_BP2" || _BFAIL=1
-    [ "$_BFAIL" -eq 0 ] || die "Companion model download interrupted. Re-run to resume."
+    say "Downloading companion model Qwen4-35B-A3B (${_BOTH_Q4_Q}) from ${HF_ENDPOINT}..."
+    if command -v aria2c >/dev/null 2>&1; then
+      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 || die "Companion download interrupted."
+      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 0 || die "Companion download interrupted."
+    else
+      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 &
+      _BP1=$!
+      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 1 &
+      _BP2=$!
+      _BFAIL=0
+      wait "$_BP1" || _BFAIL=1
+      wait "$_BP2" || _BFAIL=1
+      [ "$_BFAIL" -eq 0 ] || die "Companion model download interrupted. Re-run to resume."
+    fi
     ok "Companion model ready: ${_BOTH_Q4_DIR}"
   fi
   ok "Both models installed! Gateway exposes both in /v1/models and auto-switches on demand (1 in RAM at a time)."

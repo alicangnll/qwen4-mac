@@ -22,7 +22,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $RepoRaw       = if ($env:REPO_RAW) { $env:REPO_RAW.TrimEnd('/') } else { "https://raw.githubusercontent.com/alicangnll/qwen4-mac/main" }
-$HfEndpoint    = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
+$HfEndpoint    = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "" }
 $Qwen4Repo     = "unsloth/Qwen4-35B-A3B-GGUF"
 $MuseRepo      = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
 $HereticRel    = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
@@ -436,10 +436,38 @@ if (-not (Test-LlamaSupportsLazy $LlamaExe)) {
 }
 Ok "llama-server ready: $LlamaExe"
 
-# 4. Download GGUF model files (resumable via Windows built-in curl.exe)
+# 4. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable via aria2c or curl.exe)
+function Select-FastestHfEndpoint([string]$RelPath) {
+  if ($HfEndpoint) { return $HfEndpoint }
+  $cands = @("https://huggingface.co", "https://hf-mirror.com")
+  $bestEp = "https://huggingface.co"; $bestSpd = -1.0; $parts = @()
+  foreach ($ep in $cands) {
+    $res = (& curl.exe -fsSL -r 0-1048575 --connect-timeout 3 --max-time 6 -o NUL -w "%{http_code} %{speed_download}" "$ep/$RelPath" 2>$null)
+    $code = "000"; $spd = 0.0
+    if ($res -match '^(\d+)\s+([0-9.]+)') { $code = $Matches[1]; $spd = [double]$Matches[2] }
+    if ($code -notin @("200", "206")) { $spd = 0.0 }
+    $parts += ("{0}: {1:N2} MB/s" -f ($ep -replace '^https://',''), ($spd / 1MB))
+    if ($spd -gt $bestSpd) { $bestSpd = $spd; $bestEp = $ep }
+  }
+  Ok ("Auto-selected fastest mirror: $bestEp (" + ($parts -join ", ") + ")")
+  return $bestEp
+}
+
 function Invoke-ResumableDownload([string]$Url, [string]$Dest) {
+  $aria = Get-Command aria2c.exe -ErrorAction SilentlyContinue
+  if ($aria -and (-not (Test-Path $Dest) -or (Test-Path "$Dest.aria2"))) {
+    & $aria.Source -c -x 16 -s 16 --min-split-size=4M --file-allocation=none --auto-file-renaming=false --allow-overwrite=true --console-log-level=warn --summary-interval=5 -d (Split-Path $Dest) -o (Split-Path $Dest -Leaf) $Url
+    if ($LASTEXITCODE -ne 0) { Die "Download interrupted for $Dest. Re-run the installer to resume." }
+    return
+  }
   & curl.exe -fL -C - --retry 5 --retry-delay 3 --progress-bar -o $Dest $Url
   if ($LASTEXITCODE -ne 0) { Die "Download interrupted for $Dest. Re-run the installer to resume." }
+}
+
+if ($ModelId -eq "muse-glimmer") {
+  $HfEndpoint = Select-FastestHfEndpoint "$MuseRepo/resolve/main/$ModelFname"
+} else {
+  $HfEndpoint = Select-FastestHfEndpoint "$Qwen4Repo/resolve/main/$QuantFinal/Qwen4-35B-A3B-$QuantFinal-00001-of-00002.gguf"
 }
 
 if ($ModelId -eq "muse-glimmer") {

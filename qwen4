@@ -267,15 +267,103 @@ resolve_threads() {
   fi
 }
 
-ensure_heretic_lora() {
-  if [ -f "$LORA_PATH" ]; then
+HF_SELECTED_ENDPOINT=""
+
+select_fastest_hf_endpoint() {
+  local rel_path="${1:-OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf}"
+  if [ -n "${HF_ENDPOINT:-}" ]; then
+    echo "${HF_ENDPOINT%/}"
     return 0
   fi
-  local hf_ep="${HF_ENDPOINT:-https://huggingface.co}"
-  hf_ep="${hf_ep%/}"
+  if [ -n "$HF_SELECTED_ENDPOINT" ]; then
+    echo "$HF_SELECTED_ENDPOINT"
+    return 0
+  fi
+
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  local eps=("https://huggingface.co" "https://hf-mirror.com")
+  local pids=() i=0 ep
+  for ep in "${eps[@]}"; do
+    (
+      local res code spd
+      res="$(curl -fsSL -r 0-1048575 --connect-timeout 3 --max-time 6 -o /dev/null -w "%{http_code} %{speed_download}" "${ep}/${rel_path}" 2>/dev/null || echo "000 0")"
+      code="${res%% *}"
+      spd="${res##* }"
+      spd="${spd%%.*}"
+      case "$code" in
+        200|206) echo "${spd:-0} ${ep}" > "${tmpdir}/${i}.out" ;;
+        *) echo "0 ${ep}" > "${tmpdir}/${i}.out" ;;
+      esac
+    ) &
+    pids+=($!)
+    i=$((i + 1))
+  done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+
+  local best_ep="https://huggingface.co" best_spd=-1 summary="" line spd_val ep_val mbps
+  for f in "${tmpdir}"/*.out; do
+    [ -f "$f" ] || continue
+    read -r spd_val ep_val < "$f" || continue
+    spd_val="${spd_val:-0}"
+    mbps=$(awk "BEGIN {printf \"%.2f\", ${spd_val}/1048576}")
+    summary="${summary}${summary:+, }${ep_val#https://}: ${mbps} MB/s"
+    if [ "$spd_val" -gt "$best_spd" ]; then
+      best_spd="$spd_val"
+      best_ep="$ep_val"
+    fi
+  done
+  rm -rf "$tmpdir"
+
+  HF_SELECTED_ENDPOINT="$best_ep"
+  echo "Auto-selected fastest mirror: ${best_ep} (${summary})" >&2
+  echo "$best_ep"
+}
+
+download_resumable() {
+  local url="$1" dest="$2" quiet="${3:-0}"
+  mkdir -p "$(dirname "$dest")"
+  if [ -f "$dest" ] && [ ! -f "${dest}.aria2" ]; then
+    local local_sz remote_sz
+    local_sz=$(stat -f%z "$dest" 2>/dev/null || stat -c%s "$dest" 2>/dev/null || echo 0)
+    remote_sz=$(curl -fsIL --connect-timeout 4 --max-time 8 "$url" 2>/dev/null | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); cl=$2} END{print cl+0}')
+    if [ "${remote_sz:-0}" -gt 0 ] && [ "${local_sz:-0}" -ge "${remote_sz:-0}" ]; then
+      return 0
+    fi
+    # Resume existing partial curl file safely via curl -C -
+    if [ "$quiet" -eq 1 ]; then
+      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+    else
+      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+    fi
+    return $?
+  fi
+
+  if command -v aria2c >/dev/null 2>&1; then
+    local ddir dbase
+    ddir="$(dirname "$dest")"
+    dbase="$(basename "$dest")"
+    aria2c -c -x 16 -s 16 --min-split-size=4M --file-allocation=none \
+      --auto-file-renaming=false --allow-overwrite=true \
+      --console-log-level=warn --summary-interval=5 \
+      -d "$ddir" -o "$dbase" "$url"
+  else
+    if [ "$quiet" -eq 1 ]; then
+      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+    else
+      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+    fi
+  fi
+}
+
+ensure_heretic_lora() {
+  local hf_ep
+  hf_ep="$(select_fastest_hf_endpoint "$HERETIC_LORA_REL")"
   mkdir -p "$(dirname "$LORA_PATH")"
-  echo "Downloading Heretic-v3 Uncensored LoRA (~190 MB) to ${LORA_PATH} ..."
-  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LORA_PATH" "${hf_ep}/${HERETIC_LORA_REL}"
+  if [ ! -f "$LORA_PATH" ] || [ -f "${LORA_PATH}.aria2" ]; then
+    echo "Downloading Heretic-v3 Uncensored LoRA (~190 MB) from ${hf_ep} to ${LORA_PATH} ..."
+  fi
+  download_resumable "${hf_ep}/${HERETIC_LORA_REL}" "$LORA_PATH" 0
 }
 
 is_running() {
@@ -2588,8 +2676,7 @@ cmd_model() {
         [ -z "$target_quant" ] && target_quant="$(default_quant_for_model "$target_model")"
       fi
 
-      local hf_ep="${HF_ENDPOINT:-https://huggingface.co}"
-      hf_ep="${hf_ep%/}"
+      local hf_ep=""
       local new_dir new_file new_mmproj="" new_alias new_mtp new_mtp_max new_lazy new_unc
 
       if [ "$target_model" = "muse-glimmer" ]; then
@@ -2610,20 +2697,15 @@ cmd_model() {
         new_lazy="off"
         new_unc="baked"
         mkdir -p "$new_dir"
-        if [ ! -f "$new_file" ]; then
-          echo "Downloading Muse-Glimmer-1.5-30B-Uncensored ${target_quant} from ${hf_ep} (resumable)..."
-          curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$new_file" \
-            "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${fname}"
-        fi
+        hf_ep="$(select_fastest_hf_endpoint "${MUSE_HF_REPO}/resolve/main/${fname}")"
+        echo "Ensuring Muse-Glimmer-1.5-30B-Uncensored ${target_quant} from ${hf_ep}..."
+        download_resumable "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${fname}" "$new_file" 0
         if [ "$want_vision" -eq 1 ]; then
           case "$mmproj_q" in BF16|F16) ;; *) echo "Error: --mmproj-quant must be BF16 or F16" >&2; exit 1 ;; esac
           local mname="mmproj-Muse-Glimmer-1.5-30B-Uncensored-${mmproj_q}.gguf"
           new_mmproj="${new_dir}/${mname}"
-          if [ ! -f "$new_mmproj" ]; then
-            echo "Downloading Muse-Glimmer vision projector (${mmproj_q}, ~3.85 GB)..."
-            curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$new_mmproj" \
-              "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${mname}"
-          fi
+          echo "Ensuring Muse-Glimmer vision projector (${mmproj_q}, ~3.85 GB) from ${hf_ep}..."
+          download_resumable "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${mname}" "$new_mmproj" 0
         fi
       else
         new_dir="${HOME}/models/Qwen4-35B-A3B-${target_quant}"
@@ -2637,13 +2719,15 @@ cmd_model() {
         new_lazy="on"
         new_unc="off"
         mkdir -p "$new_dir"
-        if [ ! -f "$p1" ] || [ ! -f "$p2" ]; then
-          echo "Downloading Qwen4-35B-A3B ${target_quant} from ${hf_ep} (resumable, 2 shards in parallel)..."
-          curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$p1" \
-            "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}" &
+        hf_ep="$(select_fastest_hf_endpoint "${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}")"
+        echo "Ensuring Qwen4-35B-A3B ${target_quant} from ${hf_ep} (resumable)..."
+        if command -v aria2c >/dev/null 2>&1; then
+          download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}" "$p1" 0
+          download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s2}" "$p2" 0
+        else
+          download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}" "$p1" 0 &
           local dpid1=$!
-          curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$p2" \
-            "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s2}" &
+          download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s2}" "$p2" 1 &
           local dpid2=$!
           local dfail=0
           wait "$dpid1" || dfail=1
