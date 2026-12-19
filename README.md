@@ -10,6 +10,15 @@ Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB u
 
 ## One-Line Install & Start (macOS, Linux & Windows)
 
+### Homebrew (macOS, Apple Silicon)
+```bash
+brew install alicangnll/tap/qwen4
+qwen4 start   # first run downloads the TurboQuant+ engine + model weights (~12-23 GB)
+```
+The formula installs the ~160 KB `qwen4` launcher; the engine, GGUF weights and
+config are bootstrapped on first run (models live in `~/.local/share/qwen4`,
+config in `~/.config/qwen4`). Update with `brew upgrade qwen4`.
+
 ### macOS & Linux
 ```bash
 # First run: opens native GUI picker (macOS osascript / Linux zenity|kdialog; terminal menu over SSH)
