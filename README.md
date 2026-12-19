@@ -12,22 +12,33 @@ Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB u
 
 ### macOS & Linux
 ```bash
-# Opens a native GUI picker (macOS osascript / Linux zenity or kdialog; terminal menu over SSH)
+# First run: opens native GUI picker (macOS osascript / Linux zenity|kdialog; terminal menu over SSH)
+# and remembers your choice in ~/.config/qwen4-mac/installer.env for future runs
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 
-# Skip GUI picker and install a specific model directly:
-curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=qwen4 bash
+# Change your remembered model choice anytime with --change (or CHANGE=1):
+./install.sh --change
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
+
+# Or pass a model directly (qwen4 | muse-glimmer | both):
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
 
 ### Windows (PowerShell 5.1 / 7 — Native GUI + CUDA / Vulkan / CPU)
 ```powershell
-# Opens a native Windows GUI picker, downloads llama.cpp + model, and installs `qwen4` CLI
+# First run: opens native Windows GUI picker and remembers your choice in %USERPROFILE%\.config\qwen4-mac\installer.env
 irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# Skip GUI picker and install Muse-Glimmer directly:
-$env:MODEL="muse-glimmer"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+# Change your remembered model choice anytime with -Change (or $env:CHANGE="1"):
+.\install.ps1 -Change
+$env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# Or install directly (qwen4 | muse-glimmer | both):
+$env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
+
+> **Both Models (`MODEL=both`) on 16 GB Machines:** Both models are downloaded to disk, `/v1/models` exposes **both** `qwen4-35b-a3b` and `muse-glimmer-1.5-30b-uncensored`, and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
 
 If Hugging Face is slow in your region, pass a mirror via `HF_ENDPOINT` (resumable downloads):
 

@@ -33,6 +33,7 @@ QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 MUSE_HF_REPO="AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
+INSTALLER_PREF_FILE="${HOME}/.config/qwen4-mac/installer.env"
 
 say()  { printf "\033[1;36m==>\033[0m %s\n" "$*"; }
 ok()   { printf "\033[1;32m  ✓\033[0m %s\n" "$*"; }
@@ -45,22 +46,28 @@ normalize_model() {
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
     muse-glimmer|muse|glimmer|muse-glimmer-1.5|muse-glimmer-1.5-30b|muse-glimmer-uncensored|muse-glimmer-1.5-30b-uncensored) echo "muse-glimmer" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, muse-glimmer" ;;
+    both|all) echo "both" ;;
+    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, muse-glimmer, both" ;;
   esac
 }
 
 MODEL_EXPLICIT=0
+FORCE_CHANGE="${CHANGE:-0}"
 if [ -n "${MODEL:-}" ] && [ "${MODEL}" != "choose" ]; then
   MODEL_EXPLICIT=1
+elif [ "${MODEL:-}" = "choose" ]; then
+  FORCE_CHANGE=1
 fi
 NO_GUI="${NO_GUI:-0}"
 YES="${YES:-0}"
+INSTALL_BOTH=0
 
-# Optional CLI flags: --model <qwen4|muse-glimmer>, --choose, --no-gui, --yes
+# Optional CLI flags: --model <qwen4|muse-glimmer|both>, --change/--reconfigure/--choose, --no-gui, --yes
 while [ $# -gt 0 ]; do
   case "$1" in
     --model|-m) MODEL="${2:-}"; MODEL_EXPLICIT=1; shift ;;
-    --choose|--interactive|--gui) MODEL="choose"; MODEL_EXPLICIT=0 ;;
+    --both) MODEL="both"; MODEL_EXPLICIT=1 ;;
+    --change|--reconfigure|--choose|--interactive|--gui) MODEL="choose"; MODEL_EXPLICIT=0; FORCE_CHANGE=1 ;;
     --no-gui) NO_GUI=1 ;;
     -y|--yes) YES=1; NO_GUI=1 ;;
     *) die "Unknown installer argument: $1" ;;
@@ -242,10 +249,11 @@ Choose what you want to install:"
   local opt2="2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
   local opt3="3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ}, ${_mg_ctx_lbl})"
   local opt4="4) Muse-Glimmer-1.5-30B-Uncensored + Vision (${_MG_Q} + 3.85 GB mmproj)"
-  local opt5="5) Custom — Pick model & quantization manually..."
+  local opt5="5) Both Models — Qwen4 + Muse-Glimmer (auto-switch via /v1 API, 1 in RAM)"
+  local opt6="6) Custom — Pick model & quantization manually..."
 
   local sel
-  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" 2>/dev/null || echo "__GUI_ERR__")"
+  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" 2>/dev/null || echo "__GUI_ERR__")"
   if [ "$sel" = "__GUI_ERR__" ] || [ -z "$sel" ]; then
     return 1
   fi
@@ -255,11 +263,12 @@ Choose what you want to install:"
   fi
 
   case "$sel" in
-    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}" ;;
-    "2)"*) MODEL="qwen4"; UNCENSORED="on" ;;
-    "3)"*) MODEL="muse-glimmer"; VISION="${VISION:-off}" ;;
+    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off" ;;
+    "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off" ;;
+    "3)"*) MODEL="muse-glimmer"; VISION="off" ;;
     "4)"*) MODEL="muse-glimmer"; VISION="on" ;;
-    "5)"*)
+    "5)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="${VISION:-off}" ;;
+    "6)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
         "Qwen4-35B-A3B (35B MoE / 3B active, fastest on Mac)" \
@@ -315,7 +324,8 @@ run_tui_picker() {
   echo "  2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
   echo "  3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ})"
   echo "  4) Muse-Glimmer-1.5-30B-Uncensored + Vision (${_MG_Q} + 3.85 GB mmproj)"
-  printf "Select [1-4] (default 1, q to cancel): "
+  echo "  5) Both Models — Qwen4 + Muse-Glimmer (auto-switch via /v1 API, 1 in RAM)"
+  printf "Select [1-5] (default 1, q to cancel): "
   local _choice=""
   read -r _choice </dev/tty || _choice="1"
   case "${_choice:-1}" in
@@ -323,11 +333,27 @@ run_tui_picker() {
     2) MODEL="qwen4"; UNCENSORED="on" ;;
     3|muse|muse-glimmer|glimmer) MODEL="muse-glimmer"; VISION="off" ;;
     4) MODEL="muse-glimmer"; VISION="on" ;;
+    5|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
     *) MODEL="qwen4" ;;
   esac
 }
 
-if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$YES" != "1" ]; then
+# Load remembered installer choice unless user explicitly passed --change / --model
+USED_REMEMBERED=0
+if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$FORCE_CHANGE" != "1" ] && [ -f "$INSTALLER_PREF_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$INSTALLER_PREF_FILE"
+  if [ -n "${SAVED_INSTALL_MODE:-}" ]; then
+    MODEL="$SAVED_INSTALL_MODE"
+    [ -z "${QUANT:-}" ] && [ -n "${SAVED_QUANT:-}" ] && QUANT="$SAVED_QUANT"
+    [ -z "${UNCENSORED:-}" ] && [ -n "${SAVED_UNCENSORED:-}" ] && UNCENSORED="$SAVED_UNCENSORED"
+    [ -z "${VISION:-}" ] && [ -n "${SAVED_VISION:-}" ] && VISION="$SAVED_VISION"
+    USED_REMEMBERED=1
+    ok "Using remembered choice: ${SAVED_INSTALL_MODE}${SAVED_QUANT:+ (${SAVED_QUANT})} (pass --change or CHANGE=1 to pick again)"
+  fi
+fi
+
+if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$USED_REMEMBERED" -eq 0 ] && [ "$YES" != "1" ]; then
   if gui_available; then
     say "Opening graphical model selector..."
     if ! run_gui_picker; then
@@ -344,7 +370,24 @@ if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$YES" != "1" ]; then
   fi
 fi
 
-MODEL="$(normalize_model "${MODEL:-qwen4}")"
+INSTALL_MODE="$(normalize_model "${MODEL:-qwen4}")"
+if [ "$INSTALL_MODE" = "both" ]; then
+  INSTALL_BOTH=1
+  MODEL="$(normalize_model "${DEFAULT_MODEL:-qwen4}")"
+  [ "$MODEL" = "both" ] && MODEL="qwen4"
+else
+  MODEL="$INSTALL_MODE"
+fi
+
+# Remember choice for future runs (override anytime with --change or --model <name>)
+mkdir -p "$(dirname "$INSTALLER_PREF_FILE")"
+cat > "$INSTALLER_PREF_FILE" <<EOF
+SAVED_INSTALL_MODE="${INSTALL_MODE}"
+SAVED_QUANT="${QUANT:-}"
+SAVED_UNCENSORED="${UNCENSORED:-off}"
+SAVED_VISION="${VISION:-off}"
+EOF
+chmod 600 "$INSTALLER_PREF_FILE"
 
 # 2. macOS only: Unlock Metal wired memory on 16 GB Macs for full GPU offload (-ngl 99)
 WIRED_MB=0
@@ -777,6 +820,41 @@ else
     fi
     ok "Heretic-v3 Uncensored LoRA ready: $(du -h "$LORA_DEST" | cut -f1)"
   fi
+fi
+
+# 6b. If user chose "Both Models", also download the companion model for instant /v1 auto-switching
+if [ "$INSTALL_BOTH" -eq 1 ]; then
+  if [ "$MODEL" = "qwen4" ]; then
+    _BOTH_MG_Q="${QUANT_MUSE:-$_MG_Q}"
+    _BOTH_MG_DIR="${HOME}/models/Muse-Glimmer-1.5-30B-Uncensored-${_BOTH_MG_Q}"
+    _BOTH_MG_NAME="Muse-Glimmer-1.5-30B-Uncensored-${_BOTH_MG_Q}.gguf"
+    _BOTH_MG_PATH="${_BOTH_MG_DIR}/${_BOTH_MG_NAME}"
+    mkdir -p "$_BOTH_MG_DIR"
+    say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored (${_BOTH_MG_Q})..."
+    curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$_BOTH_MG_PATH" \
+      "${HF_ENDPOINT}/${MUSE_HF_REPO}/resolve/main/${_BOTH_MG_NAME}" \
+      || die "Companion model download interrupted. Re-run to resume."
+    ok "Companion model ready: $(du -h "$_BOTH_MG_PATH" | cut -f1)"
+  else
+    _BOTH_Q4_Q="${QUANT_QWEN4:-$_Q4_Q}"
+    _BOTH_Q4_DIR="${HOME}/models/Qwen4-35B-A3B-${_BOTH_Q4_Q}"
+    _BOTH_S1="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00001-of-00002.gguf"
+    _BOTH_S2="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00002-of-00002.gguf"
+    mkdir -p "$_BOTH_Q4_DIR"
+    say "Downloading companion model Qwen4-35B-A3B (${_BOTH_Q4_Q}, 2 shards in parallel)..."
+    curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "${_BOTH_Q4_DIR}/${_BOTH_S1}" \
+      "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" &
+    _BP1=$!
+    curl -fL -C - --retry 5 --retry-delay 3 -sS -o "${_BOTH_Q4_DIR}/${_BOTH_S2}" \
+      "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" &
+    _BP2=$!
+    _BFAIL=0
+    wait "$_BP1" || _BFAIL=1
+    wait "$_BP2" || _BFAIL=1
+    [ "$_BFAIL" -eq 0 ] || die "Companion model download interrupted. Re-run to resume."
+    ok "Companion model ready: ${_BOTH_Q4_DIR}"
+  fi
+  ok "Both models installed! Gateway exposes both in /v1/models and auto-switches on demand (1 in RAM at a time)."
 fi
 
 # 7. Install qwen4 helper CLI and save config

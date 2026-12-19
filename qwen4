@@ -756,6 +756,60 @@ apply_start_overrides() {
   if [ -n "${QWEN4_INTERNAL_KEY:-}" ]; then
     INTERNAL_API_KEY="$QWEN4_INTERNAL_KEY"
   fi
+  if [ -n "${QWEN4_OVERRIDE_MODEL:-}" ]; then
+    local ov_m
+    if ov_m=$(normalize_model_id "$QWEN4_OVERRIDE_MODEL" 2>/dev/null) && [ "$ov_m" != "$MODEL" ]; then
+      MODEL="$ov_m"
+      MODEL_DIR=""
+      MODEL_FILE=""
+      MMPROJ_FILE=""
+      ALIAS=""
+      local _d _f _mem_gb
+      _mem_gb=$(total_ram_gb)
+      if [ "$MODEL" = "muse-glimmer" ]; then
+        MTP="off"
+        MTP_MAX="0"
+        LAZY_MODE="off"
+        UNCENSORED="baked"
+        for _d in "${HOME}/models"/Muse-Glimmer-1.5-30B-Uncensored-*; do
+          if [ -d "$_d" ]; then
+            QUANT="${_d##*/Muse-Glimmer-1.5-30B-Uncensored-}"
+            MODEL_DIR="$_d"
+            MODEL_FILE="${_d}/Muse-Glimmer-1.5-30B-Uncensored-${QUANT}.gguf"
+            for _f in "${_d}"/mmproj-Muse-Glimmer-1.5-30B-Uncensored-*.gguf; do
+              [ -f "$_f" ] && MMPROJ_FILE="$_f" && break
+            done
+            break
+          fi
+        done
+        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ]; then
+          BATCH_SIZE="1024"
+          UBATCH_SIZE="256"
+          KV_TYPE_K="q8_0"
+          KV_TYPE_V="q4_0"
+        fi
+      else
+        MTP="on"
+        [ "${MTP_MAX:-0}" -le 0 ] && MTP_MAX="3"
+        LAZY_MODE="on"
+        [ "${_mem_gb:-0}" -ge 48 ] && LAZY_MODE="off"
+        for _d in "${HOME}/models"/Qwen4-35B-A3B-*; do
+          if [ -d "$_d" ]; then
+            QUANT="${_d##*/Qwen4-35B-A3B-}"
+            MODEL_DIR="$_d"
+            break
+          fi
+        done
+        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ]; then
+          BATCH_SIZE=""
+          UBATCH_SIZE=""
+          KV_TYPE_K="q8_0"
+          KV_TYPE_V="q8_0"
+        fi
+      fi
+      refresh_model_vars
+    fi
+  fi
 }
 
 cmd_backend_exec() {
@@ -782,6 +836,7 @@ run_gateway_python() {
   QWEN4_STATE_FILE="$STATE_FILE" \
   QWEN4_LOG_FILE="$LOG_FILE" \
   QWEN4_WEBUI_CACHE_DIR="$WEBUI_CACHE_DIR" \
+  QWEN4_MODEL="$MODEL" \
   QWEN4_ALIAS="$ALIAS" \
   QWEN4_CONTEXT="$CONTEXT" \
   QWEN4_IDLE_UNLOAD="$(idle_unload_enabled && echo 1 || echo 0)" \
@@ -809,6 +864,7 @@ STATE_FILE = os.environ["QWEN4_STATE_FILE"]
 LOG_FILE = os.environ["QWEN4_LOG_FILE"]
 WEBUI_CACHE_DIR = os.environ["QWEN4_WEBUI_CACHE_DIR"]
 
+DEFAULT_MODEL = os.environ.get("QWEN4_MODEL", "qwen4") or "qwen4"
 ALIAS = os.environ.get("QWEN4_ALIAS", "qwen4-35b-a3b")
 CONTEXT = int(os.environ.get("QWEN4_CONTEXT", "81920") or "81920")
 IDLE_UNLOAD = os.environ.get("QWEN4_IDLE_UNLOAD", "1") == "1"
@@ -817,6 +873,7 @@ WAKE_TIMEOUT = max(10, int(os.environ.get("QWEN4_WAKE_TIMEOUT", "90") or "90"))
 KEEPALIVE_INTERVAL = max(5.0, float(os.environ.get("QWEN4_KEEPALIVE_INTERVAL", "15") or "15"))
 WEBUI_ENABLED = os.environ.get("QWEN4_WEBUI", "1") == "1"
 EAGER_START = os.environ.get("QWEN4_EAGER_START", "0") == "1"
+MODELS_ROOT = os.path.join(os.path.expanduser("~"), "models")
 
 os.makedirs(WEBUI_CACHE_DIR, exist_ok=True)
 os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
@@ -829,6 +886,7 @@ SESSION_TTL = 7 * 24 * 3600
 
 backend_proc = None
 backend_state = "sleeping"
+loaded_model = ""
 active_requests = 0
 last_activity = 0.0
 total_wakes = 0
@@ -836,6 +894,56 @@ sleep_requested = False
 wake_requested = False
 shutting_down = False
 lifecycle_lock = asyncio.Lock()
+
+def discover_installed_models():
+    """Return installed model entries available for on-demand auto-switching."""
+    items = []
+    seen = set()
+    has_q4 = False
+    has_mg = False
+    try:
+        if os.path.isdir(MODELS_ROOT):
+            for name in sorted(os.listdir(MODELS_ROOT)):
+                full = os.path.join(MODELS_ROOT, name)
+                if not os.path.isdir(full):
+                    continue
+                if name.startswith("Qwen4-35B-A3B-") and not has_q4:
+                    q = name[len("Qwen4-35B-A3B-"):]
+                    if os.path.isfile(os.path.join(full, f"Qwen4-35B-A3B-{q}-00001-of-00002.gguf")):
+                        has_q4 = True
+                elif name.startswith("Muse-Glimmer-1.5-30B-Uncensored-") and not has_mg:
+                    q = name[len("Muse-Glimmer-1.5-30B-Uncensored-"):]
+                    if os.path.isfile(os.path.join(full, f"Muse-Glimmer-1.5-30B-Uncensored-{q}.gguf")):
+                        has_mg = True
+    except OSError:
+        pass
+
+    def add_item(key, alias_id):
+        if key not in seen:
+            seen.add(key)
+            items.append({"key": key, "id": alias_id})
+
+    # Active/default model first
+    add_item(DEFAULT_MODEL, ALIAS)
+    if has_q4:
+        add_item("qwen4", ALIAS if DEFAULT_MODEL == "qwen4" else "qwen4-35b-a3b")
+    if has_mg:
+        add_item("muse-glimmer", ALIAS if DEFAULT_MODEL == "muse-glimmer" else "muse-glimmer-1.5-30b-uncensored")
+    return items
+
+def resolve_requested_model(req_model_name):
+    if not req_model_name or not isinstance(req_model_name, str):
+        return DEFAULT_MODEL
+    low = req_model_name.strip().lower()
+    installed = {m["key"]: m["id"] for m in discover_installed_models()}
+    if (low.startswith("muse") or low.startswith("glimmer")) and "muse-glimmer" in installed:
+        return "muse-glimmer"
+    if low.startswith("qwen4") and "qwen4" in installed:
+        return "qwen4"
+    for k, mid in installed.items():
+        if low == mid.lower():
+            return k
+    return DEFAULT_MODEL
 
 INFERENCE_PATHS = (
     "/v1/chat/completions",
@@ -870,6 +978,7 @@ def write_state():
     pid = backend_proc.pid if (backend_proc is not None and backend_proc.returncode is None) else None
     data = {
         "state": backend_state,
+        "loaded_model": loaded_model or DEFAULT_MODEL,
         "backend_pid": pid,
         "gateway_pid": os.getpid(),
         "active_requests": active_requests,
@@ -890,7 +999,7 @@ def write_state():
         pass
 
 def reload_config_from_disk():
-    global IDLE_UNLOAD, IDLE_TIMEOUT, WAKE_TIMEOUT, KEEPALIVE_INTERVAL, ALIAS, CONTEXT, WEBUI_ENABLED
+    global IDLE_UNLOAD, IDLE_TIMEOUT, WAKE_TIMEOUT, KEEPALIVE_INTERVAL, DEFAULT_MODEL, ALIAS, CONTEXT, WEBUI_ENABLED
     if not os.path.isfile(CONFIG_FILE):
         return
     kv = {}
@@ -919,6 +1028,8 @@ def reload_config_from_disk():
             KEEPALIVE_INTERVAL = max(5.0, float(kv["KEEPALIVE_INTERVAL"]))
         except ValueError:
             pass
+    if "MODEL" in kv and kv["MODEL"]:
+        DEFAULT_MODEL = kv["MODEL"]
     if "ALIAS" in kv and kv["ALIAS"]:
         ALIAS = kv["ALIAS"]
     if "CONTEXT" in kv and kv["CONTEXT"].isdigit():
@@ -962,7 +1073,7 @@ async def probe_backend_health(timeout=1.5):
             pass
 
 async def stop_backend(reason="idle"):
-    global backend_proc, backend_state, sleep_requested
+    global backend_proc, backend_state, loaded_model, sleep_requested
     sleep_requested = False
     if backend_proc is None:
         backend_state = "sleeping"
@@ -1000,6 +1111,7 @@ async def stop_backend(reason="idle"):
 
     backend_proc = None
     backend_state = "sleeping"
+    loaded_model = ""
     try:
         if os.path.exists(PID_FILE):
             os.remove(PID_FILE)
@@ -1008,14 +1120,19 @@ async def stop_backend(reason="idle"):
     write_state()
     log("llama-server unloaded — RAM released (sleeping).")
 
-async def ensure_backend_awake():
-    global backend_proc, backend_state, last_activity, total_wakes, sleep_requested
+async def ensure_backend_awake(desired_model=None):
+    global backend_proc, backend_state, loaded_model, last_activity, total_wakes, sleep_requested
+    target_model = desired_model or DEFAULT_MODEL
     async with lifecycle_lock:
         sleep_requested = False
         if backend_alive() and backend_state == "awake":
-            if await probe_backend_health(timeout=1.5):
-                return True
-            await stop_backend(reason="unhealthy")
+            if not loaded_model or loaded_model == target_model:
+                if await probe_backend_health(timeout=1.5):
+                    return True
+                await stop_backend(reason="unhealthy")
+            else:
+                log(f"Auto-switching backend model: {loaded_model} -> {target_model}")
+                await stop_backend(reason=f"switch-to-{target_model}")
 
         if backend_proc is not None and backend_proc.returncode is not None:
             backend_proc = None
@@ -1023,15 +1140,18 @@ async def ensure_backend_awake():
         backend_state = "waking"
         write_state()
         t0 = time.monotonic()
-        log("Waking llama-server on demand...")
+        log(f"Waking llama-server on demand (model={target_model})...")
 
         os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
         log_fp = open(LOG_FILE, "ab")
+        child_env = os.environ.copy()
+        child_env["QWEN4_OVERRIDE_MODEL"] = target_model
         try:
             backend_proc = await asyncio.create_subprocess_exec(
                 SELF_PATH, "_backend-exec",
                 stdout=log_fp,
                 stderr=log_fp,
+                env=child_env,
             )
         except Exception as e:
             log_fp.close()
@@ -1040,6 +1160,8 @@ async def ensure_backend_awake():
             log(f"Failed to spawn llama-server: {e}")
             return False
         log_fp.close()
+
+        loaded_model = target_model
 
         try:
             with open(PID_FILE, "w", encoding="utf-8") as f:
@@ -1421,15 +1543,23 @@ def synthetic_sleeping_response(path, accept_enc="", head_only=False):
             "webui": WEBUI_ENABLED,
         }, head_only=head_only)
     if path in ("/v1/models", "/models"):
-        return build_json_resp("HTTP/1.1 200 OK", {
-            "object": "list",
-            "data": [{
-                "id": ALIAS,
+        models_data = []
+        for m in discover_installed_models():
+            is_loaded = (backend_alive() and backend_state == "awake" and loaded_model == m["key"])
+            models_data.append({
+                "id": m["id"],
                 "object": "model",
                 "created": 1700000000,
                 "owned_by": "llamacpp",
-                "meta": {"state": backend_state, "on_demand": IDLE_UNLOAD},
-            }],
+                "meta": {
+                    "state": "awake" if is_loaded else "sleeping",
+                    "default": (m["key"] == DEFAULT_MODEL),
+                    "on_demand": IDLE_UNLOAD,
+                },
+            })
+        return build_json_resp("HTTP/1.1 200 OK", {
+            "object": "list",
+            "data": models_data,
         }, head_only=head_only)
     if path == "/slots":
         return build_json_resp("HTTP/1.1 200 OK", [{
@@ -1579,18 +1709,20 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
         c_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         await c_writer.drain()
 
-    # Drain POST body in parallel with waking llama-server (eliminates Cloudflare 30s Proxy Write Timeout)
-    body_task = asyncio.create_task(drain_request_body(c_reader, rest, headers_dict))
-    wake_task = asyncio.create_task(ensure_backend_awake())
-    body_bytes = await body_task
+    # Drain POST body first so we can inspect the requested model for on-demand multi-model switching
+    body_bytes = await drain_request_body(c_reader, rest, headers_dict)
 
     is_stream = False
+    desired_model = DEFAULT_MODEL
     try:
         parsed_body = json.loads(body_bytes.decode("utf-8", errors="replace"))
         if isinstance(parsed_body, dict):
             is_stream = bool(parsed_body.get("stream", False))
+            desired_model = resolve_requested_model(parsed_body.get("model", ""))
     except Exception:
         pass
+
+    wake_task = asyncio.create_task(ensure_backend_awake(desired_model))
 
     committed = False
     # SSE comment ": keepalive\n\n" for streaming; RFC 8259 leading whitespace " " for non-streaming JSON
@@ -1857,6 +1989,14 @@ async def handle_client(c_reader, c_writer):
         accept_enc = headers_dict.get("accept-encoding", "")
         idle_safe = is_idle_safe_endpoint(method, path)
         cacheable_webui = is_cacheable_webui(method, path)
+
+        if method in ("GET", "HEAD") and path in ("/v1/models", "/models"):
+            synth = synthetic_sleeping_response(path, accept_enc, head_only=head_only)
+            if synth is not None:
+                c_writer.write(synth)
+                await c_writer.drain()
+                c_writer.close()
+                return
 
         if idle_safe and (not backend_alive() or backend_state != "awake"):
             synth = synthetic_sleeping_response(path, accept_enc, head_only=head_only)

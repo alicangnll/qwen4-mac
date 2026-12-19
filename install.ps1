@@ -9,6 +9,10 @@
 param(
   [string]$Model = "",
   [string]$Quant = "",
+  [switch]$Both,
+  [switch]$Change,
+  [switch]$Reconfigure,
+  [switch]$Choose,
   [switch]$NoGui,
   [switch]$Yes,
   [switch]$NoStart
@@ -28,6 +32,7 @@ $BinDir        = Join-Path $AppRoot "bin"
 $LlamaDir      = Join-Path $AppRoot "llama.cpp"
 $ConfDir       = Join-Path $env:USERPROFILE ".config\qwen4-mac"
 $ConfigFile    = Join-Path $ConfDir "config.env"
+$PrefFile      = Join-Path $ConfDir "installer.env"
 $ModelsRoot    = Join-Path $env:USERPROFILE "models"
 
 function Say($msg)  { Write-Host "==> " -ForegroundColor Cyan -NoNewline; Write-Host $msg }
@@ -40,7 +45,8 @@ function Normalize-Model([string]$raw) {
   switch ($r) {
     { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b") } { return "qwen4" }
     { $_ -in @("muse-glimmer", "muse", "glimmer", "muse-glimmer-1.5", "muse-glimmer-1.5-30b", "muse-glimmer-uncensored", "muse-glimmer-1.5-30b-uncensored") } { return "muse-glimmer" }
-    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, muse-glimmer" }
+    { $_ -in @("both", "all") } { return "both" }
+    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, muse-glimmer, both" }
   }
 }
 
@@ -99,12 +105,33 @@ $Q4AutoSz = if ($TierGb -ge 32) { "~31 GB" } elseif ($TierGb -ge 24) { "~26 GB" 
 $MgAutoQ  = if ($TierGb -ge 48) { "Q6_K" } elseif ($TierGb -ge 32) { "Q5_K_M" } elseif ($TierGb -ge 24) { "IQ4_XS" } else { "IQ2_M" }
 $MgAutoSz = if ($TierGb -ge 48) { "22.9 GB" } elseif ($TierGb -ge 32) { "19.8 GB" } elseif ($TierGb -ge 24) { "15.2 GB" } else { "9.85 GB" }
 
-# 2. Graphical Windows Forms picker (or console fallback / env override)
-$ModelRaw = if ($Model) { $Model } elseif ($env:MODEL) { $env:MODEL } else { "" }
+# 2. Remembered installer choice or graphical Windows Forms picker
+$ModelRaw = if ($Both.IsPresent) { "both" } elseif ($Model) { $Model } elseif ($env:MODEL) { $env:MODEL } else { "" }
 $QuantRaw = if ($Quant) { $Quant } elseif ($env:QUANT) { $env:QUANT } else { "" }
-$Uncensored = if ($env:UNCENSORED) { $env:UNCENSORED } else { "off" }
-$Vision     = if ($env:VISION) { $env:VISION } else { "off" }
-$SkipGui    = $NoGui.IsPresent -or $Yes.IsPresent -or ($env:NO_GUI -eq "1") -or ($env:YES -eq "1") -or ($env:SSH_CONNECTION) -or ($ModelRaw -and $ModelRaw -ne "choose")
+$Uncensored = if ($env:UNCENSORED) { $env:UNCENSORED } else { "" }
+$Vision     = if ($env:VISION) { $env:VISION } else { "" }
+$ForceChange = $Change.IsPresent -or $Reconfigure.IsPresent -or $Choose.IsPresent -or ($env:CHANGE -eq "1") -or ($ModelRaw -eq "choose")
+$ModelExplicit = ($ModelRaw -and $ModelRaw -ne "choose")
+
+$UsedRemembered = $false
+if (-not $ModelExplicit -and -not $ForceChange -and (Test-Path $PrefFile)) {
+  $pref = @{}
+  foreach ($line in Get-Content $PrefFile) {
+    if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*"?(.*?)"?\s*$') { $pref[$Matches[1]] = $Matches[2] }
+  }
+  if ($pref.SAVED_INSTALL_MODE) {
+    $ModelRaw = $pref.SAVED_INSTALL_MODE
+    if (-not $QuantRaw -and $pref.SAVED_QUANT) { $QuantRaw = $pref.SAVED_QUANT }
+    if (-not $Uncensored -and $pref.SAVED_UNCENSORED) { $Uncensored = $pref.SAVED_UNCENSORED }
+    if (-not $Vision -and $pref.SAVED_VISION) { $Vision = $pref.SAVED_VISION }
+    $UsedRemembered = $true
+    Ok "Using remembered choice: $ModelRaw$(if ($QuantRaw) { " ($QuantRaw)" }) (pass -Change or `$env:CHANGE='1' to pick again)"
+  }
+}
+if (-not $Uncensored) { $Uncensored = "off" }
+if (-not $Vision)     { $Vision = "off" }
+
+$SkipGui = $UsedRemembered -or $ModelExplicit -or $NoGui.IsPresent -or $Yes.IsPresent -or ($env:NO_GUI -eq "1") -or ($env:YES -eq "1") -or ($env:SSH_CONNECTION)
 
 function Show-WinFormsPicker([string]$Title, [string]$Subtitle, [string]$OkText, [string[]]$Items) {
   try {
@@ -180,11 +207,12 @@ if (-not $SkipGui) {
   $gpuSummary = if ($VramGb -gt 0) { "$GpuName (${VramGb} GB VRAM)" } else { "$GpuName" }
   $subtitle = "Detected: $CpuName | ${MemGb} GB RAM | $gpuSummary`nChoose what you want to install:"
   $opts = @(
-    "1) Qwen4-35B-A3B — Fast Default ($Q4AutoQ, $Q4AutoSz)",
+    "1) Qwen4-35B-A3B — Fast Default ($Q4AutoQ, $Q4AutoSz, 80K ctx)",
     "2) Qwen4-35B-A3B + Uncensored LoRA ($Q4AutoQ + 190 MB Heretic-v3)",
-    "3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense ($MgAutoQ, $MgAutoSz)",
+    "3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense ($MgAutoQ, $MgAutoSz, 80K ctx)",
     "4) Muse-Glimmer-1.5-30B-Uncensored + Vision ($MgAutoQ + 3.85 GB mmproj)",
-    "5) Custom — Pick model & quantization manually..."
+    "5) Both Models — Qwen4 + Muse-Glimmer (install both, switch via CLI)",
+    "6) Custom — Pick model & quantization manually..."
   )
 
   Say "Opening graphical model selector..."
@@ -193,13 +221,14 @@ if (-not $SkipGui) {
   if ($picked -eq "__GUI_ERR__") {
     Write-Host ""
     Say "Choose a model to install:"
-    foreach ($o in $opts[0..3]) { Write-Host "  $o" }
-    $ans = Read-Host "Select [1-4] (default 1, q to cancel)"
+    foreach ($o in $opts[0..4]) { Write-Host "  $o" }
+    $ans = Read-Host "Select [1-5] (default 1, q to cancel)"
     if ($ans -match "^[qQ]$") { Say "Installation cancelled."; exit 0 }
     switch ($ans) {
       "2" { $ModelRaw = "qwen4"; $Uncensored = "on" }
       "3" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
       "4" { $ModelRaw = "muse-glimmer"; $Vision = "on" }
+      "5" { $ModelRaw = "both"; $Uncensored = "on" }
       default { $ModelRaw = "qwen4" }
     }
   } elseif ($picked -eq "__CANCELLED__") {
@@ -207,11 +236,12 @@ if (-not $SkipGui) {
     exit 0
   } else {
     switch -Wildcard ($picked) {
-      "1)*" { $ModelRaw = "qwen4" }
-      "2)*" { $ModelRaw = "qwen4"; $Uncensored = "on" }
+      "1)*" { $ModelRaw = "qwen4"; $Uncensored = "off"; $Vision = "off" }
+      "2)*" { $ModelRaw = "qwen4"; $Uncensored = "on"; $Vision = "off" }
       "3)*" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
       "4)*" { $ModelRaw = "muse-glimmer"; $Vision = "on" }
-      "5)*" {
+      "5)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
+      "6)*" {
         $mPick = Show-WinFormsPicker "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" @(
           "Qwen4-35B-A3B (35B MoE / 3B active, fastest)",
           "Muse-Glimmer-1.5-30B-Uncensored (Meta 30B Dense, baked uncensored)"
@@ -261,7 +291,21 @@ if (-not $SkipGui) {
   }
 }
 
-$ModelId = Normalize-Model $ModelRaw
+$InstallMode = Normalize-Model $ModelRaw
+$InstallBoth = ($InstallMode -eq "both")
+$ModelId = if ($InstallBoth) {
+  $dm = if ($env:DEFAULT_MODEL) { Normalize-Model $env:DEFAULT_MODEL } else { "qwen4" }
+  if ($dm -eq "both") { "qwen4" } else { $dm }
+} else { $InstallMode }
+
+# Save remembered installer choice (override anytime with -Change or -Model <qwen4|muse-glimmer|both>)
+New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+@(
+  "SAVED_INSTALL_MODE=`"$InstallMode`"",
+  "SAVED_QUANT=`"$QuantRaw`"",
+  "SAVED_UNCENSORED=`"$Uncensored`"",
+  "SAVED_VISION=`"$Vision`""
+) | Set-Content -Path $PrefFile -Encoding UTF8
 $HostAddr = if ($env:HOST) { $env:HOST } else { "0.0.0.0" }
 $Port     = if ($env:PORT) { $env:PORT } else { "8080" }
 $Slots    = if ($env:SLOTS) { $env:SLOTS } else { "1" }
@@ -428,6 +472,30 @@ if ($ModelId -eq "muse-glimmer") {
     }
     Ok "Heretic-v3 LoRA ready: $loraPath"
   }
+}
+
+if ($InstallBoth) {
+  if ($ModelId -eq "qwen4") {
+    $bothMgQ = if ($env:QUANT_MUSE) { $env:QUANT_MUSE } else { $MgAutoQ }
+    $bothMgDir = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$bothMgQ"
+    New-Item -ItemType Directory -Force -Path $bothMgDir | Out-Null
+    $bothMgName = "Muse-Glimmer-1.5-30B-Uncensored-$bothMgQ.gguf"
+    $bothMgPath = Join-Path $bothMgDir $bothMgName
+    Say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored ($bothMgQ)..."
+    Invoke-ResumableDownload "$HfEndpoint/$MuseRepo/resolve/main/$bothMgName" $bothMgPath
+    Ok "Companion model ready: $bothMgPath"
+  } else {
+    $bothQ4Q = if ($env:QUANT_QWEN4) { $env:QUANT_QWEN4 } else { $Q4AutoQ }
+    $bothQ4Dir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$bothQ4Q"
+    New-Item -ItemType Directory -Force -Path $bothQ4Dir | Out-Null
+    Say "Downloading companion model Qwen4-35B-A3B ($bothQ4Q, 2 shards)..."
+    foreach ($idx in @("00001", "00002")) {
+      $sn = "Qwen4-35B-A3B-$bothQ4Q-$idx-of-00002.gguf"
+      Invoke-ResumableDownload "$HfEndpoint/$Qwen4Repo/resolve/main/$bothQ4Q/$sn" (Join-Path $bothQ4Dir $sn)
+    }
+    Ok "Companion model ready: $bothQ4Dir"
+  }
+  Ok "Both models installed! Switch anytime with: qwen4 model use qwen4 | qwen4 model use muse-glimmer"
 }
 
 # 5. Install qwen4.ps1 + qwen4.cmd CLI shim & add to User PATH
