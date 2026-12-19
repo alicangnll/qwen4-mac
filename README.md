@@ -110,7 +110,8 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
 | **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
 | **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
+| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`163,840`** | **12.68 GB (79%)** | **`151.8 tok/s`** *(zero thrash)* | **`32.14 tok/s`** *(same as 16K)* |
+| **Apple M4 (16 GB) — TurboQuant+ `max16` LoRA OFF (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
@@ -236,12 +237,12 @@ qwen4 engine status                # Active engine, binary path, version, turbo 
 qwen4 engine turboquant            # Default: auto-downloads OS-appropriate prebuilt release + sets 196K–256K ctx
 qwen4 engine turboquant --update   # Force re-download the latest release bundle
 qwen4 llmtuning [status|on|off]    # Toggle 3-stage SSD weight paging (--turbo-async vs --no-turbo-async)
-qwen4 profile max16                # 196K (Qwen4) / 256K (Inkling & Muse-Glimmer) with turbo4/turbo3 KV on 16 GB
+qwen4 profile max16                # 160K (Qwen4 + LoRA) / 196K (Qwen4) / 256K (Inkling & Muse-Glimmer) with turbo4/turbo3 KV on 16 GB
 qwen4 engine default               # Switch to stock Homebrew/PATH llama-server anytime (e.g. 80K q8_0 speed)
 qwen4 engine /path/to/llama-server # Use any custom llama-server binary
 ```
 
-- **Live-measured on Apple M4 16 GB (`Qwen4-35B-A3B UD-IQ2_XXS`, `max16` @ `196,608` ctx, `KV=turbo4/turbo3`, `--no-turbo-async`):** **12.5–12.7 GB RSS**, **264.2 tok/s prefill** (11K-token prompt, **100% exact needle recall**), **33.8–39.7 tok/s decode** (74.6% MTP acceptance).
+- **Live-measured on Apple M4 16 GB (`Qwen4-35B-A3B UD-IQ2_XXS`, `KV=turbo4/turbo3`, `--no-turbo-async`):** **160K (`163,840`) with Heretic-v3 LoRA ON** runs at full speed (**32.14 tok/s** decode, identical to 16K, **12.68 GB RSS**, zero SSD page-cache thrashing); **196K (`196,608`) with LoRA OFF** hits **12.5–12.7 GB RSS**, **264.2 tok/s prefill** (11K-token prompt, **100% exact needle recall**), and **33.8–39.7 tok/s decode** (74.6% MTP acceptance). `qwen4` automatically clamps 16 GB TurboQuant+ context to `163,840` when `UNCENSORED=on` so wired memory never crosses the macOS Engram page-cache cliff.
 - **LLMTuning (`qwen4 llmtuning on|off`):** OFF by default (`--no-turbo-async`) so 16 GB RAM-resident models stay at full Metal speed. Turning it ON enables 3-stage `madvise` evacuation + double-buffered prefetch + `.tqr` weight cache for CPU/partial-offload and 70B+ models (live-verified on 16 GB M4 at `-ngl 0`: 22 GB Qwen4 runs in **~1.93 GB peak RAM**, **0 swap**, **16.2 tok/s**). `qwen4 status` and `qwen4 engine status` both report the active `LLMTuning:` state.
 - **Automatic Pi sync:** Running `qwen4 engine` or `qwen4 profile` automatically updates `contextWindow` in `~/.pi/agent/models.json` (if present) to match your active context window (`196,608` for Qwen4 / `262,144` for Inkling & Muse-Glimmer).
 - **24–32 GB & 1M context note:** On paper with `turbo4/turbo3`, 1M KV memory is ~7.3 GiB (Qwen4, indexer kept `q8_0`), ~7.0 GiB (Inkling), or ~3.0 GiB (Muse-Glimmer), which fits 24–32 GB machines alongside weights — though full-1M prefill takes hours on base M4 and long-context accuracy beyond 11K is not yet benchmarked. Gemma 4 caps natively at `256K`.

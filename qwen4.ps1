@@ -517,7 +517,9 @@ function Cmd-Profile($subArgs) {
     "max16" {
       if ($turboKv) {
         $kvk = "turbo4"; $kvv = "turbo3"
-        $ctx = if ($isBaked) { "262144" } else { "196608" }
+        if ($isBaked) { $ctx = "262144" }
+        elseif ($ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on") { $ctx = "163840" }
+        else { $ctx = "196608" }
       } else {
         $kvk = "q4_0"; $kvv = "q4_0"
         if ($cfg.MODEL -eq "muse-glimmer") { $ctx = "262144" }
@@ -665,8 +667,21 @@ function Cmd-Engine($subArgs) {
       if ($found) {
         Set-ConfigKv "ENGINE" "turboquant"
         Set-ConfigKv "LLAMA_SERVER_BIN" $found
+        $tqFlags = Get-EngineTurboFlags $found
         Write-Host "TurboQuant+ engine saved: $found"
-        Write-Host "Turbo KV flags: $(Get-EngineTurboFlags $found)"
+        Write-Host "Turbo KV flags: $tqFlags"
+        if ($tqFlags -match "turbo4") {
+          $isBaked = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
+          $ramGb = Get-TotalRamGb
+          $tqCtx = if ($isBaked) { 262144 } elseif ($ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on") { 163840 } else { 196608 }
+          $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
+          if ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*") -or ($tqCtx -eq 163840 -and $curCtx -gt 163840)) {
+            Set-ConfigKv "CONTEXT" ([string]$tqCtx)
+            Set-ConfigKv "KV_TYPE" "turbo4"; Set-ConfigKv "KV_TYPE_K" "turbo4"; Set-ConfigKv "KV_TYPE_V" "turbo3"
+            Set-ConfigKv "BATCH_SIZE" "1024"; Set-ConfigKv "UBATCH_SIZE" "256"
+            Write-Host "TurboQuant+ context & KV configured: -c $tqCtx, KV=turbo4/turbo3, batch=1024/256"
+          }
+        }
         if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
       } else {
         Write-Host "Error: TurboQuant+ llama-server.exe not found locally and no Windows release asset is published yet." -ForegroundColor Red
@@ -703,7 +718,17 @@ function Cmd-Uncensored($subArgs) {
   }
   $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
   switch ($mode) {
-    "on"  { Set-ConfigKv "UNCENSORED" "on"; Write-Host "UNCENSORED=on saved."; if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") } }
+    "on"  {
+      Set-ConfigKv "UNCENSORED" "on"
+      $ramGb = Get-TotalRamGb
+      $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
+      if ($ramGb -gt 0 -and $ramGb -lt 24 -and $curCtx -gt 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
+        Set-ConfigKv "CONTEXT" "163840"
+        Write-Host "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA."
+      }
+      Write-Host "UNCENSORED=on saved."
+      if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+    }
     "off" { Set-ConfigKv "UNCENSORED" "off"; Write-Host "UNCENSORED=off saved."; if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") } }
     default { Write-Host "UNCENSORED=$($cfg.UNCENSORED)" }
   }

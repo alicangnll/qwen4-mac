@@ -764,6 +764,9 @@ check_16gb_metal_guard() {
       elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 65536 ] && [ "${wired_mb:-0}" -lt 14200 ]; then
         echo "Note: Clamping 16 GB LoRA context from ${CONTEXT} to 65536 (wired_limit=${wired_mb} < 14336 MB; run 'qwen4 boost' for 80K)." >&2
         CONTEXT="65536"
+      elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
+        echo "Note: Clamping 16 GB TurboQuant+ LoRA context from ${CONTEXT} to 163840 (avoids macOS wired/Engram page-cache thrashing at 196K with Heretic-v3 LoRA)." >&2
+        CONTEXT="163840"
       fi
     fi
 
@@ -3013,9 +3016,18 @@ cmd_uncensored() {
       ensure_heretic_lora
       set_config_kv "UNCENSORED" "on"
       UNCENSORED="on"
+      local _unc_mem_gb _ctx_clamped=0
+      _unc_mem_gb=$(total_ram_gb)
+      if [ "${_unc_mem_gb:-0}" -gt 0 ] && [ "${_unc_mem_gb}" -lt 24 ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
+        set_config_kv "CONTEXT" "163840"
+        CONTEXT="163840"
+        _ctx_clamped=1
+        sync_pi_models_context "$CONTEXT"
+        echo "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA (avoids SSD page-cache thrashing)."
+      fi
       if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-        if echo "$adapters" | grep -q '"id":0'; then
+        if [ "$_ctx_clamped" -eq 0 ] && echo "$adapters" | grep -q '"id":0'; then
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":1.0}]' >/dev/null
@@ -3024,16 +3036,16 @@ cmd_uncensored() {
         fi
         if is_proxy_running && idle_unload_enabled; then
           signal_gateway USR1
-          echo "Uncensored mode saved (UNCENSORED=on). Unloading warm backend so next prompt wakes with Heretic-v3 LoRA."
+          echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Unloading warm backend so next prompt wakes with Heretic-v3 LoRA."
           return 0
         fi
-        echo "Restarting server to attach Heretic-v3 LoRA..."
+        echo "Restarting server to attach Heretic-v3 LoRA (-c ${CONTEXT})..."
         cmd_stop
         cmd_start -d
       elif is_proxy_running; then
-        echo "Uncensored mode saved (UNCENSORED=on). Will activate automatically on next prompt (server is sleeping)."
+        echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Will activate automatically on next prompt (server is sleeping)."
       else
-        echo "Uncensored mode saved (UNCENSORED=on). Start server with: qwen4 start -d"
+        echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Start server with: qwen4 start -d"
       fi
       ;;
     off)
@@ -3309,11 +3321,14 @@ cmd_engine() {
         echo "TurboQuant+ engine saved: ${found}"
         echo "Turbo KV flags: ${_tq_flags}"
         if [[ "$_tq_flags" == *turbo4* ]]; then
-          local _tq_ctx=196608
+          local _tq_ctx=196608 _tq_mem_gb
+          _tq_mem_gb=$(total_ram_gb)
           if is_single_file_baked_model; then
             _tq_ctx=262144
+          elif [ "${_tq_mem_gb:-0}" -gt 0 ] && [ "${_tq_mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
+            _tq_ctx=163840
           fi
-          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
+          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
             set_config_kv "CONTEXT" "$_tq_ctx"
             set_config_kv "KV_TYPE" "turbo4"
             set_config_kv "KV_TYPE_K" "turbo4"
@@ -3485,13 +3500,21 @@ apply_profile() {
       LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
       WIRED_TARGET=9216 ;;
     max16)
-      # 16 GB machines: maximize safe context without OOM. TurboQuant+ KV (turbo4/turbo3)
-      # roughly halves KV bytes vs q4_0, unlocking 262K on inkling/muse-glimmer.
+      # 16 GB machines: maximize safe context without OOM or page-cache thrashing.
+      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling/muse-glimmer, 196K on Qwen4
+      # (160K when Heretic-v3 LoRA is ON so wired memory stays below the 16 GB Engram cliff).
       if llama_supports_turbo_kv; then
         KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+        local _max16_ram
+        _max16_ram=$(total_ram_gb)
         case "$MODEL" in
           inkling|muse-glimmer) CONTEXT=262144 ;;
-          *) CONTEXT=196608 ;;
+          *)
+            if [ "${_max16_ram:-0}" -gt 0 ] && [ "${_max16_ram}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
+              CONTEXT=163840
+            else
+              CONTEXT=196608
+            fi ;;
         esac
       else
         KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"

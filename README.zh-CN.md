@@ -97,7 +97,8 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`**（MTP 78.2%） |
 | **Apple M4 (16 GB) — Turbo + Heretic-v3 LoRA 复测** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`**（MTP 74–80%） |
-| **Apple M4 (16 GB) — TurboQuant+ `max16`（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
+| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`163,840`** | **12.68 GB (79%)** | **`151.8 tok/s`** *(无换页抖动)* | **`32.14 tok/s`** *(与 16K 持平)* |
+| **Apple M4 (16 GB) — TurboQuant+ `max16` 无 LoRA（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
@@ -110,7 +111,7 @@ qwen4 engine status                # 查看当前引擎、二进制路径、版�
 qwen4 engine turboquant            # 默认：自动下载预编译包并配置 196K–256K 上下文
 qwen4 engine turboquant --update   # 强制重新下载最新 Release 预编译包
 qwen4 llmtuning [status|on|off]    # 切换 3 阶段 SSD 权重换页（--turbo-async / --no-turbo-async）
-qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 196K（Qwen4）/ 256K（Inkling & Muse-Glimmer）
+qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 160K（Qwen4+LoRA）/ 196K（Qwen4）/ 256K（Inkling & Muse-Glimmer）
 qwen4 engine default               # 随时切回 Homebrew/系统默认 llama-server（80K q8_0 极限速度）
 qwen4 engine /path/to/llama-server # 指定任意自定义 llama-server 路径
 ```
