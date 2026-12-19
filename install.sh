@@ -909,13 +909,40 @@ chmod 600 "${CONF_DIR}/config.env"
 ok "Installed CLI to ${BIN_DIR}/qwen4"
 ok "Saved config to ${CONF_DIR}/config.env"
 
+# Also symlink into /opt/homebrew/bin (or /usr/local/bin) when writable so `qwen4` works immediately in current shells
+for _sys_bin in /opt/homebrew/bin /usr/local/bin; do
+  if [ -d "$_sys_bin" ] && [ -w "$_sys_bin" ]; then
+    ln -sf "${BIN_DIR}/qwen4" "${_sys_bin}/qwen4"
+    ok "Symlinked ${_sys_bin}/qwen4 -> ${BIN_DIR}/qwen4"
+    break
+  fi
+done
+
+# Ensure ~/.local/bin is persisted in the user's shell rc file so future shells always find qwen4
+_add_path_rc() {
+  local rc="$1"
+  if [ -f "$rc" ] || [ "$2" = "create" ]; then
+    if ! grep -qs '\.local/bin' "$rc" 2>/dev/null; then
+      printf '\n# qwen4-mac\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+      ok "Added ~/.local/bin to ${rc}"
+    fi
+  fi
+}
+if [ "$OS_NAME" = "Darwin" ]; then
+  _add_path_rc "${HOME}/.zshrc" "create"
+else
+  _add_path_rc "${HOME}/.bashrc" "create"
+  _add_path_rc "${HOME}/.zshrc" "existing"
+fi
+
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
-    _rc_file="~/.zshrc"
-    [ "$OS_NAME" = "Linux" ] && _rc_file="~/.bashrc"
-    warn "${BIN_DIR} is not in your PATH. Add this to ${_rc_file}:"
-    echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+    if ! command -v qwen4 >/dev/null 2>&1; then
+      _rc_file="~/.zshrc"
+      [ "$OS_NAME" = "Linux" ] && _rc_file="~/.bashrc"
+      warn "Run 'source ${_rc_file}' (or open a new terminal) to use 'qwen4' directly."
+    fi
     ;;
 esac
 

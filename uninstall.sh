@@ -137,6 +137,13 @@ else
   ok "${BIN_PATH} not present (already removed)"
 fi
 
+for _sys_link in /opt/homebrew/bin/qwen4 /usr/local/bin/qwen4; do
+  if [ -L "$_sys_link" ] && [ "$(readlink "$_sys_link" 2>/dev/null || true)" = "$BIN_PATH" ]; then
+    rm -f "$_sys_link"
+    ok "Removed symlink ${_sys_link}"
+  fi
+done
+
 if [ -d "$CONF_DIR" ]; then
   rm -rf "$CONF_DIR"
   ok "Removed ${CONF_DIR}"
