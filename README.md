@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** (plus **Inkling-2-Mini-Uncensored** and **Muse-Glimmer-1.5-30B-Uncensored**) locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **~200K (`196,608`) context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**33.8–39.7 tok/s** decode, **264.2 tok/s** prefill @ 11K with **100% exact needle recall**, **12.5–12.7 GB** RSS) — or **42–46 tok/s** in 80K `q8_0` Turbo mode (**~11.6 GB** RSS) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
+Run **Qwen4-35B-A3B** and **Inkling-2-Mini-Uncensored** locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **160K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**38.9 tok/s @ 128K** with Heretic-v3 LoRA and **100% exact needle recall**, **12.6–12.8 GB** RSS) — or **42–46 tok/s** in 80K `q8_0` Turbo mode (**~11.6 GB** RSS) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
 
 Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) engine + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, MTP speculative decoding (74–80% acceptance), and optional Heretic-v3 Uncensored LoRA.
 
@@ -45,10 +45,9 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# Or pass a model directly (qwen4 | inkling | muse-glimmer | both):
+# Or pass a model directly (qwen4 | inkling | both):
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
-curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
 
 ### Windows (PowerShell 5.1 / 7 — Native GUI + CUDA / Vulkan / CPU)
@@ -60,12 +59,12 @@ irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | ie
 .\install.ps1 -Change
 $env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# Or install directly (qwen4 | inkling | muse-glimmer | both):
+# Or install directly (qwen4 | inkling | both):
 $env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
 
-> **Multi-Model (`MODEL=both`) on 16 GB Machines:** Downloads both fast MoE models (`qwen4-35b-a3b` + `inkling-2-mini-uncensored`) to disk. `/v1/models` exposes every installed model (`qwen4-35b-a3b`, `inkling-2-mini-uncensored`, `muse-glimmer-1.5-30b-uncensored`), and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
+> **Multi-Model (`MODEL=both`) on 16 GB Machines:** Downloads both fast MoE models (`qwen4-35b-a3b` + `inkling-2-mini-uncensored`) to disk. `/v1/models` exposes every installed model, and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
 
 Downloads automatically benchmark `huggingface.co` vs `hf-mirror.com` and pick the fastest mirror. You can pin a custom mirror via `HF_ENDPOINT` or opt into `aria2c` 16-connection acceleration with `USE_ARIA2=1`:
 
@@ -79,8 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | Model (`MODEL=...`) | Hugging Face Repo | Architecture | Auto Quant by RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
 | `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (~42–46 tok/s on M4 16GB) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
-| `inkling` *(fast uncensored MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core, baked uncensored, 0.64 GB vision, ~25–32 tok/s on M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
-| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense (13 full-attn + 39 sliding, baked uncensored, optional 3.85 GB vision, ~7 tok/s on M4 16GB) | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
+| `inkling` *(baked uncensored MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core, baked uncensored, 0.64 GB vision, ~12.4–15.1 tok/s on M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 Switch models anytime after installation without re-running the installer:
 
@@ -88,9 +86,6 @@ Switch models anytime after installation without re-running the installer:
 qwen4 model list                             # Show active & downloaded models
 qwen4 model use inkling                      # Download (if needed) & switch to Inkling-2-Mini-Uncensored (8.67 GB on 16GB)
 qwen4 model use inkling --vision             # Also download & enable lightweight 0.64 GB vision projector (mmproj)
-qwen4 model use muse-glimmer                 # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
-qwen4 model use muse-glimmer IQ3_XXS         # Pick a specific quant (IQ2_XXS..Q8_0)
-qwen4 model use muse-glimmer Q4_K_M --vision # Also download & enable 3.85 GB vision projector (mmproj)
 qwen4 model use qwen4                        # Switch back to Qwen4-35B-A3B
 ```
 
@@ -128,7 +123,7 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, QSA `use_sparse`)** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% needle)* | **`38.92 tok/s` @ 128K** (`43.7` short) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` LoRA OFF (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
-| **Apple M4 (16 GB) — Muse-Glimmer 30B Dense `IQ2_M` + TurboQuant+ (`turbo4/turbo3` @ 256K–512K / `turbo4/turbo2` @ 1M)** | **`256K / 512K / 1M`** | **10.2 / 10.9 / 11.6 GB** | **`53.7 tok/s` @ 13K** *(100% needle)* | **`7.34 tok/s`** *(flat to 1M, 0 swap growth)* |
+| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE)** | **`204,800` / `262,144`** | **9.88 / 10.28 GB (62–64%)** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`12.4–12.8 tok/s`** (`15.1` @ 80K `q8_0`) |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
@@ -232,7 +227,7 @@ The `Turbo` profile reserves ~11.6–12.4 GB RSS (80K context, `-ngl 99`, 14336 
 qwen4 profile desktop    # Desktop 24-32 GB+ VRAM / 64 GB+ RAM (qwengine defaults): 256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save
 qwen4 profile ultra      # 16 GB+ GPU / 64 GB RAM: 256K ctx, Engram in RAM (--lazy-mode off), MTP 4, --slot-save-path, 8 GB RAM cache
 qwen4 profile max16      # 16 GB machines: max safe ctx without OOM — turbo4/turbo3 KV with TurboQuant+ engine (else q4_0)
-qwen4 profile 1m         # 24-64 GB+ machines (or 16 GB + TurboQuant+ Muse-Glimmer): 1M ctx, turbo4/turbo3 KV (else q4_0), slot-save
+qwen4 profile 1m         # 24-64 GB+ machines: 1M ctx, turbo4/turbo3 KV (else q4_0), slot-save
 qwen4 profile cool       # Mac mini 16 GB (long ctx + low heat): 128K ctx, k8v4 KV (q8_0/q4_0), -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle
 qwen4 profile turbo      # ~12 GB: 80K ctx, KV q8_0, MTP 3, -ngl 99 (default)
 qwen4 profile balanced   # ~10 GB: 40K ctx, KV q4_0, MTP 2
@@ -254,23 +249,22 @@ qwen4 engine status                # Active engine, binary path, version, turbo 
 qwen4 engine turboquant            # Default: auto-downloads OS-appropriate prebuilt release + sets 196K–256K ctx
 qwen4 engine turboquant --update   # Force re-download the latest release bundle
 qwen4 llmtuning [status|on|off]    # Toggle 3-stage SSD weight paging (--turbo-async vs --no-turbo-async)
-qwen4 profile max16                # 160K (Qwen4 + LoRA) / 196K (Qwen4) / 256K (Inkling & Muse-Glimmer) with turbo4/turbo3 KV on 16 GB
+qwen4 profile max16                # 160K (Qwen4 + LoRA) / 196K (Qwen4) / 256K (Inkling) with turbo4/turbo3 KV on 16 GB
 qwen4 engine default               # Switch to stock Homebrew/PATH llama-server anytime (e.g. 80K q8_0 speed)
 qwen4 engine /path/to/llama-server # Use any custom llama-server binary
 ```
 
 - **Live-measured on Apple M4 16 GB (`Qwen4-35B-A3B UD-IQ2_XXS`, `KV=turbo4/turbo3`, `--no-turbo-async`):** **160K (`163,840`) with Heretic-v3 LoRA ON** runs at full speed (**32.14 tok/s** decode, identical to 16K, **12.68 GB RSS**, zero SSD page-cache thrashing); **196K (`196,608`) with LoRA OFF** hits **12.5–12.7 GB RSS**, **264.2 tok/s prefill** (11K-token prompt, **100% exact needle recall**), and **33.8–39.7 tok/s decode** (74.6% MTP acceptance). `qwen4` automatically clamps 16 GB TurboQuant+ context to `163,840` when `UNCENSORED=on` so wired memory never crosses the macOS Engram page-cache cliff.
 - **LLMTuning (`qwen4 llmtuning on|off`):** OFF by default (`--no-turbo-async`) so 16 GB RAM-resident models stay at full Metal speed. Turning it ON enables 3-stage `madvise` evacuation + double-buffered prefetch + `.tqr` weight cache for CPU/partial-offload and 70B+ models (live-verified on 16 GB M4 at `-ngl 0`: 22 GB Qwen4 runs in **~1.93 GB peak RAM**, **0 swap**, **16.2 tok/s**). `qwen4 status` and `qwen4 engine status` both report the active `LLMTuning:` state.
-- **Automatic Pi sync:** Running `qwen4 engine` or `qwen4 profile` automatically updates `contextWindow` in `~/.pi/agent/models.json` (if present) to match your active context window (`196,608` for Qwen4 / `262,144` for Inkling & Muse-Glimmer).
-- **24–32 GB & 1M context note:** On paper with `turbo4/turbo3`, 1M KV memory is ~7.3 GiB (Qwen4, indexer kept `q8_0`), ~7.0 GiB (Inkling), or ~3.0 GiB (Muse-Glimmer), which fits 24–32 GB machines alongside weights — though full-1M prefill takes hours on base M4 and long-context accuracy beyond 11K is not yet benchmarked. Gemma 4 caps natively at `256K`.
+- **Automatic Pi sync:** Running `qwen4 engine`, `qwen4 profile`, or `qwen4 context` automatically updates `contextWindow` in `~/.pi/agent/models.json` (if present) to match your active context window (`163,840`–`196,608` for Qwen4 / `204,800`–`262,144` for Inkling).
+- **24–32 GB & 1M context note:** On paper with `turbo4/turbo3`, 1M KV memory is ~7.3 GiB (Qwen4, indexer kept `q8_0`) or ~7.0 GiB (Inkling), which fits 24–32 GB machines alongside weights — and Qwen4 exact needle recall is live-verified up to **128K** (`38.92 tok/s` decode). Full-1M prefill takes hours on base M4.
 
 ## Daily CLI Commands
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
-qwen4 model list               # Show active & downloaded models (qwen4 / inkling / muse-glimmer)
+qwen4 model list               # Show active & downloaded models (qwen4 / inkling)
 qwen4 model use inkling        # Download (if needed) & switch to Inkling-2-Mini-Uncensored (fast MoE)
-qwen4 model use muse-glimmer   # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
 qwen4 model use qwen4          # Switch back to Qwen4-35B-A3B
 qwen4 auth random [user]       # Generate strong random password + enable modern Web Login UI
 qwen4 auth show                # Display current username, random password, and OpenAI apiKey
@@ -371,9 +365,6 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 # Install Inkling-2-Mini-Uncensored (fast 26.4B MoE) with optional 0.64 GB vision projector
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling VISION=on bash
 
-# Install Muse-Glimmer-1.5-30B-Uncensored with a specific quant + optional vision projector
-curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer QUANT=IQ4_XS VISION=on bash
-
 # Install with WebUI & API user:pass authentication enabled out of the box
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
 
@@ -398,7 +389,6 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 - Upstream project: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - Dynamic GGUF quants: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 - Inkling-2-Mini Uncensored GGUF: [AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
-- Muse-Glimmer Uncensored GGUF: [AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
 - TurboQuant+ / LLMTuning engine: [alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus) (based on [TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus))
 - Inference engine: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
 

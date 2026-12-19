@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B, Inkling-2-Mini-Uncensored & Muse-Glimmer-1.5-30B-Uncensored via llama.cpp (macOS & Linux)
+# qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
 QWEN4_VERSION="1.2.3"
@@ -53,7 +53,6 @@ PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
 TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
-MUSE_HF_REPO="AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
@@ -128,7 +127,6 @@ normalize_model_id() {
   raw="$(printf '%s' "${1:-qwen4}" | tr '[:upper:]' '[:lower:]')"
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
-    muse-glimmer|muse|glimmer|muse-glimmer-1.5|muse-glimmer-1.5-30b|muse-glimmer-uncensored|muse-glimmer-1.5-30b-uncensored) echo "muse-glimmer" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     *) return 1 ;;
   esac
@@ -136,20 +134,7 @@ normalize_model_id() {
 
 refresh_model_vars() {
   MODEL="$(normalize_model_id "${MODEL:-qwen4}" 2>/dev/null || echo "qwen4")"
-  if [ "$MODEL" = "muse-glimmer" ]; then
-    MODEL_DISPLAY="Muse-Glimmer-1.5-30B-Uncensored"
-    if [ -z "${MODEL_DIR:-}" ]; then
-      MODEL_DIR="${HOME}/models/Muse-Glimmer-1.5-30B-Uncensored-${QUANT}"
-    fi
-    if [ -n "${MODEL_FILE:-}" ]; then
-      MODEL_PATH="$MODEL_FILE"
-    else
-      MODEL_PATH="${MODEL_DIR}/Muse-Glimmer-1.5-30B-Uncensored-${QUANT}.gguf"
-    fi
-    if [ -z "${ALIAS:-}" ]; then
-      ALIAS="muse-glimmer-1.5-30b-uncensored"
-    fi
-  elif [ "$MODEL" = "inkling" ]; then
+  if [ "$MODEL" = "inkling" ]; then
     MODEL_DISPLAY="Inkling-2-Mini-Uncensored"
     if [ -z "${MODEL_DIR:-}" ]; then
       MODEL_DIR="${HOME}/models/Inkling-2-Mini-Uncensored-${QUANT}"
@@ -181,16 +166,12 @@ refresh_model_vars() {
   LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
 }
 
-is_muse_model() {
-  [ "${MODEL:-qwen4}" = "muse-glimmer" ]
-}
-
 is_inkling_model() {
   [ "${MODEL:-qwen4}" = "inkling" ]
 }
 
 is_single_file_baked_model() {
-  is_muse_model || is_inkling_model
+  is_inkling_model
 }
 
 KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
@@ -781,11 +762,7 @@ check_16gb_metal_guard() {
         fmb=$(( fbytes / 1048576 ))
         if [ "$fmb" -gt 11800 ]; then
           echo "Warning: ${MODEL_DISPLAY} (${QUANT}) is ${fmb} MiB on a 16 GB machine — may swap or OOM." >&2
-          if is_inkling_model; then
-            echo "         Recommended for 16 GB RAM: AD-IQ2_M (8.67 GB): qwen4 model use inkling AD-IQ2_M" >&2
-          else
-            echo "         Recommended for 16 GB RAM: IQ2_M (9.85 GB) or IQ2_XXS (7.96 GB): qwen4 model use muse-glimmer IQ2_M" >&2
-          fi
+          echo "         Recommended for 16 GB RAM: AD-IQ2_M (8.67 GB): qwen4 model use inkling AD-IQ2_M" >&2
         fi
         if [ "$is_mac" -eq 1 ]; then
           local eff_wired="${wired_mb:-0}"
@@ -805,9 +782,7 @@ check_16gb_metal_guard() {
   fi
 
   local fr ram_budget kv_bytes kv_head_dim=256
-  if is_muse_model; then
-    kv_head_dim=128
-  elif is_inkling_model; then
+  if is_inkling_model; then
     kv_head_dim=220
   fi
   fr=$(free_ram_mb)
@@ -863,12 +838,6 @@ build_cmd() {
     fi
     if [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ]; then
       CMD+=(--mmproj "$MMPROJ_FILE")
-      local _mem_gb
-      _mem_gb=$(total_ram_gb)
-      # Muse-Glimmer mmproj is 3.85 GB (offload to CPU on 16GB); Inkling mmproj is only 0.64 GB (fits on GPU!)
-      if is_muse_model && [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ] && [ "${MMPROJ_OFFLOAD:-auto}" != "gpu" ] && llama_supports "--no-mmproj-offload"; then
-        CMD+=(--no-mmproj-offload)
-      fi
       if llama_supports "--image-max-tokens"; then
         CMD+=(--image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
       fi
@@ -978,29 +947,7 @@ apply_start_overrides() {
       ALIAS=""
       local _d _f _mem_gb
       _mem_gb=$(total_ram_gb)
-      if [ "$MODEL" = "muse-glimmer" ]; then
-        MTP="off"
-        MTP_MAX="0"
-        LAZY_MODE="off"
-        UNCENSORED="baked"
-        for _d in "${HOME}/models"/Muse-Glimmer-1.5-30B-Uncensored-*; do
-          if [ -d "$_d" ]; then
-            QUANT="${_d##*/Muse-Glimmer-1.5-30B-Uncensored-}"
-            MODEL_DIR="$_d"
-            MODEL_FILE="${_d}/Muse-Glimmer-1.5-30B-Uncensored-${QUANT}.gguf"
-            for _f in "${_d}"/mmproj-Muse-Glimmer-1.5-30B-Uncensored-*.gguf; do
-              [ -f "$_f" ] && MMPROJ_FILE="$_f" && break
-            done
-            break
-          fi
-        done
-        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ]; then
-          BATCH_SIZE="1024"
-          UBATCH_SIZE="256"
-          KV_TYPE_K="q8_0"
-          KV_TYPE_V="q4_0"
-        fi
-      elif [ "$MODEL" = "inkling" ]; then
+      if [ "$MODEL" = "inkling" ]; then
         MTP="off"
         MTP_MAX="0"
         LAZY_MODE="off"
@@ -1016,7 +963,7 @@ apply_start_overrides() {
             break
           fi
         done
-        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ]; then
+        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
           BATCH_SIZE="1024"
           UBATCH_SIZE="256"
           KV_TYPE_K="q8_0"
@@ -1134,7 +1081,6 @@ def discover_installed_models():
     items = []
     seen = set()
     has_q4 = False
-    has_mg = False
     has_ink = False
     try:
         if os.path.isdir(MODELS_ROOT):
@@ -1146,10 +1092,6 @@ def discover_installed_models():
                     q = name[len("Qwen4-35B-A3B-"):]
                     if os.path.isfile(os.path.join(full, f"Qwen4-35B-A3B-{q}-00001-of-00002.gguf")):
                         has_q4 = True
-                elif name.startswith("Muse-Glimmer-1.5-30B-Uncensored-") and not has_mg:
-                    q = name[len("Muse-Glimmer-1.5-30B-Uncensored-"):]
-                    if os.path.isfile(os.path.join(full, f"Muse-Glimmer-1.5-30B-Uncensored-{q}.gguf")):
-                        has_mg = True
                 elif name.startswith("Inkling-2-Mini-Uncensored-") and not has_ink:
                     q = name[len("Inkling-2-Mini-Uncensored-"):]
                     if os.path.isfile(os.path.join(full, f"Inkling-2-Mini-Uncensored-{q}.gguf")):
@@ -1168,8 +1110,6 @@ def discover_installed_models():
         add_item("qwen4", ALIAS if DEFAULT_MODEL == "qwen4" else "qwen4-35b-a3b")
     if has_ink:
         add_item("inkling", ALIAS if DEFAULT_MODEL == "inkling" else "inkling-2-mini-uncensored")
-    if has_mg:
-        add_item("muse-glimmer", ALIAS if DEFAULT_MODEL == "muse-glimmer" else "muse-glimmer-1.5-30b-uncensored")
     return items
 
 def resolve_requested_model(req_model_name):
@@ -1179,8 +1119,6 @@ def resolve_requested_model(req_model_name):
     installed = {m["key"]: m["id"] for m in discover_installed_models()}
     if low.startswith("inkling") and "inkling" in installed:
         return "inkling"
-    if (low.startswith("muse") or low.startswith("glimmer")) and "muse-glimmer" in installed:
-        return "muse-glimmer"
     if low.startswith("qwen4") and "qwen4" in installed:
         return "qwen4"
     for k, mid in installed.items():
@@ -2726,13 +2664,7 @@ cmd_auth() {
 default_quant_for_model() {
   local m="$1" mem_gb
   mem_gb=$(total_ram_gb)
-  if [ "$m" = "muse-glimmer" ]; then
-    if [ "${mem_gb:-0}" -ge 48 ]; then echo "Q6_K"
-    elif [ "${mem_gb:-0}" -ge 32 ]; then echo "Q5_K_M"
-    elif [ "${mem_gb:-0}" -ge 24 ]; then echo "IQ4_XS"
-    else echo "IQ2_M"
-    fi
-  elif [ "$m" = "inkling" ]; then
+  if [ "$m" = "inkling" ]; then
     if [ "${mem_gb:-0}" -ge 48 ]; then echo "AD-Q6_K"
     elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-Q5_K"
     elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ4_XS"
@@ -2764,11 +2696,10 @@ cmd_model() {
       echo "Available models:"
       echo "  qwen4         Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, ~45 tok/s)"
       echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, ~25-32 tok/s, SWE 79%, 8.67 GB, 0.64 GB vision)"
-      echo "  muse-glimmer  Muse-Glimmer-1.5-30B-Uncensored (AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF — 30B dense, baked uncensored, optional vision)"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
-      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Muse-Glimmer-1.5-30B-Uncensored-*; do
+      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-*; do
         if [ -d "$d" ]; then
           sz=$(du -sh "$d" 2>/dev/null | cut -f1 || echo "?")
           if [ "$d" = "$MODEL_DIR" ]; then
@@ -2783,13 +2714,13 @@ cmd_model() {
         echo "  (none found)"
       fi
       echo ""
-      echo "Switch anytime: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]"
+      echo "Switch anytime: qwen4 model use <qwen4|inkling> [QUANT] [--vision]"
       ;;
     use|switch|select)
       shift || true
       local target_raw="${1:-}" target_quant="" want_vision=0 mmproj_q=""
       if [ -z "$target_raw" ]; then
-        echo "Usage: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
+        echo "Usage: qwen4 model use <qwen4|inkling> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
         exit 1
       fi
       shift || true
@@ -2813,21 +2744,14 @@ cmd_model() {
 
       local target_model
       if ! target_model=$(normalize_model_id "$target_raw"); then
-        echo "Error: Unsupported model '${target_raw}'. Supported: qwen4, inkling, muse-glimmer" >&2
+        echo "Error: Unsupported model '${target_raw}'. Supported: qwen4, inkling" >&2
         exit 1
       fi
 
       if [ -z "$target_quant" ]; then
         # Prefer an already-downloaded directory for this model if present, else optimal RAM-tier default
         local existing_dir=""
-        if [ "$target_model" = "muse-glimmer" ]; then
-          for existing_dir in "${HOME}/models"/Muse-Glimmer-1.5-30B-Uncensored-*; do
-            if [ -d "$existing_dir" ]; then
-              target_quant="${existing_dir##*/Muse-Glimmer-1.5-30B-Uncensored-}"
-              break
-            fi
-          done
-        elif [ "$target_model" = "inkling" ]; then
+        if [ "$target_model" = "inkling" ]; then
           for existing_dir in "${HOME}/models"/Inkling-2-Mini-Uncensored-*; do
             if [ -d "$existing_dir" ]; then
               target_quant="${existing_dir##*/Inkling-2-Mini-Uncensored-}"
@@ -2848,35 +2772,7 @@ cmd_model() {
       local hf_ep=""
       local new_dir new_file new_mmproj="" new_alias new_mtp new_mtp_max new_lazy new_unc
 
-      if [ "$target_model" = "muse-glimmer" ]; then
-        case "$target_quant" in
-          IQ2_XXS|IQ2_XS|IQ2_S|IQ2_M|Q2_K|IQ3_XXS|IQ3_S|Q3_K_M|IQ4_XS|Q4_K_M|Q5_K_M|Q6_K|Q8_0) ;;
-          *)
-            echo "Error: Unsupported QUANT '${target_quant}' for muse-glimmer." >&2
-            echo "Valid: IQ2_XXS, IQ2_XS, IQ2_S, IQ2_M, Q2_K, IQ3_XXS, IQ3_S, Q3_K_M, IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0" >&2
-            exit 1
-            ;;
-        esac
-        new_dir="${HOME}/models/Muse-Glimmer-1.5-30B-Uncensored-${target_quant}"
-        local fname="Muse-Glimmer-1.5-30B-Uncensored-${target_quant}.gguf"
-        new_file="${new_dir}/${fname}"
-        new_alias="muse-glimmer-1.5-30b-uncensored"
-        new_mtp="off"
-        new_mtp_max="0"
-        new_lazy="off"
-        new_unc="baked"
-        mkdir -p "$new_dir"
-        hf_ep="$(select_fastest_hf_endpoint "${MUSE_HF_REPO}/resolve/main/${fname}")"
-        echo "Ensuring Muse-Glimmer-1.5-30B-Uncensored ${target_quant} from ${hf_ep}..."
-        download_resumable "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${fname}" "$new_file" 0
-        if [ "$want_vision" -eq 1 ]; then
-          case "$mmproj_q" in BF16|F16) ;; *) echo "Error: --mmproj-quant must be BF16 or F16" >&2; exit 1 ;; esac
-          local mname="mmproj-Muse-Glimmer-1.5-30B-Uncensored-${mmproj_q}.gguf"
-          new_mmproj="${new_dir}/${mname}"
-          echo "Ensuring Muse-Glimmer vision projector (${mmproj_q}, ~3.85 GB) from ${hf_ep}..."
-          download_resumable "${hf_ep}/${MUSE_HF_REPO}/resolve/main/${mname}" "$new_mmproj" 0
-        fi
-      elif [ "$target_model" = "inkling" ]; then
+      if [ "$target_model" = "inkling" ]; then
         case "$target_quant" in
           AD-IQ2_M|AD-IQ2_XXS|AD-IQ2_S|AD-IQ3_XXS|AD-IQ3_S|AD-IQ4_XS|AD-Q4_K|AD-Q5_K|AD-Q6_K|Q8_0) ;;
           *)
@@ -2959,7 +2855,7 @@ cmd_model() {
         set_config_kv "KV_TYPE" "$KV_TYPE"
         set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
         set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
-      elif { [ "$target_model" = "muse-glimmer" ] || [ "$target_model" = "inkling" ]; } && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
+      elif [ "$target_model" = "inkling" ] && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
         BATCH_SIZE="1024"
         UBATCH_SIZE="256"
         KV_TYPE="q8_0"
@@ -3011,7 +2907,7 @@ cmd_model() {
       fi
       ;;
     *)
-      echo "Usage: qwen4 model [status|list|use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]]" >&2
+      echo "Usage: qwen4 model [status|list|use <qwen4|inkling> [QUANT] [--vision]]" >&2
       exit 1
       ;;
   esac
@@ -3376,7 +3272,7 @@ try:
 except Exception:
     sys.exit(0)
 changed = False
-local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "muse-glimmer-1.5-30b-uncensored"}
+local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored"}
 for prov in (data.get("providers") or {}).values():
     for m in (prov.get("models") or []):
         if isinstance(m, dict) and m.get("id") in local_ids and m.get("contextWindow") != ctx:
@@ -3830,14 +3726,14 @@ apply_profile() {
       WIRED_TARGET=9216 ;;
     max16)
       # 16 GB machines: maximize safe context without OOM or page-cache thrashing.
-      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling/muse-glimmer, 196K on Qwen4
+      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling, 196K on Qwen4
       # (160K when Heretic-v3 LoRA is ON so wired memory stays below the 16 GB Engram cliff).
       if llama_supports_turbo_kv; then
         KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
         local _max16_ram
         _max16_ram=$(total_ram_gb)
         case "$MODEL" in
-          inkling|muse-glimmer) CONTEXT=262144 ;;
+          inkling) CONTEXT=262144 ;;
           *)
             if [ "${_max16_ram:-0}" -gt 0 ] && [ "${_max16_ram}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
               CONTEXT=163840
@@ -3848,7 +3744,6 @@ apply_profile() {
       else
         KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
         case "$MODEL" in
-          muse-glimmer) CONTEXT=262144 ;;
           inkling) CONTEXT=196608 ;;
           *) CONTEXT=131072 ;;
         esac
@@ -3859,7 +3754,7 @@ apply_profile() {
       LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=0
       WIRED_TARGET=14336 ;;
     1m)
-      # 1M context for 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer).
+      # 1M context for 24-64 GB+ machines.
       if llama_supports_turbo_kv; then
         KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
       else
@@ -3873,9 +3768,9 @@ apply_profile() {
       local _ram1m
       _ram1m=$(total_ram_gb)
       if [ "${_ram1m:-0}" -gt 0 ] && [ "${_ram1m}" -lt 24 ]; then
-        echo "Warning: detected ${_ram1m} GB RAM (< 24 GB). A 1M-token KV cache needs ~24+ GB free even with" >&2
+        echo "Warning: detected ${_ram1m} GB RAM (< 24 GB). A 1M-token KV cache needs ~24+ GB RAM even with" >&2
         echo "         quantized KV (turbo4/turbo3 or q4_0); llama-server will OOM or swap hard during prefill." >&2
-        echo "         1M context is only safe on 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer)." >&2
+        echo "         1M context is only safe on 24-64 GB+ machines." >&2
       fi ;;
     eco)
       CONTEXT=8192; NGL=30; MTP=off; MTP_MAX=0; SPEC_TYPE="draft-mtp"
@@ -4237,7 +4132,7 @@ cmd_stop() {
   else
     rm -f "$PID_FILE"
     local pids
-    pids=$(pgrep -f "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini|Muse-Glimmer-1\.5-30B)" || true)
+    pids=$(pgrep -f "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini)" || true)
     if [ -n "$pids" ]; then
       echo "$pids" | xargs kill 2>/dev/null || true
       echo "Stopped running llama-server process(es)."
@@ -4263,7 +4158,7 @@ cmd_status() {
   if is_running; then
     pid=$(cat "$PID_FILE")
   else
-    pid=$(pgrep -f "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini|Muse-Glimmer-1\.5-30B)" | head -n 1 || true)
+    pid=$(pgrep -f "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini)" | head -n 1 || true)
   fi
 
   if is_service_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
@@ -4406,7 +4301,7 @@ import json, os, sys, time, urllib.request
 host, port, model = sys.argv[1], sys.argv[2], sys.argv[3]
 auth_pair = os.environ.get("QWEN4_BENCH_AUTH", "")
 model_family = os.environ.get("QWEN4_BENCH_MODEL_ID", "qwen4")
-tmpl_kwargs = {"reasoning_effort": "low"} if model_family == "muse-glimmer" else {"enable_thinking": False}
+tmpl_kwargs = {"enable_thinking": False}
 body = {
     "model": model,
     "messages": [{"role": "user", "content": "Write a Python LRU cache class with TTL expiration (under 35 lines) and a 2-line usage example."}],
@@ -4501,7 +4396,7 @@ cmd_uninstall() {
   fi
 
   local d seen=""
-  for d in "$MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Muse-Glimmer-1.5-30B-Uncensored-*; do
+  for d in "$MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-*; do
     [ -n "$d" ] && [ -d "$d" ] || continue
     case ":$seen:" in *":$d:"*) continue ;; esac
     seen="${seen}:${d}"
@@ -4518,14 +4413,14 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-qwen4 — Run Qwen4-35B-A3B, Inkling-2-Mini-Uncensored, or Muse-Glimmer-1.5-30B-Uncensored locally on 16GB+ Macs & Linux
+qwen4 — Run Qwen4-35B-A3B or Inkling-2-Mini-Uncensored locally on 16GB+ Macs & Linux
 
 Usage:
   qwen4 start [-d|--daemon] [--ngl N] [--context N] [--host IP] [--port N] [--mtp-max N]
               [--auth USER:PASS] [--uncensored|--censored] [--webui|--no-webui]
               [--no-thinking] [--idle-timeout SEC | --always-on]
   qwen4 model [status|list]         # Show active & downloaded models
-  qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]  # Download (if needed) & switch active model
+  qwen4 model use <qwen4|inkling> [QUANT] [--vision]  # Download (if needed) & switch active model
   qwen4 idle [status | on [sec] | set <sec> | off | now]  # On-demand sleep/unload (~7 GB idle RAM, silent fan)
   qwen4 webui [on | off | status]         # Disable Web UI (API-only mode) or re-enable it
   qwen4 sleep                       # Unload model immediately (keep gateway & tunnel online)
@@ -4535,7 +4430,7 @@ Usage:
   qwen4 auth show                   # Display active username, password, and OpenAI apiKey string
   qwen4 auth off                    # Disable WebUI & API authentication
   qwen4 auth status                 # Show current authentication state
-  qwen4 uncensored [on|off|status]  # Qwen4: hot-toggle Heretic-v3 LoRA (~190 MB); Inkling & Muse-Glimmer are already uncensored
+  qwen4 uncensored [on|off|status]  # Qwen4: hot-toggle Heretic-v3 LoRA (~190 MB); Inkling is already uncensored
   qwen4 tunnel on                   # Expose via Cloudflare quick tunnel (HTTP/2, random *.trycloudflare.com URL)
   qwen4 tunnel off                  # Disable & stop the tunnel
   qwen4 tunnel token <token>        # Use a named Cloudflare tunnel (token auth, stable hostname)

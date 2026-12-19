@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line cross-platform installer for Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored (macOS & Linux; delegates to install.ps1 on Windows Git Bash)
+# One-line cross-platform installer for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored (macOS & Linux; delegates to install.ps1 on Windows Git Bash)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
 #     (opens a native GUI picker on macOS/Linux desktop; falls back to terminal menu over SSH)
-#   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
+#   curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 #     (skip GUI picker and install directly)
 #
 # Optional env overrides:
-#   MODEL=                        (leave unset for GUI picker; or set qwen4 | muse-glimmer | choose)
+#   MODEL=                        (leave unset for GUI picker; or set qwen4 | inkling | both | choose)
 #   NO_GUI=1 / YES=1              (skip GUI/menu picker and use defaults or env overrides)
-#   QUANT=                        (auto by RAM; qwen4: UD-IQ2_XXS/UD-IQ3_XXS/UD-IQ4_XS; muse-glimmer: IQ2_M/IQ4_XS/Q5_K_M/Q6_K)
-#   VISION=off                    (muse-glimmer only: set VISION=on to also download 3.85 GB mmproj vision projector)
-#   MMPROJ_QUANT=                 (muse-glimmer vision projector: auto F16 on 16GB, BF16 on 24GB+)
+#   QUANT=                        (auto by RAM; qwen4: UD-IQ2_XXS/UD-IQ3_XXS/UD-IQ4_XS; inkling: AD-IQ2_M/AD-IQ4_XS/AD-Q5_K/AD-Q6_K)
+#   VISION=off                    (inkling only: set VISION=on to also download 0.64 GB mmproj vision projector)
+#   MMPROJ_QUANT=                 (inkling vision projector: auto F16 on 16GB, BF16 on 24GB+)
 #   NGL=99                        (GPU layers; 99 offloads all layers to Metal GPU)
-#   CONTEXT=81920                 (80K context on 16GB Turbo for both models, 98304 on 24GB, 131072 on 32GB+)
+#   CONTEXT=81920                 (80K default stock; TurboQuant+ auto-sets 160K-196K on Qwen4, 200K-256K on Inkling)
 #   HOST=0.0.0.0                  (bind address; 0.0.0.0 enables LAN & remote Orca/Pi access, 127.0.0.1 for local-only)
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (qwen4 only: MTP speculative draft depth)
-#   UNCENSORED=on                 (qwen4 only: download & attach 190 MB Heretic-v3 LoRA; muse-glimmer is already uncensored)
+#   UNCENSORED=on                 (qwen4 only: download & attach 190 MB Heretic-v3 LoRA; inkling is already uncensored)
 #   AUTH=on                       (enabled by default on 0.0.0.0: generates random password + modern Web Login UI; set AUTH=off to disable)
 #   AUTH_USER=admin AUTH_PASS=... (optional: override username or password; if AUTH_PASS omitted when AUTH=on, auto-generates random password)
 #   BOOST=1                       (unlock iogpu.wired_limit_mb=14336 on 16GB Macs for -ngl 99 + 80K; set BOOST=0 to skip sudo)
@@ -30,7 +30,6 @@ REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/alicangnll/qwen4-mac/mai
 HF_ENDPOINT="${HF_ENDPOINT:-}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
-MUSE_HF_REPO="AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
@@ -47,9 +46,8 @@ normalize_model() {
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
-    muse-glimmer|muse|glimmer|muse-glimmer-1.5|muse-glimmer-1.5-30b|muse-glimmer-uncensored|muse-glimmer-1.5-30b-uncensored) echo "muse-glimmer" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, inkling, muse-glimmer, both" ;;
+    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, inkling, both" ;;
   esac
 }
 
@@ -64,7 +62,7 @@ NO_GUI="${NO_GUI:-0}"
 YES="${YES:-0}"
 INSTALL_BOTH=0
 
-# Optional CLI flags: --model <qwen4|muse-glimmer|both>, --change/--reconfigure/--choose, --no-gui, --yes
+# Optional CLI flags: --model <qwen4|inkling|both>, --change/--reconfigure/--choose, --no-gui, --yes
 while [ $# -gt 0 ]; do
   case "$1" in
     --model|-m) MODEL="${2:-}"; MODEL_EXPLICIT=1; shift ;;
@@ -229,38 +227,27 @@ else
 fi
 
 if [ "$TIER_GB" -ge 48 ]; then
-  _MG_Q="Q6_K"; _MG_SZ="22.9 GB"
   _INK_Q="AD-Q6_K"; _INK_SZ="23.9 GB"
 elif [ "$TIER_GB" -ge 32 ]; then
-  _MG_Q="Q5_K_M"; _MG_SZ="19.8 GB"
   _INK_Q="AD-Q5_K"; _INK_SZ="19.2 GB"
 elif [ "$TIER_GB" -ge 24 ]; then
-  _MG_Q="IQ4_XS"; _MG_SZ="15.2 GB"
   _INK_Q="AD-IQ4_XS"; _INK_SZ="15.1 GB"
 else
-  _MG_Q="IQ2_M"; _MG_SZ="9.85 GB"
   _INK_Q="AD-IQ2_M"; _INK_SZ="8.67 GB"
 fi
 
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
 Choose what you want to install:"
-  local _mg_ctx_lbl="128K ctx"
-  if [ "$MEM_GB" -lt 24 ]; then
-    _mg_ctx_lbl="80K ctx, ~10.1 GB RAM"
-  elif [ "$MEM_GB" -lt 32 ]; then
-    _mg_ctx_lbl="96K ctx"
-  fi
-  local opt1="1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s, 80K ctx)"
+  local opt1="1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s, 160K-196K ctx)"
   local opt2="2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
-  local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, ~25-32 tok/s, 80K ctx)"
+  local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, 200K+ ctx)"
   local opt4="4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj)"
-  local opt5="5) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ}, ${_mg_ctx_lbl})"
-  local opt6="6) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
-  local opt7="7) Custom — Pick model & quantization manually..."
+  local opt5="5) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  local opt6="6) Custom — Pick model & quantization manually..."
 
   local sel
-  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" "$opt7" 2>/dev/null || echo "__GUI_ERR__")"
+  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" 2>/dev/null || echo "__GUI_ERR__")"
   if [ "$sel" = "__GUI_ERR__" ] || [ -z "$sel" ]; then
     return 1
   fi
@@ -274,14 +261,12 @@ Choose what you want to install:"
     "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off" ;;
     "3)"*) MODEL="inkling"; VISION="off" ;;
     "4)"*) MODEL="inkling"; VISION="on" ;;
-    "5)"*) MODEL="muse-glimmer"; VISION="off" ;;
-    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
-    "7)"*)
+    "5)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
+    "6)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
         "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)" \
-        "Qwen4-35B-A3B (35B MoE / 3B active, fastest ~45 tok/s)" \
-        "Muse-Glimmer-1.5-30B-Uncensored (Meta 30B Dense, baked uncensored)")"
+        "Qwen4-35B-A3B (35B MoE / 3B active, fastest ~45 tok/s)")"
       [ "$m_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
       case "$m_sel" in
         Inkling*)
@@ -301,28 +286,6 @@ Choose what you want to install:"
           ex_sel="$(gui_choose "qwen4-mac Installer — Step 3/3" "Include Vision projector (image input, only +0.64 GB)?" "Install" \
             "Yes — Add Vision Projector (+0.64 GB mmproj)" \
             "No — Text Only")"
-          [ "$ex_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-          case "$ex_sel" in Yes*) VISION="on" ;; *) VISION="off" ;; esac
-          ;;
-        Muse-Glimmer*)
-          MODEL="muse-glimmer"
-          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/3" "Choose quantization for ${MEM_GB} GB Mac (recommended: ${_MG_Q}):" "Next" \
-            "IQ2_M (9.85 GB — 16 GB Mac recommended)" \
-            "IQ2_XXS (7.96 GB — 16 GB lightest)" \
-            "IQ2_S (9.13 GB — 16 GB light)" \
-            "Q2_K (10.69 GB — 16 GB)" \
-            "IQ3_XXS (11.14 GB — 16 GB tight)" \
-            "IQ3_S (12.52 GB — 24 GB Mac)" \
-            "IQ4_XS (15.22 GB — 24 GB Mac recommended)" \
-            "Q4_K_M (16.94 GB — 24 GB+ Mac)" \
-            "Q5_K_M (19.81 GB — 32 GB Mac recommended)" \
-            "Q6_K (22.87 GB — 48 GB+ Mac)" \
-            "Q8_0 (29.61 GB — 64 GB+ Mac)")"
-          [ "$q_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-          QUANT="${q_sel%% *}"
-          ex_sel="$(gui_choose "qwen4-mac Installer — Step 3/3" "Include Vision projector (image input, +3.85 GB)?" "Install" \
-            "No — Text Only (recommended on 16 GB)" \
-            "Yes — Add Vision Projector (+3.85 GB mmproj)")"
           [ "$ex_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
           case "$ex_sel" in Yes*) VISION="on" ;; *) VISION="off" ;; esac
           ;;
@@ -351,11 +314,10 @@ run_tui_picker() {
   say "Choose a model to install (${CHIP}, ${MEM_GB} GB RAM):"
   echo "  1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
   echo "  2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
-  echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, ~25-32 tok/s)"
+  echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, 200K+ ctx)"
   echo "  4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj)"
-  echo "  5) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ})"
-  echo "  6) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
-  printf "Select [1-6] (default 1, q to cancel): "
+  echo "  5) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  printf "Select [1-5] (default 1, q to cancel): "
   local _choice=""
   read -r _choice </dev/tty || _choice="1"
   case "${_choice:-1}" in
@@ -363,8 +325,7 @@ run_tui_picker() {
     2) MODEL="qwen4"; UNCENSORED="on" ;;
     3|inkling|inkling2) MODEL="inkling"; VISION="off" ;;
     4) MODEL="inkling"; VISION="on" ;;
-    5|muse|muse-glimmer|glimmer) MODEL="muse-glimmer"; VISION="off" ;;
-    6|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
+    5|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
     *) MODEL="qwen4" ;;
   esac
 }
@@ -459,17 +420,7 @@ PLIST
 fi
 
 # 3. Pick optimal defaults by model & memory/VRAM tier
-if [ "$MODEL" = "muse-glimmer" ]; then
-  HF_REPO="$MUSE_HF_REPO"
-  MODEL_DISPLAY="Muse-Glimmer-1.5-30B-Uncensored"
-  if [ -z "${QUANT:-}" ]; then
-    QUANT="$_MG_Q"
-  fi
-  case "$QUANT" in
-    IQ2_XXS|IQ2_XS|IQ2_S|IQ2_M|Q2_K|IQ3_XXS|IQ3_S|Q3_K_M|IQ4_XS|Q4_K_M|Q5_K_M|Q6_K|Q8_0) ;;
-    *) die "Unsupported QUANT '${QUANT}' for muse-glimmer. Valid: IQ2_XXS, IQ2_XS, IQ2_S, IQ2_M, Q2_K, IQ3_XXS, IQ3_S, Q3_K_M, IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0" ;;
-  esac
-elif [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "inkling" ]; then
   HF_REPO="$INKLING_HF_REPO"
   MODEL_DISPLAY="Inkling-2-Mini-Uncensored"
   if [ -z "${QUANT:-}" ]; then
@@ -546,7 +497,7 @@ UBATCH_SIZE="${UBATCH_SIZE:-}"
 KV_TYPE="${KV_TYPE:-q8_0}"
 KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
 KV_TYPE_V="${KV_TYPE_V:-}"
-if { [ "$MODEL" = "muse-glimmer" ] || [ "$MODEL" = "inkling" ]; } && [ "$MEM_GB" -lt 24 ]; then
+if [ "$MODEL" = "inkling" ] && [ "$MEM_GB" -lt 24 ]; then
   # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on ~200K vocab)
   # + asymmetric k8v4 KV at 80K context -> ~9.4-10.1 GiB total RSS.
   BATCH_SIZE="${BATCH_SIZE:-1024}"
@@ -594,34 +545,7 @@ if [ "$AUTH" != "off" ] && [ "$AUTH" != "0" ]; then
   fi
 fi
 
-if [ "$MODEL" = "muse-glimmer" ]; then
-  MTP="off"
-  MTP_MAX="0"
-  LAZY_MODE="off"
-  UNCENSORED="baked"
-  ALIAS="${ALIAS:-muse-glimmer-1.5-30b-uncensored}"
-  MODEL_DIR="${MODEL_DIR:-${HOME}/models/Muse-Glimmer-1.5-30B-Uncensored-${QUANT}}"
-  MODEL_FILE_NAME="Muse-Glimmer-1.5-30B-Uncensored-${QUANT}.gguf"
-  MODEL_FILE_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
-  if [ "$VISION" = "on" ] || [ "$VISION" = "1" ]; then
-    case "$MMPROJ_QUANT" in
-      BF16|F16) ;;
-      *) die "Unsupported MMPROJ_QUANT '${MMPROJ_QUANT}' (expected BF16 or F16)." ;;
-    esac
-    if [ "$MEM_GB" -lt 24 ]; then
-      warn "16 GB Mac detected with VISION=on: 3.85 GB mmproj will run on CPU (--no-mmproj-offload) to keep Metal GPU memory safe."
-    fi
-    MMPROJ_NAME="mmproj-Muse-Glimmer-1.5-30B-Uncensored-${MMPROJ_QUANT}.gguf"
-    MMPROJ_FILE="${MODEL_DIR}/${MMPROJ_NAME}"
-  fi
-  if [ "$MEM_GB" -lt 24 ]; then
-    case "$QUANT" in
-      IQ2_XXS|IQ2_XS|IQ2_S|IQ2_M|Q2_K|IQ3_XXS) ;;
-      *) warn "QUANT=${QUANT} exceeds typical 16 GB Mac mini RAM budget; IQ2_M (9.85 GB) or IQ2_XXS (7.96 GB) is recommended on 16 GB." ;;
-    esac
-  fi
-  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | vision ${VISION} | host ${HOST}"
-elif [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "inkling" ]; then
   MTP="off"
   MTP_MAX="0"
   LAZY_MODE="off"
@@ -655,32 +579,7 @@ free_disk_gb() {
   df -Pk "${HOME}" | awk 'NR==2 {print int($4 / 1048576)}'
 }
 
-if [ "$MODEL" = "muse-glimmer" ]; then
-  case "$QUANT" in
-    IQ2_XXS) NEED_GB=10 ;;
-    IQ2_XS|IQ2_S) NEED_GB=11 ;;
-    IQ2_M) NEED_GB=12 ;;
-    Q2_K|IQ3_XXS) NEED_GB=13 ;;
-    IQ3_S) NEED_GB=15 ;;
-    Q3_K_M) NEED_GB=16 ;;
-    IQ4_XS) NEED_GB=17 ;;
-    Q4_K_M) NEED_GB=19 ;;
-    Q5_K_M) NEED_GB=22 ;;
-    Q6_K) NEED_GB=25 ;;
-    Q8_0) NEED_GB=32 ;;
-    *) NEED_GB=16 ;;
-  esac
-  if [ -n "$MMPROJ_FILE" ] && [ ! -f "$MMPROJ_FILE" ]; then
-    NEED_GB=$(( NEED_GB + 4 ))
-  fi
-  if [ ! -f "$MODEL_FILE_PATH" ]; then
-    FREE_GB="$(free_disk_gb)"
-    if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then
-      die "Not enough free disk space (${FREE_GB} GB free). At least ${NEED_GB} GB is needed for ${MODEL_DISPLAY} ${QUANT}."
-    fi
-    ok "Disk space ok (${FREE_GB} GB available, need ~${NEED_GB} GB)"
-  fi
-elif [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "inkling" ]; then
   case "$QUANT" in
     AD-IQ2_M) NEED_GB=10 ;;
     AD-IQ2_XXS) NEED_GB=12 ;;
@@ -811,7 +710,7 @@ if [ "$OS_NAME" = "Darwin" ]; then
     say "Installing llama.cpp via Homebrew..."
     (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew install llama.cpp
   elif ! llama-server --help 2>&1 | grep -q -- "--lazy-mode"; then
-    say "Upgrading llama.cpp for Qwen4/Muse-Glimmer support..."
+    say "Upgrading llama.cpp for Qwen4/Inkling support..."
     (yes || true) | HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade llama.cpp
   fi
 else
@@ -934,7 +833,7 @@ download_resumable() {
 }
 
 mkdir -p "$MODEL_DIR"
-if [ "$MODEL" = "muse-glimmer" ] || [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "inkling" ]; then
   HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
   URL_MODEL="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}"
   say "Downloading ${MODEL_DISPLAY} ${QUANT} from ${HF_ENDPOINT} (resumable)..."
@@ -1130,7 +1029,7 @@ if [ -n "$AUTH_USER" ] && [ -n "$AUTH_PASS" ]; then
 fi
 say "All set! Quick commands:"
 echo "  qwen4 status                 # check RAM usage, Metal wired limit, and server health"
-echo "  qwen4 model list             # list/switch between Qwen4-35B-A3B and Muse-Glimmer-1.5-30B-Uncensored"
+echo "  qwen4 model list             # list/switch between Qwen4-35B-A3B and Inkling-2-Mini-Uncensored"
 echo "  qwen4 bench                  # run a built-in tok/s benchmark"
 echo "  qwen4 auth random [user]     # rotate to a new random password"
 echo "  qwen4 auth show              # print current username, password & apiKey"

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（同时支持 **Inkling-2-Mini-Uncensored** 与 **Muse-Glimmer-1.5-30B-Uncensored**）：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **~200K（`196,608`）上下文窗口**（实测 **33.8–39.7 tok/s** 生成、11K prompt **264.2 tok/s** prefill 且 **100% 精准大海捞针召回**、仅占 **12.5–12.7 GB** 物理内存）；或切回 80K `q8_0` Turbo 模式跑出 **42–46 tok/s**（**~11.6 GB** RSS）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
+一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B** 与 **Inkling-2-Mini-Uncensored**：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **160K–256K 上下文窗口**（Heretic-v3 LoRA 开启下 **128K 满上下文实测 38.92 tok/s**、**100% 精准大海捞针召回**、仅占 **12.6–12.8 GB** 物理内存）；或切回 80K `q8_0` Turbo 模式跑出 **42–46 tok/s**（**~11.6 GB** RSS）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
 
 实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用预编译 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases)（`llama.cpp` `b13494`）+ Unsloth `UD-IQ2_XXS` 动态量化版，全 40 层 Metal GPU 卸载（`-ngl 99` + 硬件 `fused top-k mask`），20.5B Engram 嵌入表放到 NVMe SSD 按需懒加载，MTP 投机解码（接受率 74–80%）及可选 Heretic-v3 无审查 LoRA。
 
@@ -45,10 +45,9 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# 或直接指定模型（qwen4 | inkling | muse-glimmer | both）：
+# 或直接指定模型（qwen4 | inkling | both）：
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
-curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
 
 ### Windows（PowerShell 5.1 / 7 — 原生 GUI + CUDA / Vulkan / CPU）
@@ -60,7 +59,7 @@ irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | ie
 .\install.ps1 -Change
 $env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# 或直接指定安装（qwen4 | inkling | muse-glimmer | both）：
+# 或直接指定安装（qwen4 | inkling | both）：
 $env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
@@ -79,8 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | 模型（`MODEL=...`） | Hugging Face 仓库 | 架构 | 按内存自动选量化 | Model ID（`ALIAS`） |
 |---|---|---|---|---|
 | `qwen4` *(默认)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（M4 16GB ~42–46 tok/s） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
-| `inkling` *(高速无审查 MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心，原生无审查，0.64 GB 视觉，M4 16GB ~25–32 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
-| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense（13 层全局 + 39 层滑动窗口，原生无审查，可选 3.85 GB 视觉，M4 16GB ~7 tok/s） | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
+| `inkling` *(原生无审查 MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心，原生无审查，0.64 GB 视觉，M4 16GB 实测 ~12.4–15.1 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 安装后随时切换模型，无需重新运行安装脚本：
 
@@ -88,9 +86,6 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 qwen4 model list                             # 查看当前与已下载模型
 qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
 qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
-qwen4 model use muse-glimmer                 # 自动下载并切换至 Muse-Glimmer-1.5-30B-Uncensored
-qwen4 model use muse-glimmer IQ3_XXS         # 指定量化档位（IQ2_XXS..Q8_0）
-qwen4 model use muse-glimmer Q4_K_M --vision # 同时启用 3.85 GB 视觉投影器
 qwen4 model use qwen4                        # 切回 Qwen4-35B-A3B
 ```
 
@@ -117,7 +112,7 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | **Apple M4 (16 GB) — Turbo + Heretic-v3 LoRA 复测** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`**（MTP 74–80%） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA（`KV=turbo4/turbo3`, QSA `use_sparse`）** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% 召回)* | **`38.92 tok/s` @ 128K**（短句 `43.7`） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` 无 LoRA（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
-| **Apple M4 (16 GB) — Muse-Glimmer 30B Dense `IQ2_M` + TurboQuant+（`256K / 512K / 1M`）** | **`256K / 512K / 1M`** | **10.2 / 10.9 / 11.6 GB** | **`53.7 tok/s` @ 13K** *(100% 召回)* | **`7.34 tok/s`** *(直达 1M 零 swap 增长)* |
+| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE）** | **`204,800` / `262,144`** | **9.88 / 10.28 GB (62–64%)** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`12.4–12.8 tok/s`**（80K `q8_0` 为 `15.1`） |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
@@ -130,14 +125,14 @@ qwen4 engine status                # 查看当前引擎、二进制路径、版�
 qwen4 engine turboquant            # 默认：自动下载预编译包并配置 196K–256K 上下文
 qwen4 engine turboquant --update   # 强制重新下载最新 Release 预编译包
 qwen4 llmtuning [status|on|off]    # 切换 3 阶段 SSD 权重换页（--turbo-async / --no-turbo-async）
-qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 160K（Qwen4+LoRA）/ 196K（Qwen4）/ 256K（Inkling & Muse-Glimmer）
+qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 160K（Qwen4+LoRA）/ 196K（Qwen4）/ 256K（Inkling）
 qwen4 engine default               # 随时切回 Homebrew/系统默认 llama-server（80K q8_0 极限速度）
 qwen4 engine /path/to/llama-server # 指定任意自定义 llama-server 路径
 ```
 
 - **LLMTuning（`qwen4 llmtuning on|off`）：** 16 GB 机器模型本身可常驻内存，因此默认关闭（`--no-turbo-async`）以保持满速 Metal 推理；开启后可对超大/CPU/部分卸载模型启用 3 阶段 `madvise` 换页 + 双缓冲预取 + `.tqr` 缓存（16 GB M4 `-ngl 0` 实测 22 GB Qwen4 仅占 **~1.93 GB 峰值内存、0 swap、16.2 tok/s**）。`qwen4 status` 与 `qwen4 engine status` 均实时展示 `LLMTuning:` 状态。
-- **Pi 自动同步：** 执行 `qwen4 engine` 或 `qwen4 profile` 时会自动同步更新 `~/.pi/agent/models.json` 中的 `contextWindow`（Qwen4 为 `196608`，Inkling / Muse-Glimmer 为 `262144`）。
-- **24–32 GB 与 1M 上下文说明：** 配合 `turbo4/turbo3`，1M 上下文理论 KV 占用约 ~7.3 GiB（Qwen4，indexer 保持 `q8_0`）、~7.0 GiB（Inkling）或 ~3.0 GiB（Muse-Glimmer），内存上可装入 24–32 GB 设备；但基础版 M4 完整 1M prefill 耗时需数小时，且 11K 以上长上下文精度仍待实测验证。Gemma 4 原生上限为 `256K`。
+- **Pi 自动同步：** 执行 `qwen4 engine`、`qwen4 profile` 或 `qwen4 context` 时会自动同步更新 `~/.pi/agent/models.json` 中的 `contextWindow`。
+- **24–32 GB 与 1M 上下文说明：** 配合 `turbo4/turbo3`，1M 上下文理论 KV 占用约 ~7.3 GiB（Qwen4，indexer 保持 `q8_0`）或 ~7.0 GiB（Inkling），内存上可装入 24–32 GB 设备；Qwen4 已实测至 **128K 100% 精准召回（38.92 tok/s）**。
 
 ## 无审查模式（Heretic-v3 LoRA — 零重复下载、零智商损失）
 
@@ -187,7 +182,7 @@ qwen4 tunnel token <your-token>  # 绑定 Cloudflare 固定域名命名隧道
 qwen4 profile desktop    # 24–32 GB+ 显存 / 64 GB+ 内存：256K ctx, k8v8, Engram 常驻内存, MTP 3
 qwen4 profile ultra      # 16 GB+ GPU / 64 GB RAM：256K ctx, --lazy-mode off, MTP 4, slot-save
 qwen4 profile max16      # 16 GB 机器最大安全上下文：TurboQuant+ 下 196K–256K (turbo4/turbo3)
-qwen4 profile 1m         # 24–64 GB+ 机器（或 16 GB + Muse-Glimmer）：1M ctx, turbo4/turbo3
+qwen4 profile 1m         # 24–64 GB+ 机器：1M ctx, turbo4/turbo3
 qwen4 profile cool       # 16 GB Mac mini 长上下文低发热：128K ctx, k8v4, MTP 2, 60s 休眠
 qwen4 profile turbo      # ~12 GB：80K ctx, KV q8_0, MTP 3, -ngl 99
 qwen4 profile balanced   # ~10 GB：40K ctx, KV q4_0, MTP 2
@@ -199,7 +194,7 @@ qwen4 profile eco        # ~6–7 GB：8K ctx, 关闭 MTP, -ngl 30
 
 ```bash
 qwen4 start -d                 # 后台启动服务（http://0.0.0.0:8080）
-qwen4 model list               # 查看当前与已下载模型（qwen4 / inkling / muse-glimmer）
+qwen4 model list               # 查看当前与已下载模型（qwen4 / inkling）
 qwen4 model use inkling        # 切换至 Inkling-2-Mini-Uncensored
 qwen4 engine [status|default|turboquant|<path>]  # 切换 TurboQuant+（默认）或原生 llama-server
 qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]  # 查看或永久修改上下文长度（自动同步 Pi）
@@ -261,7 +256,7 @@ qwen4 uninstall [--purge-models] [--reset-wired] [--all]  # 完整卸载
 - **内置网页聊天**：`http://<mac-ip>:8080`
 - **Base URL**：`http://<mac-ip>:8080/v1`
 - **API Key**：`llamacpp`（开启鉴权后为 `"<username>:<password>"`）
-- **Model ID**：`qwen4-35b-a3b`（或 `inkling-2-mini-uncensored` / `muse-glimmer-1.5-30b-uncensored`）
+- **Model ID**：`qwen4-35b-a3b`（或 `inkling-2-mini-uncensored`）
 
 ## 卸载（macOS、Linux & Windows）
 
@@ -304,7 +299,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 - 上游项目：[Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - TurboQuant+ / LLMTuning 引擎：[alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus)（基于 [TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus)）
-- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)、[AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
+- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
 - 推理引擎：[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ## License

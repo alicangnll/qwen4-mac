@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Clean Windows uninstaller for qwen4-mac (Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored)
+  Clean Windows uninstaller for qwen4-mac (Qwen4-35B-A3B & Inkling-2-Mini-Uncensored)
 .EXAMPLE
   irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.ps1 | iex
   .\uninstall.ps1 -All -Yes
@@ -72,7 +72,7 @@ $foundModels = @()
 if ($CfgModelDir -and (Test-Path $CfgModelDir)) { $foundModels += $CfgModelDir }
 if (Test-Path $ModelsRoot) {
   Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Muse-Glimmer-1.5-30B-Uncensored-*" } |
+    Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" } |
     ForEach-Object { if ($foundModels -notcontains $_.FullName) { $foundModels += $_.FullName } }
 }
 

@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Native Windows CLI launcher & manager for Qwen4-35B-A3B & Muse-Glimmer-1.5-30B-Uncensored
+  Native Windows CLI launcher & manager for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored
 #>
 param(
   [Parameter(Position = 0)]
@@ -26,7 +26,6 @@ $TunnelLog  = Join-Path $ConfDir "tunnel.log"
 $ModelsRoot = Join-Path $env:USERPROFILE "models"
 
 $Qwen4Repo   = "unsloth/Qwen4-35B-A3B-GGUF"
-$MuseRepo    = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
 $InklingRepo = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 $HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
@@ -54,11 +53,7 @@ function Load-Config {
   }
   if (-not $cfg.KV_TYPE_K) { $cfg.KV_TYPE_K = $cfg.KV_TYPE }
   if (-not $cfg.KV_TYPE_V) { $cfg.KV_TYPE_V = $cfg.KV_TYPE }
-  if ($cfg.MODEL -eq "muse-glimmer") {
-    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT)" }
-    if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf" }
-    if (-not $cfg.ALIAS) { $cfg.ALIAS = "muse-glimmer-1.5-30b-uncensored" }
-  } elseif ($cfg.MODEL -eq "inkling") {
+  if ($cfg.MODEL -eq "inkling") {
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$($cfg.QUANT)" }
     if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf" }
     if (-not $cfg.ALIAS) { $cfg.ALIAS = "inkling-2-mini-uncensored" }
@@ -86,9 +81,6 @@ function Set-ConfigKv([string]$Key, [string]$Val) {
 
 function Get-ModelPath($cfg) {
   if ($cfg.MODEL_FILE) { return $cfg.MODEL_FILE }
-  if ($cfg.MODEL -eq "muse-glimmer") {
-    return (Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf")
-  }
   if ($cfg.MODEL -eq "inkling") {
     return (Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf")
   }
@@ -171,12 +163,11 @@ function Build-LlamaArgs($cfg) {
   $mpath = Get-ModelPath $cfg
   $argsList = @("-m", $mpath)
   $ramGb = Get-TotalRamGb
-  $isBaked = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
+  $isBaked = ($cfg.MODEL -eq "inkling")
   if ($isBaked) {
     $argsList += "--jinja"
     if ($cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
       $argsList += @("--mmproj", $cfg.MMPROJ_FILE, "--image-max-tokens", "4096")
-      if ($cfg.MODEL -eq "muse-glimmer" -and $ramGb -lt 24) { $argsList += "--no-mmproj-offload" }
     }
   } else {
     $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
@@ -249,7 +240,7 @@ function Cmd-Start($subArgs) {
   }
   New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
   $argsList = Build-LlamaArgs $cfg
-  $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+  $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
 
   if ($daemon) {
     Write-Host "Starting $display ($($cfg.QUANT), -ngl $($cfg.NGL), -c $($cfg.CONTEXT))..."
@@ -313,7 +304,7 @@ function Cmd-Stop {
 
 function Cmd-Status {
   $cfg = Load-Config
-  $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+  $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
   if (Test-ServerRunning) {
     $p = [int](Get-Content $PidFile | Select-Object -First 1)
     $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
@@ -370,7 +361,7 @@ function Cmd-Model($subArgs) {
   $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
   switch ($sub) {
     { $_ -in @("list", "ls", "status") } {
-      $display = if ($cfg.MODEL -eq "muse-glimmer") { "Muse-Glimmer-1.5-30B-Uncensored" } else { "Qwen4-35B-A3B" }
+      $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
       Write-Host "Active model: $($cfg.MODEL) ($display)"
       Write-Host "  Quant:      $($cfg.QUANT)"
       Write-Host "  Alias:      $($cfg.ALIAS)"
@@ -379,54 +370,20 @@ function Cmd-Model($subArgs) {
       Write-Host "Available models:"
       Write-Host "  qwen4         Qwen4-35B-A3B ($Qwen4Repo)"
       Write-Host "  inkling       Inkling-2-Mini-Uncensored ($InklingRepo)"
-      Write-Host "  muse-glimmer  Muse-Glimmer-1.5-30B-Uncensored ($MuseRepo)"
       Write-Host ""
-      Write-Host "Switch: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]"
+      Write-Host "Switch: qwen4 model use <qwen4|inkling> [QUANT] [--vision]"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|inkling> [QUANT] [--vision]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
-      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^(muse|glimmer)") { "muse-glimmer" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM" }
+      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, inkling)" }
       $targetQ = ""; $wantVision = $false
       for ($i = 2; $i -lt $subArgs.Count; $i++) {
         if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
         elseif ($subArgs[$i] -notlike "-*") { $targetQ = $subArgs[$i] }
       }
       $ramGb = Get-TotalRamGb
-      if ($targetM -eq "muse-glimmer") {
-        if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "Q6_K" } elseif ($ramGb -ge 32) { "Q5_K_M" } elseif ($ramGb -ge 24) { "IQ4_XS" } else { "IQ2_M" } }
-        $newDir = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$targetQ"
-        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
-        $fn = "Muse-Glimmer-1.5-30B-Uncensored-$targetQ.gguf"
-        $fp = Join-Path $newDir $fn
-        $hf = Select-FastestHfEndpoint "$MuseRepo/resolve/main/$fn"
-        Write-Host "Ensuring $fn from $hf..."
-        Invoke-FastDownload "$hf/$MuseRepo/resolve/main/$fn" $fp
-        $mm = ""
-        if ($wantVision) {
-          $mq = if ($ramGb -lt 24) { "F16" } else { "BF16" }
-          $mn = "mmproj-Muse-Glimmer-1.5-30B-Uncensored-$mq.gguf"
-          $mm = Join-Path $newDir $mn
-          Write-Host "Ensuring $mn from $hf..."
-          Invoke-FastDownload "$hf/$MuseRepo/resolve/main/$mn" $mm
-        }
-        Set-ConfigKv "MODEL" "muse-glimmer"
-        Set-ConfigKv "QUANT" $targetQ
-        Set-ConfigKv "MODEL_DIR" $newDir
-        Set-ConfigKv "MODEL_FILE" $fp
-        Set-ConfigKv "MMPROJ_FILE" $mm
-        Set-ConfigKv "ALIAS" "muse-glimmer-1.5-30b-uncensored"
-        Set-ConfigKv "MTP" "off"
-        Set-ConfigKv "MTP_MAX" "0"
-        Set-ConfigKv "LAZY_MODE" "off"
-        Set-ConfigKv "UNCENSORED" "baked"
-        if ($ramGb -lt 24) {
-          Set-ConfigKv "BATCH_SIZE" "1024"
-          Set-ConfigKv "UBATCH_SIZE" "256"
-          Set-ConfigKv "KV_TYPE_K" "q8_0"
-          Set-ConfigKv "KV_TYPE_V" "q4_0"
-        }
-      } elseif ($targetM -eq "inkling") {
+      if ($targetM -eq "inkling") {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" } }
         $newDir = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$targetQ"
         New-Item -ItemType Directory -Force -Path $newDir | Out-Null
@@ -456,8 +413,14 @@ function Cmd-Model($subArgs) {
         if ($ramGb -lt 24) {
           Set-ConfigKv "BATCH_SIZE" "1024"
           Set-ConfigKv "UBATCH_SIZE" "256"
-          Set-ConfigKv "KV_TYPE_K" "q8_0"
-          Set-ConfigKv "KV_TYPE_V" "q4_0"
+          if ($cfg.ENGINE -eq "turboquant" -or ($cfg.KV_TYPE_K -like "turbo*")) {
+            Set-ConfigKv "KV_TYPE" "turbo4"
+            Set-ConfigKv "KV_TYPE_K" "turbo4"
+            Set-ConfigKv "KV_TYPE_V" "turbo3"
+          } else {
+            Set-ConfigKv "KV_TYPE_K" "q8_0"
+            Set-ConfigKv "KV_TYPE_V" "q4_0"
+          }
         }
       } else {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" } }
@@ -499,14 +462,13 @@ function Cmd-Profile($subArgs) {
     Write-Host "  GPU layers: -ngl $($cfg.NGL)"
     Write-Host "  KV cache:   K=$($cfg.KV_TYPE_K) / V=$($cfg.KV_TYPE_V)"
     Write-Host "  Batch:      -b $(if ($cfg.BATCH_SIZE) { $cfg.BATCH_SIZE } else { 'default' }) -ub $(if ($cfg.UBATCH_SIZE) { $cfg.UBATCH_SIZE } else { 'default' })"
-    if ($cfg.MODEL -ne "muse-glimmer") {
+    if ($cfg.MODEL -eq "qwen4") {
       Write-Host "  MTP:        $($cfg.MTP) (max=$($cfg.MTP_MAX)) | lazy=$($cfg.LAZY_MODE)"
     }
     return
   }
 
-  $isMuse = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
-  $isBaked = $isMuse
+  $isBaked = ($cfg.MODEL -eq "inkling")
   $ramGb = Get-TotalRamGb
   $turboKv = $false
   if ($name -in @("max16", "1m")) {
@@ -523,8 +485,7 @@ function Cmd-Profile($subArgs) {
         else { $ctx = "196608" }
       } else {
         $kvk = "q4_0"; $kvv = "q4_0"
-        if ($cfg.MODEL -eq "muse-glimmer") { $ctx = "262144" }
-        elseif ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
+        if ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
         else { $ctx = "131072" }
       }
       $ngl="99"; $mtp="on"; $mmax="2"; $bs="1024"; $ubs="256"; $lazy="on"
@@ -536,7 +497,7 @@ function Cmd-Profile($subArgs) {
       New-Item -ItemType Directory -Force -Path $slot | Out-Null
       if ($ramGb -gt 0 -and $ramGb -lt 24) {
         Write-Host "Warning: detected $ramGb GB RAM (< 24 GB). A 1M-token KV cache needs ~24+ GB free even with quantized KV (turbo4/turbo3 or q4_0); llama-server will OOM or swap hard during prefill." -ForegroundColor Yellow
-        Write-Host "         1M context is only safe on 24-64 GB+ machines (or 16 GB with TurboQuant+ Muse-Glimmer)." -ForegroundColor Yellow
+        Write-Host "         1M context is only safe on 24-64 GB+ machines." -ForegroundColor Yellow
       }
     }
     "cool"     { $ctx="131072"; $ngl="99"; $mtp="on";  $mmax="2"; $kvk="q8_0"; $kvv="q4_0"; $bs="1024"; $ubs="256";  $lazy="on"  }
@@ -551,7 +512,7 @@ function Cmd-Profile($subArgs) {
       Write-Host "  max16     16 GB machines: max safe ctx w/o OOM (turbo4/turbo3 KV w/ TurboQuant+ engine, else q4_0)"
       Write-Host "  1m        1M ctx (1048576) for 24-64 GB+ machines, turbo4/turbo3 KV (else q4_0)"
       Write-Host "  cool      128K ctx (131072), k8v4, -b 1024 -ub 256"
-      Write-Host "  turbo      80K ctx (81920),  q8_0 (k8v4 on 16GB muse-glimmer) [default]"
+      Write-Host "  turbo      80K ctx (81920),  q8_0 (k8v4 on 16GB inkling) [default]"
       Write-Host "  balanced   40K ctx (40960),  q4_0"
       Write-Host "  lite       24K ctx (24576),  q4_0, -ngl 35"
       Write-Host "  eco         8K ctx (8192),   q4_0, -ngl 30"
@@ -559,7 +520,7 @@ function Cmd-Profile($subArgs) {
     }
   }
 
-  if ($isMuse) {
+  if ($isBaked) {
     $mtp = "off"; $mmax = "0"; $lazy = "off"
     if ($ramGb -lt 24) {
       $bs = "1024"; $ubs = "256"
@@ -918,7 +879,7 @@ function Cmd-Engine($subArgs) {
         Write-Host "TurboQuant+ engine saved: $found"
         Write-Host "Turbo KV flags: $tqFlags"
         if ($tqFlags -match "turbo4") {
-          $isBaked = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
+          $isBaked = ($cfg.MODEL -eq "inkling")
           $ramGb = Get-TotalRamGb
           $tqCtx = if ($isBaked) { 262144 } elseif ($ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on") { 163840 } else { 196608 }
           $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
@@ -960,7 +921,7 @@ function Cmd-Engine($subArgs) {
 
 function Cmd-Uncensored($subArgs) {
   $cfg = Load-Config
-  if ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling") {
+  if ($cfg.MODEL -eq "inkling") {
     Write-Host "$($cfg.MODEL) already has refusal-direction ablation baked in."
     return
   }
@@ -1012,7 +973,7 @@ function Cmd-Bench {
   $hhost = Get-HealthHost $cfg
   $hdrs = Get-AuthHeaders $cfg
   $hdrs["Content-Type"] = "application/json"
-  $tmpl = if ($cfg.MODEL -eq "muse-glimmer") { @{ reasoning_effort = "low" } } else { @{ enable_thinking = $false } }
+  $tmpl = @{ enable_thinking = $false }
   $body = @{
     model = $cfg.ALIAS
     messages = @(@{ role = "user"; content = "Write a Python LRU cache class with TTL expiration (under 35 lines) and a 2-line usage example." })
@@ -1046,7 +1007,7 @@ function Cmd-Uninstall($subArgs) {
   if (Test-Path $ConfDir) { Remove-Item -Recurse -Force $ConfDir }
   if ($pm) {
     Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
-      Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Muse-Glimmer-1.5-30B-Uncensored-*" } |
+      Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" } |
       ForEach-Object { Remove-Item -Recurse -Force $_.FullName; Write-Host "Removed $($_.FullName)" }
   }
   Write-Host "Removed config. To also remove $AppRoot and PATH entry, run uninstall.ps1."
@@ -1054,13 +1015,13 @@ function Cmd-Uninstall($subArgs) {
 
 function Show-Usage {
   @"
-qwen4 (Windows) — Run Qwen4-35B-A3B, Inkling-2-Mini-Uncensored, or Muse-Glimmer-1.5-30B-Uncensored locally via llama.cpp
+qwen4 (Windows) — Run Qwen4-35B-A3B or Inkling-2-Mini-Uncensored locally via llama.cpp
 
 Usage:
   qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]
   qwen4 stop
   qwen4 status
-  qwen4 model [list | use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]]
+  qwen4 model [list | use <qwen4|inkling> [QUANT] [--vision]]
   qwen4 engine [status|default|turboquant [--update]|<path>]  # Switch llama-server engine (auto-downloads TurboQuant+ release)
   qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]       # Show or change context window (+ sync Pi)
   qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]     # Show or change KV cache quantization
