@@ -3286,9 +3286,10 @@ valid_kv_type() {
 cmd_kv() {
   local a1="${1:-status}" a2="${2:-}"
   if [ "$a1" = "status" ]; then
+    resolve_llama_bin
     echo "KV Cache:    K=${KV_TYPE_K} / V=${KV_TYPE_V}"
-    echo "Engine:      ${ENGINE} ($(resolve_llama_bin))"
-    echo "Turbo KV:    $(engine_turbo_kv_flags "$(resolve_llama_bin)")"
+    echo "Engine:      ${ENGINE} (${LLAMA_BIN})"
+    echo "Turbo KV:    $(engine_turbo_kv_flags "${LLAMA_BIN}")"
     echo "Change with: qwen4 kv <turbo4/turbo3 | turbo4/turbo2 | k8v4 | q8_0 | q4_0 | f16>"
     return 0
   fi
