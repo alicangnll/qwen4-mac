@@ -32,7 +32,7 @@ $HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/mai
 function Load-Config {
   $cfg = @{
     MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""
-    ENGINE = "default"; LLAMA_SERVER_BIN = ""
+    ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
     BATCH_SIZE = ""; UBATCH_SIZE = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"
@@ -100,6 +100,16 @@ function Get-LlamaBin($cfg) {
     Write-Host "Error: configured LLAMA_SERVER_BIN is not accessible: $($cfg.LLAMA_SERVER_BIN)" -ForegroundColor Red
     Write-Host "Fix it with: qwen4 engine default   (or edit $ConfigFile)"
     exit 1
+  }
+  if ($cfg.ENGINE -eq "turboquant") {
+    $tqCands = @(
+      (Join-Path $env:USERPROFILE ".local\lib\turboquant\llama-server.exe"),
+      (Join-Path $env:LOCALAPPDATA "qwen4-mac\llama.cpp-turboquant\llama-server.exe"),
+      (Join-Path $env:USERPROFILE "Documents\GitHub\TurboTuning\llama-cpp-turboquant\build\bin\llama-server.exe"),
+      (Join-Path $env:USERPROFILE "Documents\GitHub\turboquant_plus\llama-cpp-turboquant\build\bin\llama-server.exe")
+    )
+    $tqFound = $tqCands | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($tqFound) { return $tqFound }
   }
   if ($cfg.LLAMA_BIN -and (Test-Path $cfg.LLAMA_BIN)) { return $cfg.LLAMA_BIN }
   $c1 = Join-Path $LlamaDir "llama-server.exe"

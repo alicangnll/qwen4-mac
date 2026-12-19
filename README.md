@@ -216,17 +216,16 @@ Then apply: `sudo sysctl -w iogpu.wired_limit_mb=<value> && qwen4 stop && qwen4 
 
 Additionally, `qwen4 start` now measures **live free RAM** before launching and auto-clamps the context window if other processes are eating memory, so the server never OOM-kills mid-load. KV cache types are independently configurable via `KV_TYPE_K` / `KV_TYPE_V` (e.g., `k8v4` = `q8_0` K + `q4_0` V in `cool` profile for ~25% smaller KV with minimal quality impact).
 
-### Optional: TurboQuant+ KV compression (Prebuilt OS Releases)
+### TurboQuant+ Engine & KV Compression (Default, Prebuilt OS Releases)
 
-By default, `qwen4` uses the **stock `llama-server`** (`ENGINE=default`) for maximum decode speed on short contexts and 2-bit quants. When you need **long context (`196K–256K+` on 16 GB Macs)** without OOM or `q4_0` quality loss, switch to the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) engine (`llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV cache):
+By default (`ENGINE=turboquant`), the installer automatically downloads the OS-appropriate prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) `llama-server` (`llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV cache + optional LLMTuning) into `~/.local/lib/turboquant/`. You can switch between TurboQuant+ and stock `llama-server` anytime:
 
 ```bash
-qwen4 engine turboquant            # Auto-downloads OS-appropriate prebuilt release to ~/.local/lib/turboquant/
-                                   # (macos-arm64, linux-x64, linux-arm64, windows-x64)
+qwen4 engine status                # Active engine, resolved binary path, version, and turbo2/turbo3/turbo4 KV support
+qwen4 engine turboquant            # Default: auto-downloads OS-appropriate prebuilt release (macos-arm64, linux-x64, linux-arm64, windows-x64)
 qwen4 engine turboquant --update   # Force re-download the latest release bundle
 qwen4 profile max16                # 196K (Qwen4) / 256K (Inkling & Muse-Glimmer) with turbo4/turbo3 KV on 16 GB
-qwen4 engine status                # Active engine, resolved binary path, version, and turbo2/turbo3/turbo4 KV support
-qwen4 engine default               # Switch back to stock llama-server anytime (fastest for short/2-bit runs)
+qwen4 engine default               # Switch to stock Homebrew/PATH llama-server anytime (e.g. short/2-bit baseline)
 qwen4 engine /path/to/llama-server # Use any custom llama-server binary
 ```
 

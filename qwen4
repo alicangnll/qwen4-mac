@@ -87,9 +87,9 @@ AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
-# Inference engine selection: 'default' = system llama-server on PATH,
-# 'turboquant' = TurboQuant+ build (auto-discovered), 'custom' = explicit LLAMA_SERVER_BIN
-ENGINE="${ENGINE:-default}"
+# Inference engine selection: 'turboquant' = TurboQuant+ release/build (default),
+# 'default' = system llama-server on PATH, 'custom' = explicit LLAMA_SERVER_BIN
+ENGINE="${ENGINE:-turboquant}"
 LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-}"
 LLAMA_BIN_CMD=""
 
@@ -285,6 +285,18 @@ resolve_llama_bin() {
       return 0
     fi
     return 1
+  fi
+  if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+    local _cand
+    for _cand in \
+      "${TURBOQUANT_LIB_DIR}/llama-server" \
+      "${HOME}/Documents/GitHub/TurboTuning/llama-cpp-turboquant/build/bin/llama-server" \
+      "${HOME}/Documents/GitHub/turboquant_plus/llama-cpp-turboquant/build/bin/llama-server"; do
+      if [ -x "$_cand" ]; then
+        LLAMA_BIN_CMD="$_cand"
+        return 0
+      fi
+    done
   fi
   if command -v llama-server >/dev/null 2>&1; then
     LLAMA_BIN_CMD="$(command -v llama-server)"

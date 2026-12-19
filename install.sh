@@ -1039,6 +1039,7 @@ POLL_LEVEL="${POLL_LEVEL}"
 CACHE_RAM="${CACHE_RAM}"
 NO_WARMUP="${NO_WARMUP}"
 THREADS="${THREADS}"
+ENGINE="${ENGINE:-turboquant}"
 AUTH_USER="${AUTH_USER}"
 AUTH_PASS="${AUTH_PASS}"
 ALIAS="${ALIAS}"
@@ -1047,6 +1048,15 @@ chmod 600 "${CONF_DIR}/config.env"
 
 ok "Installed CLI to ${BIN_DIR}/qwen4"
 ok "Saved config to ${CONF_DIR}/config.env"
+
+# Default to prebuilt TurboQuant+ llama-server release (falls back cleanly to stock llama-server if unavailable)
+if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+  say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
+  if ! "${BIN_DIR}/qwen4" engine turboquant; then
+    warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+    "${BIN_DIR}/qwen4" engine default >/dev/null 2>&1 || true
+  fi
+fi
 
 # Also symlink into /opt/homebrew/bin (or /usr/local/bin) when writable so `qwen4` works immediately in current shells
 for _sys_bin in /opt/homebrew/bin /usr/local/bin; do

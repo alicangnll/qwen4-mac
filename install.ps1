@@ -628,6 +628,7 @@ $cfgLines = @(
   "UBATCH_SIZE=`"$UbatchSize`"",
   "REASONING_PRESERVE=`"off`"",
   "UNCENSORED=`"$Uncensored`"",
+  "ENGINE=`"$(if ($env:ENGINE) { $env:ENGINE } else { 'turboquant' })`"",
   "AUTH_USER=`"$AuthUser`"",
   "AUTH_PASS=`"$AuthPass`"",
   "ALIAS=`"$Alias`""
@@ -635,6 +636,20 @@ $cfgLines = @(
 $cfgLines | Set-Content -Path $ConfigFile -Encoding UTF8
 Ok "Installed CLI to $CliCmd"
 Ok "Saved config to $ConfigFile"
+
+if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
+  Say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
+  try {
+    & $CliPs1 engine turboquant
+    if ($LASTEXITCODE -ne 0) {
+      Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+      & $CliPs1 engine default | Out-Null
+    }
+  } catch {
+    Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+    & $CliPs1 engine default | Out-Null
+  }
+}
 
 if ($NoStart.IsPresent -or $env:NO_START -eq "1") {
   Write-Host ""
