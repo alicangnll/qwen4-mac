@@ -264,6 +264,8 @@ qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (H
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost [MB]               # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
 qwen4 engine [status|default|turboquant|<path>]  # Switch between TurboQuant+ (default) and stock llama-server
+qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]  # Show or permanently change context window (+ sync Pi)
+qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]  # Show or permanently change KV cache quantization
 qwen4 llmtuning [status|on|off]                  # Toggle LLMTuning SSD weight paging (--turbo-async / --no-turbo-async)
 qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Set permanent RAM/performance profile
 qwen4 status                   # Show health, engine, LLMTuning state, Metal wired limit, PID, and live RSS usage

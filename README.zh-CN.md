@@ -183,6 +183,8 @@ qwen4 start -d                 # 后台启动服务（http://0.0.0.0:8080）
 qwen4 model list               # 查看当前与已下载模型（qwen4 / inkling / muse-glimmer）
 qwen4 model use inkling        # 切换至 Inkling-2-Mini-Uncensored
 qwen4 engine [status|default|turboquant|<path>]  # 切换 TurboQuant+（默认）或原生 llama-server
+qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]  # 查看或永久修改上下文长度（自动同步 Pi）
+qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]  # 查看或修改 KV 缓存量化类型
 qwen4 llmtuning [status|on|off]                  # 开启/关闭 LLMTuning SSD 权重换页
 qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # 切换内存/性能档位
 qwen4 auth random|show|set|off # 管理 Web 登录与 API 鉴权

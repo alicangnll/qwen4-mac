@@ -509,6 +509,12 @@ if [ -z "${NGL:-}" ]; then
   fi
 fi
 
+_USER_SET_CONTEXT=0
+[ -n "${CONTEXT:-}" ] && _USER_SET_CONTEXT=1
+_USER_SET_KV=0
+if [ -n "${KV_TYPE:-}" ] || [ -n "${KV_TYPE_K:-}" ] || [ -n "${KV_TYPE_V:-}" ]; then
+  _USER_SET_KV=1
+fi
 if [ -z "${CONTEXT:-}" ]; then
   if [ "$OS_NAME" = "Darwin" ]; then
     if [ "$MEM_GB" -ge 32 ]; then
@@ -1040,6 +1046,7 @@ CACHE_RAM="${CACHE_RAM}"
 NO_WARMUP="${NO_WARMUP}"
 THREADS="${THREADS}"
 ENGINE="${ENGINE:-turboquant}"
+LLMTUNING="${LLMTUNING:-off}"
 AUTH_USER="${AUTH_USER}"
 AUTH_PASS="${AUTH_PASS}"
 ALIAS="${ALIAS}"
@@ -1052,7 +1059,15 @@ ok "Saved config to ${CONF_DIR}/config.env"
 # Default to prebuilt TurboQuant+ llama-server release (falls back cleanly to stock llama-server if unavailable)
 if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
   say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
-  if ! "${BIN_DIR}/qwen4" engine turboquant; then
+  if "${BIN_DIR}/qwen4" engine turboquant; then
+    # Preserve explicit CONTEXT / KV_TYPE overrides passed by the user at install time
+    if [ "$_USER_SET_CONTEXT" -eq 1 ]; then
+      "${BIN_DIR}/qwen4" context "${CONTEXT}" >/dev/null 2>&1 || true
+    fi
+    if [ "$_USER_SET_KV" -eq 1 ]; then
+      "${BIN_DIR}/qwen4" kv "${KV_TYPE_K}" "${KV_TYPE_V}" >/dev/null 2>&1 || true
+    fi
+  else
     warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
     "${BIN_DIR}/qwen4" engine default >/dev/null 2>&1 || true
   fi

@@ -629,6 +629,7 @@ $cfgLines = @(
   "REASONING_PRESERVE=`"off`"",
   "UNCENSORED=`"$Uncensored`"",
   "ENGINE=`"$(if ($env:ENGINE) { $env:ENGINE } else { 'turboquant' })`"",
+  "LLMTUNING=`"$(if ($env:LLMTUNING) { $env:LLMTUNING } else { 'off' })`"",
   "AUTH_USER=`"$AuthUser`"",
   "AUTH_PASS=`"$AuthPass`"",
   "ALIAS=`"$Alias`""
@@ -644,6 +645,9 @@ if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
     if ($LASTEXITCODE -ne 0) {
       Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
       & $CliPs1 engine default | Out-Null
+    } else {
+      if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
+      if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
     }
   } catch {
     Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."

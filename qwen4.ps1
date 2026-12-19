@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Qwen4Version = "1.2.1"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -577,6 +578,7 @@ function Cmd-Profile($subArgs) {
   Set-ConfigKv "BATCH_SIZE" $bs
   Set-ConfigKv "UBATCH_SIZE" $ubs
   if ($name -eq "1m") { Set-ConfigKv "SLOT_SAVE_PATH" $slot } else { Set-ConfigKv "SLOT_SAVE_PATH" "" }
+  Sync-PiModelsContext ([int]$ctx)
   Write-Host "Profile '$name' saved: -c $ctx, -ngl $ngl, KV=$kvk/$kvv, batch=$(if($bs){$bs}else{'default'})/$(if($ubs){$ubs}else{'default'})$(if ($name -eq '1m') { ', slot-save=' + $slot })" -ForegroundColor Green
   if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
 }
@@ -630,6 +632,137 @@ function Install-TurboQuantRelease {
   return $null
 }
 
+function Sync-PiModelsContext([int]$NewCtx) {
+  if ($NewCtx -lt 2048) { return }
+  $piFile = Join-Path $env:USERPROFILE ".pi\agent\models.json"
+  if (-not (Test-Path $piFile)) { return }
+  try {
+    $cfg = Load-Config
+    $alias = if ($cfg.ALIAS) { $cfg.ALIAS } else { "qwen4-35b-a3b" }
+    $data = Get-Content -Path $piFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $changed = $false
+    if ($data.providers) {
+      foreach ($prop in $data.providers.PSObject.Properties) {
+        $prov = $prop.Value
+        if ($prov.models) {
+          foreach ($m in $prov.models) {
+            if ($m.id -eq $alias) {
+              $m.contextWindow = $NewCtx
+              $changed = $true
+            }
+          }
+        }
+      }
+    }
+    if ($changed) {
+      $data | ConvertTo-Json -Depth 12 | Set-Content -Path $piFile -Encoding UTF8
+    }
+  } catch {}
+}
+
+function Parse-ContextValue([string]$Raw) {
+  $low = $Raw.Trim().ToLowerInvariant()
+  switch ($low) {
+    "8k"   { return 8192 }
+    "16k"  { return 16384 }
+    "24k"  { return 24576 }
+    "32k"  { return 32768 }
+    "40k"  { return 40960 }
+    "64k"  { return 65536 }
+    "80k"  { return 81920 }
+    "96k"  { return 98304 }
+    "128k" { return 131072 }
+    "160k" { return 163840 }
+    "196k" { return 196608 }
+    "256k" { return 262144 }
+    "512k" { return 524288 }
+    "1m"   { return 1048576 }
+  }
+  if ($low -match '^(\d+)k$') { return ([int]$Matches[1]) * 1024 }
+  if ($low -match '^(\d+)m$') { return ([int]$Matches[1]) * 1048576 }
+  if ($low -match '^\d+$')    { return [int]$low }
+  return 0
+}
+
+function Cmd-Context($subArgs) {
+  $cfg = Load-Config
+  $arg = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  if ($arg -eq "status") {
+    Write-Host "Context:     $($cfg.CONTEXT)"
+    Write-Host "KV Cache:    $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V)"
+    Write-Host "Uncensored:  $($cfg.UNCENSORED)"
+    Write-Host "Change with: qwen4 context <N|64k|80k|128k|160k|196k|256k|512k|1m>"
+    return
+  }
+  $newCtx = Parse-ContextValue $arg
+  if ($newCtx -lt 2048 -or $newCtx -gt 1048576) {
+    Write-Host "Error: invalid context '$arg'. Use 2048..1048576 or shorthand (e.g. 64k, 128k, 160k, 196k, 256k, 512k, 1m)." -ForegroundColor Red
+    exit 1
+  }
+  $ramGb = Get-TotalRamGb
+  if ($cfg.MODEL -eq "qwen4" -and $ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on" -and $newCtx -gt 163840) {
+    Write-Host "Warning: 16 GB RAM + Heretic-v3 LoRA at -c $newCtx (>160K) may reduce speed due to page-cache pressure (160K recommended)." -ForegroundColor Yellow
+  }
+  Set-ConfigKv "CONTEXT" ([string]$newCtx)
+  Sync-PiModelsContext $newCtx
+  Write-Host "Context saved: -c $newCtx (synced Pi models.json if present)."
+  if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+}
+
+function Cmd-Kv($subArgs) {
+  $cfg = Load-Config
+  $a1 = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  $a2 = if ($subArgs.Count -gt 1) { $subArgs[1] } else { "" }
+  if ($a1 -eq "status") {
+    $bin = Get-LlamaBin $cfg
+    Write-Host "KV Cache:    K=$($cfg.KV_TYPE_K) / V=$($cfg.KV_TYPE_V)"
+    Write-Host "Engine:      $($cfg.ENGINE) ($bin)"
+    Write-Host "Turbo KV:    $(Get-EngineTurboFlags $bin)"
+    Write-Host "Change with: qwen4 kv <turbo4/turbo3 | turbo4/turbo2 | k8v4 | q8_0 | q4_0 | f16>"
+    return
+  }
+  $low = $a1.ToLowerInvariant()
+  if ($low -eq "k8v4") { $k = "q8_0"; $v = "q4_0" }
+  elseif ($low -eq "k8v8") { $k = "q8_0"; $v = "q8_0" }
+  elseif ($low -eq "k4v4") { $k = "q4_0"; $v = "q4_0" }
+  elseif ($low -like "*/*") { $parts = $low.Split("/", 2); $k = $parts[0]; $v = $parts[1] }
+  else { $k = $low; $v = if ($a2) { $a2.ToLowerInvariant() } else { $low } }
+  $valid = @("f16","bf16","q8_0","q4_0","q4_1","q5_0","q5_1","turbo2","turbo3","turbo4")
+  if ($k -notin $valid -or $v -notin $valid) {
+    Write-Host "Error: invalid KV type '$k/$v'. Valid: $($valid -join ', ')" -ForegroundColor Red
+    exit 1
+  }
+  if (($k -like "turbo*" -or $v -like "turbo*") -and -not (Test-TurboKv $cfg)) {
+    Write-Host "Error: active llama-server does not support $k/$v. Run 'qwen4 engine turboquant' first." -ForegroundColor Red
+    exit 1
+  }
+  Set-ConfigKv "KV_TYPE" $k; Set-ConfigKv "KV_TYPE_K" $k; Set-ConfigKv "KV_TYPE_V" $v
+  Write-Host "KV cache saved: K=$k / V=$v."
+  if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+}
+
+function Cmd-LLMTuning($subArgs) {
+  $cfg = Load-Config
+  $mode = if ($subArgs.Count -gt 0) { $subArgs[0].ToLowerInvariant() } else { "status" }
+  switch ($mode) {
+    "status" {
+      $st = if ($cfg.LLMTUNING -eq "on") { "ON (--turbo-async; auto-skipped when all layers are on GPU)" } else { "OFF (--no-turbo-async; RAM-resident speed)" }
+      Write-Host "LLMTuning:   $st"
+    }
+    "on" {
+      Set-ConfigKv "LLMTUNING" "on"
+      Write-Host "LLMTuning enabled (LLMTUNING=on)."
+      if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
+    }
+    "off" {
+      Set-ConfigKv "LLMTUNING" "off"
+      Write-Host "LLMTuning disabled (LLMTUNING=off; passes --no-turbo-async)."
+      if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
+    }
+    default { Write-Host "Usage: qwen4 llmtuning [status|on|off]"; exit 1 }
+  }
+}
+
 function Cmd-Engine($subArgs) {
   $cfg = Load-Config
   $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
@@ -679,6 +812,7 @@ function Cmd-Engine($subArgs) {
             Set-ConfigKv "CONTEXT" ([string]$tqCtx)
             Set-ConfigKv "KV_TYPE" "turbo4"; Set-ConfigKv "KV_TYPE_K" "turbo4"; Set-ConfigKv "KV_TYPE_V" "turbo3"
             Set-ConfigKv "BATCH_SIZE" "1024"; Set-ConfigKv "UBATCH_SIZE" "256"
+            Sync-PiModelsContext $tqCtx
             Write-Host "TurboQuant+ context & KV configured: -c $tqCtx, KV=turbo4/turbo3, batch=1024/256"
           }
         }
@@ -724,6 +858,7 @@ function Cmd-Uncensored($subArgs) {
       $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
       if ($ramGb -gt 0 -and $ramGb -lt 24 -and $curCtx -gt 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
         Set-ConfigKv "CONTEXT" "163840"
+        Sync-PiModelsContext 163840
         Write-Host "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA."
       }
       Write-Host "UNCENSORED=on saved."
@@ -813,11 +948,15 @@ Usage:
   qwen4 status
   qwen4 model [list | use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]]
   qwen4 engine [status|default|turboquant [--update]|<path>]  # Switch llama-server engine (auto-downloads TurboQuant+ release)
+  qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]       # Show or change context window (+ sync Pi)
+  qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]     # Show or change KV cache quantization
+  qwen4 llmtuning [status|on|off]                             # Toggle TurboQuant+ LLMTuning weight paging
   qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]
   qwen4 uncensored [on|off|status]
   qwen4 auth [status|show|random|off]
   qwen4 bench
   qwen4 logs
+  qwen4 version
   qwen4 uninstall [--purge-models|--all]
 "@ | Write-Host
 }
@@ -829,10 +968,17 @@ switch ($Command.ToLowerInvariant()) {
   "model"      { Cmd-Model $Rest }
   "profile"    { Cmd-Profile $Rest }
   "engine"     { Cmd-Engine $Rest }
+  "context"    { Cmd-Context $Rest }
+  "ctx"        { Cmd-Context $Rest }
+  "kv"         { Cmd-Kv $Rest }
+  "llmtuning"  { Cmd-LLMTuning $Rest }
   "uncensored" { Cmd-Uncensored $Rest }
   "auth"       { Cmd-Auth $Rest }
   "bench"      { Cmd-Bench }
   "logs"       { Cmd-Logs }
+  "version"    { Write-Host "qwen4 $Qwen4Version" }
+  "--version"  { Write-Host "qwen4 $Qwen4Version" }
+  "-v"         { Write-Host "qwen4 $Qwen4Version" }
   "uninstall"  { Cmd-Uninstall $Rest }
   default      { Show-Usage }
 }
