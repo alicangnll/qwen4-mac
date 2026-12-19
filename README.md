@@ -20,7 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# Or pass a model directly (qwen4 | muse-glimmer | both):
+# Or pass a model directly (qwen4 | inkling | muse-glimmer | both):
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
@@ -34,13 +35,14 @@ irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | ie
 .\install.ps1 -Change
 $env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# Or install directly (qwen4 | muse-glimmer | both):
+# Or install directly (qwen4 | inkling | muse-glimmer | both):
+$env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
 
-> **Both Models (`MODEL=both`) on 16 GB Machines:** Both models are downloaded to disk, `/v1/models` exposes **both** `qwen4-35b-a3b` and `muse-glimmer-1.5-30b-uncensored`, and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
+> **Multi-Model (`MODEL=both`) on 16 GB Machines:** Downloads both fast MoE models (`qwen4-35b-a3b` + `inkling-2-mini-uncensored`) to disk. `/v1/models` exposes every installed model (`qwen4-35b-a3b`, `inkling-2-mini-uncensored`, `muse-glimmer-1.5-30b-uncensored`), and the `qwen4` gateway automatically unloads the inactive model and wakes the requested one on demand (~2–4 s via `mmap`) — keeping only **1 model in RAM at a time** so a 16 GB Mac mini never OOMs.
 
-If Hugging Face is slow in your region, pass a mirror via `HF_ENDPOINT` (resumable downloads):
+Downloads automatically benchmark `huggingface.co` vs `hf-mirror.com` and pick the fastest mirror (and use `aria2c` 16-connection acceleration when installed). You can still pin a custom mirror via `HF_ENDPOINT`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
@@ -50,13 +52,16 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | Model (`MODEL=...`) | Hugging Face Repo | Architecture | Auto Quant by RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
-| `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
-| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense (13 full-attn + 39 sliding, baked uncensored, optional vision) | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
+| `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (~42–46 tok/s on M4 16GB) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `inkling` *(fast uncensored MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core, baked uncensored, 0.64 GB vision, ~25–32 tok/s on M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense (13 full-attn + 39 sliding, baked uncensored, optional 3.85 GB vision, ~7 tok/s on M4 16GB) | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
 
 Switch models anytime after installation without re-running the installer:
 
 ```bash
 qwen4 model list                             # Show active & downloaded models
+qwen4 model use inkling                      # Download (if needed) & switch to Inkling-2-Mini-Uncensored (8.67 GB on 16GB)
+qwen4 model use inkling --vision             # Also download & enable lightweight 0.64 GB vision projector (mmproj)
 qwen4 model use muse-glimmer                 # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
 qwen4 model use muse-glimmer IQ3_XXS         # Pick a specific quant (IQ2_XXS..Q8_0)
 qwen4 model use muse-glimmer Q4_K_M --vision # Also download & enable 3.85 GB vision projector (mmproj)
@@ -216,7 +221,8 @@ For even smaller KV cache on long contexts, build the [`alicangnll/turboquant_pl
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
-qwen4 model list               # Show active & downloaded models (qwen4 / muse-glimmer)
+qwen4 model list               # Show active & downloaded models (qwen4 / inkling / muse-glimmer)
+qwen4 model use inkling        # Download (if needed) & switch to Inkling-2-Mini-Uncensored (fast MoE)
 qwen4 model use muse-glimmer   # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
 qwen4 model use qwen4          # Switch back to Qwen4-35B-A3B
 qwen4 auth random [user]       # Generate strong random password + enable modern Web Login UI
@@ -309,6 +315,9 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 ## Environment Overrides
 
 ```bash
+# Install Inkling-2-Mini-Uncensored (fast 26.4B MoE) with optional 0.64 GB vision projector
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling VISION=on bash
+
 # Install Muse-Glimmer-1.5-30B-Uncensored with a specific quant + optional vision projector
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer QUANT=IQ4_XS VISION=on bash
 
@@ -335,6 +344,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 - Upstream project: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - Dynamic GGUF quants: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- Inkling-2-Mini Uncensored GGUF: [AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
 - Muse-Glimmer Uncensored GGUF: [AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
 - Inference engine: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
 

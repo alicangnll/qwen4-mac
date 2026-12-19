@@ -24,9 +24,10 @@ $LogFile    = Join-Path $ConfDir "server.log"
 $TunnelLog  = Join-Path $ConfDir "tunnel.log"
 $ModelsRoot = Join-Path $env:USERPROFILE "models"
 
-$Qwen4Repo  = "unsloth/Qwen4-35B-A3B-GGUF"
-$MuseRepo   = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
-$HereticRel = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+$Qwen4Repo   = "unsloth/Qwen4-35B-A3B-GGUF"
+$MuseRepo    = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+$InklingRepo = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+$HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 function Load-Config {
   $cfg = @{
@@ -55,6 +56,10 @@ function Load-Config {
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT)" }
     if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf" }
     if (-not $cfg.ALIAS) { $cfg.ALIAS = "muse-glimmer-1.5-30b-uncensored" }
+  } elseif ($cfg.MODEL -eq "inkling") {
+    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$($cfg.QUANT)" }
+    if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf" }
+    if (-not $cfg.ALIAS) { $cfg.ALIAS = "inkling-2-mini-uncensored" }
   } else {
     $cfg.MODEL = "qwen4"
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Qwen4-35B-A3B-$($cfg.QUANT)" }
@@ -81,6 +86,9 @@ function Get-ModelPath($cfg) {
   if ($cfg.MODEL_FILE) { return $cfg.MODEL_FILE }
   if ($cfg.MODEL -eq "muse-glimmer") {
     return (Join-Path $cfg.MODEL_DIR "Muse-Glimmer-1.5-30B-Uncensored-$($cfg.QUANT).gguf")
+  }
+  if ($cfg.MODEL -eq "inkling") {
+    return (Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf")
   }
   return (Join-Path $cfg.MODEL_DIR "Qwen4-35B-A3B-$($cfg.QUANT)-00001-of-00002.gguf")
 }
@@ -124,11 +132,12 @@ function Build-LlamaArgs($cfg) {
   $mpath = Get-ModelPath $cfg
   $argsList = @("-m", $mpath)
   $ramGb = Get-TotalRamGb
-  if ($cfg.MODEL -eq "muse-glimmer") {
+  $isBaked = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
+  if ($isBaked) {
     $argsList += "--jinja"
     if ($cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
       $argsList += @("--mmproj", $cfg.MMPROJ_FILE, "--image-max-tokens", "4096")
-      if ($ramGb -lt 24) { $argsList += "--no-mmproj-offload" }
+      if ($cfg.MODEL -eq "muse-glimmer" -and $ramGb -lt 24) { $argsList += "--no-mmproj-offload" }
     }
   } else {
     $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
@@ -150,13 +159,13 @@ function Build-LlamaArgs($cfg) {
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
-  if ($cfg.MODEL -ne "muse-glimmer" -and $cfg.MTP -eq "on") {
+  if (-not $isBaked -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
   }
   if ($cfg.REASONING_PRESERVE -eq "off") {
     $argsList += "--no-reasoning-preserve"
   }
-  if ($cfg.MODEL -ne "muse-glimmer" -and $cfg.UNCENSORED -eq "on") {
+  if (-not $isBaked -and $cfg.UNCENSORED -eq "on") {
     $loraPath = Join-Path $cfg.MODEL_DIR "lora\Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
     if (-not (Test-Path $loraPath)) {
       New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
@@ -321,14 +330,15 @@ function Cmd-Model($subArgs) {
       Write-Host ""
       Write-Host "Available models:"
       Write-Host "  qwen4         Qwen4-35B-A3B ($Qwen4Repo)"
+      Write-Host "  inkling       Inkling-2-Mini-Uncensored ($InklingRepo)"
       Write-Host "  muse-glimmer  Muse-Glimmer-1.5-30B-Uncensored ($MuseRepo)"
       Write-Host ""
-      Write-Host "Switch: qwen4 model use <qwen4|muse-glimmer> [QUANT] [--vision]"
+      Write-Host "Switch: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|muse-glimmer> [QUANT] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|inkling|muse-glimmer> [QUANT] [--vision]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
-      $targetM = if ($rawM -match "^(muse|glimmer)") { "muse-glimmer" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM" }
+      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^(muse|glimmer)") { "muse-glimmer" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM" }
       $targetQ = ""; $wantVision = $false
       for ($i = 2; $i -lt $subArgs.Count; $i++) {
         if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
@@ -358,6 +368,39 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MODEL_FILE" $fp
         Set-ConfigKv "MMPROJ_FILE" $mm
         Set-ConfigKv "ALIAS" "muse-glimmer-1.5-30b-uncensored"
+        Set-ConfigKv "MTP" "off"
+        Set-ConfigKv "MTP_MAX" "0"
+        Set-ConfigKv "LAZY_MODE" "off"
+        Set-ConfigKv "UNCENSORED" "baked"
+        if ($ramGb -lt 24) {
+          Set-ConfigKv "BATCH_SIZE" "1024"
+          Set-ConfigKv "UBATCH_SIZE" "256"
+          Set-ConfigKv "KV_TYPE_K" "q8_0"
+          Set-ConfigKv "KV_TYPE_V" "q4_0"
+        }
+      } elseif ($targetM -eq "inkling") {
+        if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" } }
+        $newDir = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$targetQ"
+        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        $fn = "Inkling-2-Mini-Uncensored-$targetQ.gguf"
+        $fp = Join-Path $newDir $fn
+        $hf = Select-FastestHfEndpoint "$InklingRepo/resolve/main/$fn"
+        Write-Host "Ensuring $fn from $hf..."
+        Invoke-FastDownload "$hf/$InklingRepo/resolve/main/$fn" $fp
+        $mm = ""
+        if ($wantVision) {
+          $mq = if ($ramGb -lt 24) { "F16" } else { "BF16" }
+          $mn = "mmproj-Inkling-2-Mini-Uncensored-$mq.gguf"
+          $mm = Join-Path $newDir $mn
+          Write-Host "Ensuring $mn from $hf..."
+          Invoke-FastDownload "$hf/$InklingRepo/resolve/main/$mn" $mm
+        }
+        Set-ConfigKv "MODEL" "inkling"
+        Set-ConfigKv "QUANT" $targetQ
+        Set-ConfigKv "MODEL_DIR" $newDir
+        Set-ConfigKv "MODEL_FILE" $fp
+        Set-ConfigKv "MMPROJ_FILE" $mm
+        Set-ConfigKv "ALIAS" "inkling-2-mini-uncensored"
         Set-ConfigKv "MTP" "off"
         Set-ConfigKv "MTP_MAX" "0"
         Set-ConfigKv "LAZY_MODE" "off"
@@ -412,7 +455,7 @@ function Cmd-Profile($subArgs) {
     return
   }
 
-  $isMuse = ($cfg.MODEL -eq "muse-glimmer")
+  $isMuse = ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling")
   $ramGb = Get-TotalRamGb
   switch ($name) {
     "desktop"  { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="4096"; $ubs="4096"; $lazy="off" }
@@ -459,8 +502,8 @@ function Cmd-Profile($subArgs) {
 
 function Cmd-Uncensored($subArgs) {
   $cfg = Load-Config
-  if ($cfg.MODEL -eq "muse-glimmer") {
-    Write-Host "Muse-Glimmer-1.5-30B-Uncensored already has refusal-direction ablation baked in."
+  if ($cfg.MODEL -eq "muse-glimmer" -or $cfg.MODEL -eq "inkling") {
+    Write-Host "$($cfg.MODEL) already has refusal-direction ablation baked in."
     return
   }
   $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
@@ -534,7 +577,7 @@ function Cmd-Uninstall($subArgs) {
   if (Test-Path $ConfDir) { Remove-Item -Recurse -Force $ConfDir }
   if ($pm) {
     Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
-      Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Muse-Glimmer-1.5-30B-Uncensored-*" } |
+      Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Muse-Glimmer-1.5-30B-Uncensored-*" } |
       ForEach-Object { Remove-Item -Recurse -Force $_.FullName; Write-Host "Removed $($_.FullName)" }
   }
   Write-Host "Removed config. To also remove $AppRoot and PATH entry, run uninstall.ps1."

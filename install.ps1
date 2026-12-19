@@ -25,6 +25,7 @@ $RepoRaw       = if ($env:REPO_RAW) { $env:REPO_RAW.TrimEnd('/') } else { "https
 $HfEndpoint    = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "" }
 $Qwen4Repo     = "unsloth/Qwen4-35B-A3B-GGUF"
 $MuseRepo      = "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+$InklingRepo   = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 $HereticRel    = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 $AppRoot       = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -44,9 +45,10 @@ function Normalize-Model([string]$raw) {
   $r = if ($raw) { $raw.Trim().ToLowerInvariant() } else { "qwen4" }
   switch ($r) {
     { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b") } { return "qwen4" }
+    { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
     { $_ -in @("muse-glimmer", "muse", "glimmer", "muse-glimmer-1.5", "muse-glimmer-1.5-30b", "muse-glimmer-uncensored", "muse-glimmer-1.5-30b-uncensored") } { return "muse-glimmer" }
     { $_ -in @("both", "all") } { return "both" }
-    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, muse-glimmer, both" }
+    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, inkling, muse-glimmer, both" }
   }
 }
 
@@ -104,6 +106,8 @@ $Q4AutoQ  = if ($TierGb -ge 32) { "UD-IQ4_XS" } elseif ($TierGb -ge 24) { "UD-IQ
 $Q4AutoSz = if ($TierGb -ge 32) { "~31 GB" } elseif ($TierGb -ge 24) { "~26 GB" } else { "~23.4 GB" }
 $MgAutoQ  = if ($TierGb -ge 48) { "Q6_K" } elseif ($TierGb -ge 32) { "Q5_K_M" } elseif ($TierGb -ge 24) { "IQ4_XS" } else { "IQ2_M" }
 $MgAutoSz = if ($TierGb -ge 48) { "22.9 GB" } elseif ($TierGb -ge 32) { "19.8 GB" } elseif ($TierGb -ge 24) { "15.2 GB" } else { "9.85 GB" }
+$InkAutoQ  = if ($TierGb -ge 48) { "AD-Q6_K" } elseif ($TierGb -ge 32) { "AD-Q5_K" } elseif ($TierGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" }
+$InkAutoSz = if ($TierGb -ge 48) { "23.9 GB" } elseif ($TierGb -ge 32) { "19.2 GB" } elseif ($TierGb -ge 24) { "15.1 GB" } else { "8.67 GB" }
 
 # 2. Remembered installer choice or graphical Windows Forms picker
 $ModelRaw = if ($Both.IsPresent) { "both" } elseif ($Model) { $Model } elseif ($env:MODEL) { $env:MODEL } else { "" }
@@ -207,12 +211,13 @@ if (-not $SkipGui) {
   $gpuSummary = if ($VramGb -gt 0) { "$GpuName (${VramGb} GB VRAM)" } else { "$GpuName" }
   $subtitle = "Detected: $CpuName | ${MemGb} GB RAM | $gpuSummary`nChoose what you want to install:"
   $opts = @(
-    "1) Qwen4-35B-A3B — Fast Default ($Q4AutoQ, $Q4AutoSz, 80K ctx)",
+    "1) Qwen4-35B-A3B — Fastest MoE ($Q4AutoQ, $Q4AutoSz, 80K ctx)",
     "2) Qwen4-35B-A3B + Uncensored LoRA ($Q4AutoQ + 190 MB Heretic-v3)",
-    "3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense ($MgAutoQ, $MgAutoSz, 80K ctx)",
-    "4) Muse-Glimmer-1.5-30B-Uncensored + Vision ($MgAutoQ + 3.85 GB mmproj)",
-    "5) Both Models — Qwen4 + Muse-Glimmer (install both, switch via CLI)",
-    "6) Custom — Pick model & quantization manually..."
+    "3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 80K ctx)",
+    "4) Inkling-2-Mini-Uncensored + Vision ($InkAutoQ + 0.64 GB mmproj)",
+    "5) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense ($MgAutoQ, $MgAutoSz, 80K ctx)",
+    "6) Both Fast MoEs — Qwen4 + Inkling-2-Mini (install both)",
+    "7) Custom — Pick model & quantization manually..."
   )
 
   Say "Opening graphical model selector..."
@@ -221,14 +226,15 @@ if (-not $SkipGui) {
   if ($picked -eq "__GUI_ERR__") {
     Write-Host ""
     Say "Choose a model to install:"
-    foreach ($o in $opts[0..4]) { Write-Host "  $o" }
-    $ans = Read-Host "Select [1-5] (default 1, q to cancel)"
+    foreach ($o in $opts[0..5]) { Write-Host "  $o" }
+    $ans = Read-Host "Select [1-6] (default 1, q to cancel)"
     if ($ans -match "^[qQ]$") { Say "Installation cancelled."; exit 0 }
     switch ($ans) {
       "2" { $ModelRaw = "qwen4"; $Uncensored = "on" }
-      "3" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
-      "4" { $ModelRaw = "muse-glimmer"; $Vision = "on" }
-      "5" { $ModelRaw = "both"; $Uncensored = "on" }
+      "3" { $ModelRaw = "inkling"; $Vision = "off" }
+      "4" { $ModelRaw = "inkling"; $Vision = "on" }
+      "5" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
+      "6" { $ModelRaw = "both"; $Uncensored = "on" }
       default { $ModelRaw = "qwen4" }
     }
   } elseif ($picked -eq "__CANCELLED__") {
@@ -238,16 +244,39 @@ if (-not $SkipGui) {
     switch -Wildcard ($picked) {
       "1)*" { $ModelRaw = "qwen4"; $Uncensored = "off"; $Vision = "off" }
       "2)*" { $ModelRaw = "qwen4"; $Uncensored = "on"; $Vision = "off" }
-      "3)*" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
-      "4)*" { $ModelRaw = "muse-glimmer"; $Vision = "on" }
-      "5)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
-      "6)*" {
+      "3)*" { $ModelRaw = "inkling"; $Vision = "off" }
+      "4)*" { $ModelRaw = "inkling"; $Vision = "on" }
+      "5)*" { $ModelRaw = "muse-glimmer"; $Vision = "off" }
+      "6)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
+      "7)*" {
         $mPick = Show-WinFormsPicker "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" @(
+          "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)",
           "Qwen4-35B-A3B (35B MoE / 3B active, fastest)",
           "Muse-Glimmer-1.5-30B-Uncensored (Meta 30B Dense, baked uncensored)"
         )
         if ($mPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-        if ($mPick -like "Muse-Glimmer*") {
+        if ($mPick -like "Inkling*") {
+          $ModelRaw = "inkling"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose quantization (recommended: $InkAutoQ):" "Next" @(
+            "AD-IQ2_M (8.67 GB — 16 GB recommended)",
+            "AD-IQ2_XXS (10.51 GB — 16 GB)",
+            "AD-IQ2_S (11.64 GB — 16 GB tight)",
+            "AD-IQ3_S (13.34 GB — 24 GB)",
+            "AD-IQ4_XS (15.08 GB — 24 GB recommended)",
+            "AD-Q4_K (16.53 GB — 24 GB+)",
+            "AD-Q5_K (19.16 GB — 32 GB recommended)",
+            "AD-Q6_K (23.87 GB — 48 GB+)",
+            "Q8_0 (27.82 GB — 64 GB+)"
+          )
+          if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+          $QuantRaw = $qPick.Split(" ")[0]
+          $vPick = Show-WinFormsPicker "qwen4-mac Installer — Step 3/3" "Include Vision projector (+0.64 GB mmproj)?" "Install" @(
+            "Yes — Add Vision Projector (+0.64 GB mmproj)",
+            "No — Text Only"
+          )
+          if ($vPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+          $Vision = if ($vPick -like "Yes*") { "on" } else { "off" }
+        } elseif ($mPick -like "Muse-Glimmer*") {
           $ModelRaw = "muse-glimmer"
           $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose quantization (recommended: $MgAutoQ):" "Next" @(
             "IQ2_M (9.85 GB — 16 GB RAM/VRAM recommended)",
@@ -336,6 +365,27 @@ if ($ModelId -eq "muse-glimmer") {
   $Uncensored = "baked"
   $MmprojQ    = if ($env:MMPROJ_QUANT) { $env:MMPROJ_QUANT } elseif ($TierGb -lt 24) { "F16" } else { "BF16" }
   $MmprojFile = if ($Vision -eq "on" -or $Vision -eq "1") { Join-Path $ModelDir "mmproj-Muse-Glimmer-1.5-30B-Uncensored-$MmprojQ.gguf" } else { "" }
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
+  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
+  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
+  $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
+  $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
+  $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } elseif ($TierGb -lt 24) { "q4_0" } else { $KvType }
+} elseif ($ModelId -eq "inkling") {
+  $ModelDisplay = "Inkling-2-Mini-Uncensored"
+  $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $InkAutoQ }
+  $ValidInk = @("AD-IQ2_M","AD-IQ2_XXS","AD-IQ2_S","AD-IQ3_XXS","AD-IQ3_S","AD-IQ4_XS","AD-Q4_K","AD-Q5_K","AD-Q6_K","Q8_0")
+  if ($ValidInk -notcontains $QuantFinal) { Die "Unsupported QUANT '$QuantFinal' for inkling." }
+  $ModelDir   = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$QuantFinal" }
+  $ModelFname = "Inkling-2-Mini-Uncensored-$QuantFinal.gguf"
+  $ModelFile  = Join-Path $ModelDir $ModelFname
+  $Alias      = if ($env:ALIAS) { $env:ALIAS } else { "inkling-2-mini-uncensored" }
+  $Mtp        = "off"
+  $MtpMax     = "0"
+  $LazyMode   = "off"
+  $Uncensored = "baked"
+  $MmprojQ    = if ($env:MMPROJ_QUANT) { $env:MMPROJ_QUANT } elseif ($TierGb -lt 24) { "F16" } else { "BF16" }
+  $MmprojFile = if ($Vision -eq "on" -or $Vision -eq "1") { Join-Path $ModelDir "mmproj-Inkling-2-Mini-Uncensored-$MmprojQ.gguf" } else { "" }
   $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
@@ -466,18 +516,21 @@ function Invoke-ResumableDownload([string]$Url, [string]$Dest) {
 
 if ($ModelId -eq "muse-glimmer") {
   $HfEndpoint = Select-FastestHfEndpoint "$MuseRepo/resolve/main/$ModelFname"
+} elseif ($ModelId -eq "inkling") {
+  $HfEndpoint = Select-FastestHfEndpoint "$InklingRepo/resolve/main/$ModelFname"
 } else {
   $HfEndpoint = Select-FastestHfEndpoint "$Qwen4Repo/resolve/main/$QuantFinal/Qwen4-35B-A3B-$QuantFinal-00001-of-00002.gguf"
 }
 
-if ($ModelId -eq "muse-glimmer") {
+if ($ModelId -eq "muse-glimmer" -or $ModelId -eq "inkling") {
+  $repoUse = if ($ModelId -eq "inkling") { $InklingRepo } else { $MuseRepo }
   Say "Downloading $ModelDisplay $QuantFinal (resumable)..."
-  Invoke-ResumableDownload "$HfEndpoint/$MuseRepo/resolve/main/$ModelFname" $ModelFile
+  Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$ModelFname" $ModelFile
   Ok "Model ready: $ModelFile"
   if ($MmprojFile) {
     $mmName = [System.IO.Path]::GetFileName($MmprojFile)
-    Say "Downloading Muse-Glimmer vision projector ($MmprojQ, ~3.85 GB)..."
-    Invoke-ResumableDownload "$HfEndpoint/$MuseRepo/resolve/main/$mmName" $MmprojFile
+    Say "Downloading $ModelDisplay vision projector ($MmprojQ)..."
+    Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$mmName" $MmprojFile
     Ok "Vision projector ready: $MmprojFile"
   }
 } else {
@@ -504,14 +557,14 @@ if ($ModelId -eq "muse-glimmer") {
 
 if ($InstallBoth) {
   if ($ModelId -eq "qwen4") {
-    $bothMgQ = if ($env:QUANT_MUSE) { $env:QUANT_MUSE } else { $MgAutoQ }
-    $bothMgDir = Join-Path $ModelsRoot "Muse-Glimmer-1.5-30B-Uncensored-$bothMgQ"
-    New-Item -ItemType Directory -Force -Path $bothMgDir | Out-Null
-    $bothMgName = "Muse-Glimmer-1.5-30B-Uncensored-$bothMgQ.gguf"
-    $bothMgPath = Join-Path $bothMgDir $bothMgName
-    Say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored ($bothMgQ)..."
-    Invoke-ResumableDownload "$HfEndpoint/$MuseRepo/resolve/main/$bothMgName" $bothMgPath
-    Ok "Companion model ready: $bothMgPath"
+    $bothInkQ = if ($env:QUANT_INKLING) { $env:QUANT_INKLING } else { $InkAutoQ }
+    $bothInkDir = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$bothInkQ"
+    New-Item -ItemType Directory -Force -Path $bothInkDir | Out-Null
+    $bothInkName = "Inkling-2-Mini-Uncensored-$bothInkQ.gguf"
+    $bothInkPath = Join-Path $bothInkDir $bothInkName
+    Say "Downloading companion model Inkling-2-Mini-Uncensored ($bothInkQ)..."
+    Invoke-ResumableDownload "$HfEndpoint/$InklingRepo/resolve/main/$bothInkName" $bothInkPath
+    Ok "Companion model ready: $bothInkPath"
   } else {
     $bothQ4Q = if ($env:QUANT_QWEN4) { $env:QUANT_QWEN4 } else { $Q4AutoQ }
     $bothQ4Dir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$bothQ4Q"

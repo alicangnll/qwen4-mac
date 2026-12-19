@@ -31,6 +31,7 @@ HF_ENDPOINT="${HF_ENDPOINT:-}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 MUSE_HF_REPO="AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 INSTALLER_PREF_FILE="${HOME}/.config/qwen4-mac/installer.env"
@@ -45,9 +46,10 @@ normalize_model() {
   raw="$(printf '%s' "${1:-qwen4}" | tr '[:upper:]' '[:lower:]')"
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
+    inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     muse-glimmer|muse|glimmer|muse-glimmer-1.5|muse-glimmer-1.5-30b|muse-glimmer-uncensored|muse-glimmer-1.5-30b-uncensored) echo "muse-glimmer" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, muse-glimmer, both" ;;
+    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, inkling, muse-glimmer, both" ;;
   esac
 }
 
@@ -228,12 +230,16 @@ fi
 
 if [ "$TIER_GB" -ge 48 ]; then
   _MG_Q="Q6_K"; _MG_SZ="22.9 GB"
+  _INK_Q="AD-Q6_K"; _INK_SZ="23.9 GB"
 elif [ "$TIER_GB" -ge 32 ]; then
   _MG_Q="Q5_K_M"; _MG_SZ="19.8 GB"
+  _INK_Q="AD-Q5_K"; _INK_SZ="19.2 GB"
 elif [ "$TIER_GB" -ge 24 ]; then
   _MG_Q="IQ4_XS"; _MG_SZ="15.2 GB"
+  _INK_Q="AD-IQ4_XS"; _INK_SZ="15.1 GB"
 else
   _MG_Q="IQ2_M"; _MG_SZ="9.85 GB"
+  _INK_Q="AD-IQ2_M"; _INK_SZ="8.67 GB"
 fi
 
 run_gui_picker() {
@@ -245,15 +251,16 @@ Choose what you want to install:"
   elif [ "$MEM_GB" -lt 32 ]; then
     _mg_ctx_lbl="96K ctx"
   fi
-  local opt1="1) Qwen4-35B-A3B — Fast Default (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
+  local opt1="1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s, 80K ctx)"
   local opt2="2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
-  local opt3="3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ}, ${_mg_ctx_lbl})"
-  local opt4="4) Muse-Glimmer-1.5-30B-Uncensored + Vision (${_MG_Q} + 3.85 GB mmproj)"
-  local opt5="5) Both Models — Qwen4 + Muse-Glimmer (auto-switch via /v1 API, 1 in RAM)"
-  local opt6="6) Custom — Pick model & quantization manually..."
+  local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, ~25-32 tok/s, 80K ctx)"
+  local opt4="4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj)"
+  local opt5="5) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ}, ${_mg_ctx_lbl})"
+  local opt6="6) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  local opt7="7) Custom — Pick model & quantization manually..."
 
   local sel
-  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" 2>/dev/null || echo "__GUI_ERR__")"
+  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" "$opt7" 2>/dev/null || echo "__GUI_ERR__")"
   if [ "$sel" = "__GUI_ERR__" ] || [ -z "$sel" ]; then
     return 1
   fi
@@ -265,16 +272,38 @@ Choose what you want to install:"
   case "$sel" in
     "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off" ;;
     "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off" ;;
-    "3)"*) MODEL="muse-glimmer"; VISION="off" ;;
-    "4)"*) MODEL="muse-glimmer"; VISION="on" ;;
-    "5)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="${VISION:-off}" ;;
-    "6)"*)
+    "3)"*) MODEL="inkling"; VISION="off" ;;
+    "4)"*) MODEL="inkling"; VISION="on" ;;
+    "5)"*) MODEL="muse-glimmer"; VISION="off" ;;
+    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
+    "7)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
-        "Qwen4-35B-A3B (35B MoE / 3B active, fastest on Mac)" \
+        "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)" \
+        "Qwen4-35B-A3B (35B MoE / 3B active, fastest ~45 tok/s)" \
         "Muse-Glimmer-1.5-30B-Uncensored (Meta 30B Dense, baked uncensored)")"
       [ "$m_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
       case "$m_sel" in
+        Inkling*)
+          MODEL="inkling"
+          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/3" "Choose quantization for ${MEM_GB} GB RAM (recommended: ${_INK_Q}):" "Next" \
+            "AD-IQ2_M (8.67 GB — 16 GB recommended)" \
+            "AD-IQ2_XXS (10.51 GB — 16 GB)" \
+            "AD-IQ2_S (11.64 GB — 16 GB tight)" \
+            "AD-IQ3_S (13.34 GB — 24 GB)" \
+            "AD-IQ4_XS (15.08 GB — 24 GB recommended)" \
+            "AD-Q4_K (16.53 GB — 24 GB+)" \
+            "AD-Q5_K (19.16 GB — 32 GB recommended)" \
+            "AD-Q6_K (23.87 GB — 48 GB+)" \
+            "Q8_0 (27.82 GB — 64 GB+)")"
+          [ "$q_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+          QUANT="${q_sel%% *}"
+          ex_sel="$(gui_choose "qwen4-mac Installer — Step 3/3" "Include Vision projector (image input, only +0.64 GB)?" "Install" \
+            "Yes — Add Vision Projector (+0.64 GB mmproj)" \
+            "No — Text Only")"
+          [ "$ex_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+          case "$ex_sel" in Yes*) VISION="on" ;; *) VISION="off" ;; esac
+          ;;
         Muse-Glimmer*)
           MODEL="muse-glimmer"
           q_sel="$(gui_choose "qwen4-mac Installer — Step 2/3" "Choose quantization for ${MEM_GB} GB Mac (recommended: ${_MG_Q}):" "Next" \
@@ -320,20 +349,22 @@ Choose what you want to install:"
 run_tui_picker() {
   echo ""
   say "Choose a model to install (${CHIP}, ${MEM_GB} GB RAM):"
-  echo "  1) Qwen4-35B-A3B — Fast Default (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
+  echo "  1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
   echo "  2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
-  echo "  3) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ})"
-  echo "  4) Muse-Glimmer-1.5-30B-Uncensored + Vision (${_MG_Q} + 3.85 GB mmproj)"
-  echo "  5) Both Models — Qwen4 + Muse-Glimmer (auto-switch via /v1 API, 1 in RAM)"
-  printf "Select [1-5] (default 1, q to cancel): "
+  echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, ~25-32 tok/s)"
+  echo "  4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj)"
+  echo "  5) Muse-Glimmer-1.5-30B-Uncensored — 30B Dense (${_MG_Q}, ${_MG_SZ})"
+  echo "  6) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  printf "Select [1-6] (default 1, q to cancel): "
   local _choice=""
   read -r _choice </dev/tty || _choice="1"
   case "${_choice:-1}" in
     q|Q|cancel) say "Installation cancelled."; exit 0 ;;
     2) MODEL="qwen4"; UNCENSORED="on" ;;
-    3|muse|muse-glimmer|glimmer) MODEL="muse-glimmer"; VISION="off" ;;
-    4) MODEL="muse-glimmer"; VISION="on" ;;
-    5|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
+    3|inkling|inkling2) MODEL="inkling"; VISION="off" ;;
+    4) MODEL="inkling"; VISION="on" ;;
+    5|muse|muse-glimmer|glimmer) MODEL="muse-glimmer"; VISION="off" ;;
+    6|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
     *) MODEL="qwen4" ;;
   esac
 }
@@ -438,6 +469,16 @@ if [ "$MODEL" = "muse-glimmer" ]; then
     IQ2_XXS|IQ2_XS|IQ2_S|IQ2_M|Q2_K|IQ3_XXS|IQ3_S|Q3_K_M|IQ4_XS|Q4_K_M|Q5_K_M|Q6_K|Q8_0) ;;
     *) die "Unsupported QUANT '${QUANT}' for muse-glimmer. Valid: IQ2_XXS, IQ2_XS, IQ2_S, IQ2_M, Q2_K, IQ3_XXS, IQ3_S, Q3_K_M, IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0" ;;
   esac
+elif [ "$MODEL" = "inkling" ]; then
+  HF_REPO="$INKLING_HF_REPO"
+  MODEL_DISPLAY="Inkling-2-Mini-Uncensored"
+  if [ -z "${QUANT:-}" ]; then
+    QUANT="$_INK_Q"
+  fi
+  case "$QUANT" in
+    AD-IQ2_M|AD-IQ2_XXS|AD-IQ2_S|AD-IQ3_XXS|AD-IQ3_S|AD-IQ4_XS|AD-Q4_K|AD-Q5_K|AD-Q6_K|Q8_0) ;;
+    *) die "Unsupported QUANT '${QUANT}' for inkling. Valid: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0" ;;
+  esac
 else
   HF_REPO="$QWEN4_HF_REPO"
   MODEL_DISPLAY="Qwen4-35B-A3B"
@@ -499,9 +540,9 @@ UBATCH_SIZE="${UBATCH_SIZE:-}"
 KV_TYPE="${KV_TYPE:-q8_0}"
 KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
 KV_TYPE_V="${KV_TYPE_V:-}"
-if [ "$MODEL" = "muse-glimmer" ] && [ "$MEM_GB" -lt 24 ]; then
-  # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on 202K vocab)
-  # + asymmetric k8v4 KV (~430 MB at 80K) -> ~10.1 GiB total RSS with IQ2_M.
+if { [ "$MODEL" = "muse-glimmer" ] || [ "$MODEL" = "inkling" ]; } && [ "$MEM_GB" -lt 24 ]; then
+  # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on ~200K vocab)
+  # + asymmetric k8v4 KV at 80K context -> ~9.4-10.1 GiB total RSS.
   BATCH_SIZE="${BATCH_SIZE:-1024}"
   UBATCH_SIZE="${UBATCH_SIZE:-256}"
   KV_TYPE_V="${KV_TYPE_V:-q4_0}"
@@ -574,6 +615,24 @@ if [ "$MODEL" = "muse-glimmer" ]; then
     esac
   fi
   ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | vision ${VISION} | host ${HOST}"
+elif [ "$MODEL" = "inkling" ]; then
+  MTP="off"
+  MTP_MAX="0"
+  LAZY_MODE="off"
+  UNCENSORED="baked"
+  ALIAS="${ALIAS:-inkling-2-mini-uncensored}"
+  MODEL_DIR="${MODEL_DIR:-${HOME}/models/Inkling-2-Mini-Uncensored-${QUANT}}"
+  MODEL_FILE_NAME="Inkling-2-Mini-Uncensored-${QUANT}.gguf"
+  MODEL_FILE_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
+  if [ "$VISION" = "on" ] || [ "$VISION" = "1" ]; then
+    case "$MMPROJ_QUANT" in
+      BF16|F16) ;;
+      *) die "Unsupported MMPROJ_QUANT '${MMPROJ_QUANT}' (expected BF16 or F16)." ;;
+    esac
+    MMPROJ_NAME="mmproj-Inkling-2-Mini-Uncensored-${MMPROJ_QUANT}.gguf"
+    MMPROJ_FILE="${MODEL_DIR}/${MMPROJ_NAME}"
+  fi
+  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | vision ${VISION} | host ${HOST}"
 else
   MTP="${MTP:-on}"
   MTP_MAX="${MTP_MAX:-3}"
@@ -607,6 +666,29 @@ if [ "$MODEL" = "muse-glimmer" ]; then
   esac
   if [ -n "$MMPROJ_FILE" ] && [ ! -f "$MMPROJ_FILE" ]; then
     NEED_GB=$(( NEED_GB + 4 ))
+  fi
+  if [ ! -f "$MODEL_FILE_PATH" ]; then
+    FREE_GB="$(free_disk_gb)"
+    if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then
+      die "Not enough free disk space (${FREE_GB} GB free). At least ${NEED_GB} GB is needed for ${MODEL_DISPLAY} ${QUANT}."
+    fi
+    ok "Disk space ok (${FREE_GB} GB available, need ~${NEED_GB} GB)"
+  fi
+elif [ "$MODEL" = "inkling" ]; then
+  case "$QUANT" in
+    AD-IQ2_M) NEED_GB=10 ;;
+    AD-IQ2_XXS) NEED_GB=12 ;;
+    AD-IQ2_S) NEED_GB=13 ;;
+    AD-IQ3_XXS|AD-IQ3_S) NEED_GB=15 ;;
+    AD-IQ4_XS) NEED_GB=17 ;;
+    AD-Q4_K) NEED_GB=18 ;;
+    AD-Q5_K) NEED_GB=21 ;;
+    AD-Q6_K) NEED_GB=26 ;;
+    Q8_0) NEED_GB=30 ;;
+    *) NEED_GB=12 ;;
+  esac
+  if [ -n "$MMPROJ_FILE" ] && [ ! -f "$MMPROJ_FILE" ]; then
+    NEED_GB=$(( NEED_GB + 1 ))
   fi
   if [ ! -f "$MODEL_FILE_PATH" ]; then
     FREE_GB="$(free_disk_gb)"
@@ -823,9 +905,9 @@ download_resumable() {
       return 0
     fi
     if [ "$quiet" -eq 1 ]; then
-      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+      curl -fL -C - --retry 5 --retry-delay 3 --speed-limit 20480 --speed-time 30 -sS -o "$dest" "$url"
     else
-      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+      curl -fL -C - --retry 5 --retry-delay 3 --speed-limit 20480 --speed-time 30 --progress-bar -o "$dest" "$url"
     fi
     return $?
   fi
@@ -833,19 +915,20 @@ download_resumable() {
   if command -v aria2c >/dev/null 2>&1; then
     aria2c -c -x 16 -s 16 --min-split-size=4M --file-allocation=none \
       --auto-file-renaming=false --allow-overwrite=true \
+      --lowest-speed-limit=20K --timeout=30 --max-tries=5 --retry-wait=3 \
       --console-log-level=warn --summary-interval=5 \
       -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
   else
     if [ "$quiet" -eq 1 ]; then
-      curl -fL -C - --retry 5 --retry-delay 3 -sS -o "$dest" "$url"
+      curl -fL -C - --retry 5 --retry-delay 3 --speed-limit 20480 --speed-time 30 -sS -o "$dest" "$url"
     else
-      curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dest" "$url"
+      curl -fL -C - --retry 5 --retry-delay 3 --speed-limit 20480 --speed-time 30 --progress-bar -o "$dest" "$url"
     fi
   fi
 }
 
 mkdir -p "$MODEL_DIR"
-if [ "$MODEL" = "muse-glimmer" ]; then
+if [ "$MODEL" = "muse-glimmer" ] || [ "$MODEL" = "inkling" ]; then
   HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
   URL_MODEL="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}"
   say "Downloading ${MODEL_DISPLAY} ${QUANT} from ${HF_ENDPOINT} (resumable)..."
@@ -856,7 +939,7 @@ if [ "$MODEL" = "muse-glimmer" ]; then
 
   if [ -n "$MMPROJ_FILE" ]; then
     URL_MMPROJ="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MMPROJ_NAME}"
-    say "Downloading Muse-Glimmer vision projector (${MMPROJ_QUANT}, ~3.85 GB)..."
+    say "Downloading ${MODEL_DISPLAY} vision projector (${MMPROJ_QUANT})..."
     download_resumable "$URL_MMPROJ" "$MMPROJ_FILE" 0 \
       || die "Vision projector download interrupted. Re-run to resume."
     ok "Vision projector ready: $(du -h "$MMPROJ_FILE" | cut -f1)"
@@ -868,19 +951,10 @@ else
 
   say "Downloading Qwen4-35B-A3B ${QUANT} from ${HF_ENDPOINT} (resumable)..."
   echo "  Destination: ${MODEL_DIR}"
-  if command -v aria2c >/dev/null 2>&1; then
-    download_resumable "$URL1" "$SHARD1_PATH" 0 || die "Download interrupted. Re-run to resume."
-    download_resumable "$URL2" "$SHARD2_PATH" 0 || die "Download interrupted. Re-run to resume."
-  else
-    download_resumable "$URL1" "$SHARD1_PATH" 0 &
-    PID1=$!
-    download_resumable "$URL2" "$SHARD2_PATH" 1 &
-    PID2=$!
-    FAIL=0
-    wait "$PID1" || FAIL=1
-    wait "$PID2" || FAIL=1
-    [ "$FAIL" -eq 0 ] || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
-  fi
+  echo "  [1/2] ${SHARD1_NAME}"
+  download_resumable "$URL1" "$SHARD1_PATH" 0 || die "Shard 1 download interrupted. Re-run to resume."
+  echo "  [2/2] ${SHARD2_NAME}"
+  download_resumable "$URL2" "$SHARD2_PATH" 0 || die "Shard 2 download interrupted. Re-run to resume."
 
   ok "Shard 1 ready: $(du -h "$SHARD1_PATH" | cut -f1)"
   ok "Shard 2 ready (Engram table): $(du -h "$SHARD2_PATH" | cut -f1)"
@@ -894,18 +968,18 @@ else
   fi
 fi
 
-# 6b. If user chose "Both Models", also download the companion model for instant /v1 auto-switching
+# 6b. If user chose "Both Fast MoEs", also download the companion fast MoE model (Inkling-2-Mini <-> Qwen4)
 if [ "$INSTALL_BOTH" -eq 1 ]; then
   if [ "$MODEL" = "qwen4" ]; then
-    _BOTH_MG_Q="${QUANT_MUSE:-$_MG_Q}"
-    _BOTH_MG_DIR="${HOME}/models/Muse-Glimmer-1.5-30B-Uncensored-${_BOTH_MG_Q}"
-    _BOTH_MG_NAME="Muse-Glimmer-1.5-30B-Uncensored-${_BOTH_MG_Q}.gguf"
-    _BOTH_MG_PATH="${_BOTH_MG_DIR}/${_BOTH_MG_NAME}"
-    mkdir -p "$_BOTH_MG_DIR"
-    say "Downloading companion model Muse-Glimmer-1.5-30B-Uncensored (${_BOTH_MG_Q}) from ${HF_ENDPOINT}..."
-    download_resumable "${HF_ENDPOINT}/${MUSE_HF_REPO}/resolve/main/${_BOTH_MG_NAME}" "$_BOTH_MG_PATH" 0 \
+    _BOTH_INK_Q="${QUANT_INKLING:-$_INK_Q}"
+    _BOTH_INK_DIR="${HOME}/models/Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}"
+    _BOTH_INK_NAME="Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}.gguf"
+    _BOTH_INK_PATH="${_BOTH_INK_DIR}/${_BOTH_INK_NAME}"
+    mkdir -p "$_BOTH_INK_DIR"
+    say "Downloading companion model Inkling-2-Mini-Uncensored (${_BOTH_INK_Q}) from ${HF_ENDPOINT}..."
+    download_resumable "${HF_ENDPOINT}/${INKLING_HF_REPO}/resolve/main/${_BOTH_INK_NAME}" "$_BOTH_INK_PATH" 0 \
       || die "Companion model download interrupted. Re-run to resume."
-    ok "Companion model ready: $(du -h "$_BOTH_MG_PATH" | cut -f1)"
+    ok "Companion model ready: $(du -h "$_BOTH_INK_PATH" | cut -f1)"
   else
     _BOTH_Q4_Q="${QUANT_QWEN4:-$_Q4_Q}"
     _BOTH_Q4_DIR="${HOME}/models/Qwen4-35B-A3B-${_BOTH_Q4_Q}"
@@ -913,19 +987,10 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
     _BOTH_S2="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00002-of-00002.gguf"
     mkdir -p "$_BOTH_Q4_DIR"
     say "Downloading companion model Qwen4-35B-A3B (${_BOTH_Q4_Q}) from ${HF_ENDPOINT}..."
-    if command -v aria2c >/dev/null 2>&1; then
-      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 || die "Companion download interrupted."
-      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 0 || die "Companion download interrupted."
-    else
-      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 &
-      _BP1=$!
-      download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 1 &
-      _BP2=$!
-      _BFAIL=0
-      wait "$_BP1" || _BFAIL=1
-      wait "$_BP2" || _BFAIL=1
-      [ "$_BFAIL" -eq 0 ] || die "Companion model download interrupted. Re-run to resume."
-    fi
+    echo "  [1/2] ${_BOTH_S1}"
+    download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 || die "Companion shard 1 download interrupted."
+    echo "  [2/2] ${_BOTH_S2}"
+    download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 0 || die "Companion shard 2 download interrupted."
     ok "Companion model ready: ${_BOTH_Q4_DIR}"
   fi
   ok "Both models installed! Gateway exposes both in /v1/models and auto-switches on demand (1 in RAM at a time)."
