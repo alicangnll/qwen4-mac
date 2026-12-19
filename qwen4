@@ -2708,7 +2708,7 @@ cmd_model() {
       echo ""
       echo "Available models:"
       echo "  qwen4         Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, ~45 tok/s)"
-      echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, 0.64 GB vision)"
+      echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, M4 Pro/Max recommended)"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz

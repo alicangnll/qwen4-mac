@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | Model (`MODEL=...`) | Hugging Face Repo | Architecture | Auto Quant by RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
 | `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (~42–46 tok/s on M4 16GB) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
-| `inkling` *(baked uncensored MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core + DSpark MTP draft head, baked uncensored, 0.64 GB vision, ~16.7 tok/s code on M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `inkling` *(baked uncensored MoE — M4 Pro/Max recommended)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core + DSpark MTP, baked uncensored, 0.64 GB vision; **M4 Pro / M4 Max recommended** for 35–40+ tok/s; ~12–19 tok/s on base M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 Switch models anytime after installation without re-running the installer:
 
@@ -123,7 +123,7 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, QSA `use_sparse`)** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% needle)* | **`38.92 tok/s` @ 128K** (`43.7` short) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` LoRA OFF (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
-| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE + DSpark MTP)** | **`204,800` / `262,144`** | **10.78 GB (w/ DSpark) / 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`16.72 tok/s` code** (DSpark 58.4%, `12.4–12.8` w/o DSpark) |
+| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE + DSpark MTP; *M4 Pro/Max recommended*)** | **`204,800` / `262,144`** | **10.78 GB (w/ DSpark) / 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`16.7–18.65 tok/s` code** (DSpark 58–66%, `12.4–12.8` w/o DSpark) |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
