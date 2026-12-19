@@ -11,13 +11,35 @@ Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB u
 ## One-Line Install & Start
 
 ```bash
+# Opens a native macOS GUI picker to choose model & options (falls back to terminal menu over SSH)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
+
+# Skip GUI picker and install a specific model directly:
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=qwen4 bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
 
 If Hugging Face is slow in your region, pass a mirror via `HF_ENDPOINT` (resumable downloads):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
+```
+
+### Supported Models
+
+| Model (`MODEL=...`) | Hugging Face Repo | Architecture | Auto Quant by RAM | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense (13 full-attn + 39 sliding, baked uncensored, optional vision) | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
+
+Switch models anytime after installation without re-running the installer:
+
+```bash
+qwen4 model list                             # Show active & downloaded models
+qwen4 model use muse-glimmer                 # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
+qwen4 model use muse-glimmer IQ3_XXS         # Pick a specific quant (IQ2_XXS..Q8_0)
+qwen4 model use muse-glimmer Q4_K_M --vision # Also download & enable 3.85 GB vision projector (mmproj)
+qwen4 model use qwen4                        # Switch back to Qwen4-35B-A3B
 ```
 
 What `install.sh` does:
@@ -173,6 +195,9 @@ For even smaller KV cache on long contexts, build the [`alicangnll/turboquant_pl
 
 ```bash
 qwen4 start -d                 # Start in background (http://0.0.0.0:8080)
+qwen4 model list               # Show active & downloaded models (qwen4 / muse-glimmer)
+qwen4 model use muse-glimmer   # Download (if needed) & switch to Muse-Glimmer-1.5-30B-Uncensored
+qwen4 model use qwen4          # Switch back to Qwen4-35B-A3B
 qwen4 auth random [user]       # Generate strong random password + enable modern Web Login UI
 qwen4 auth show                # Display current username, random password, and OpenAI apiKey
 qwen4 auth set <user> [pass]   # Set custom username (omit pass to auto-generate random)
@@ -190,7 +215,22 @@ qwen4 webui on|off|status    # Disable Web UI (API-only mode) or re-enable it
 qwen4 sleep|wake              # Manually unload / pre-warm the model
 qwen4 stop                     # Stop background server and free ~12 GB RAM
 qwen4 logs [server|gateway]   # Tail server / gateway logs
-qwen4 uninstall                # Remove CLI and config (model path printed if you want to delete it)
+qwen4 uninstall [--purge-models] [--reset-wired] [--all]  # Remove CLI/config (and optionally models / wired daemon)
+```
+
+## Uninstall
+
+Run the standalone `uninstall.sh` script (stops gateway, tunnel & `llama-server`, removes `~/.local/bin/qwen4` and `~/.config/qwen4-mac`, and optionally deletes downloaded models and the Metal wired LaunchDaemon):
+
+```bash
+# Interactive uninstall (asks before deleting models or LaunchDaemon)
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash
+
+# Full non-interactive purge (CLI + config + downloaded models + LaunchDaemon reset)
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | PURGE=1 YES=1 bash
+
+# Or locally with flags:
+./uninstall.sh --purge-models --reset-wired --yes
 ```
 
 ## Connect Orca (`Pi` Agent) & Other Coding Agents
@@ -238,6 +278,9 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
 ## Environment Overrides
 
 ```bash
+# Install Muse-Glimmer-1.5-30B-Uncensored with a specific quant + optional vision projector
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer QUANT=IQ4_XS VISION=on bash
+
 # Install with WebUI & API user:pass authentication enabled out of the box
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
 
@@ -261,6 +304,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 - Upstream project: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - Dynamic GGUF quants: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- Muse-Glimmer Uncensored GGUF: [AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
 - Inference engine: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ## License
