@@ -10,14 +10,30 @@ Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB u
 
 ## One-Line Install & Start (macOS, Linux & Windows)
 
-### Homebrew (macOS, Apple Silicon)
+### Homebrew (macOS Apple Silicon & Linuxbrew)
 ```bash
+# Install the qwen4 launcher from the tap (one command):
 brew install alicangnll/tap/qwen4
-qwen4 start   # first run downloads the TurboQuant+ engine + model weights (~12-23 GB)
+
+# Or tap first, then install:
+brew tap alicangnll/tap
+brew install qwen4
+
+# First run: unlock Metal wired limit on 16 GB Macs (once, asks sudo), then pull TurboQuant+ & start:
+qwen4 boost                # 16 GB Macs only (sets iogpu.wired_limit_mb=14336)
+qwen4 engine turboquant    # Downloads prebuilt TurboQuant+ llama-server into ~/.local/lib/turboquant/
+qwen4 start -d             # Starts gateway on http://0.0.0.0:8080
+
+# Upgrade anytime (updates both Homebrew formula & TurboQuant+ prebuilt release):
+qwen4 upgrade              # Runs 'brew upgrade alicangnll/tap/qwen4' + updates TurboQuant+ binary
+# Or manually via Homebrew:
+brew upgrade qwen4
+
+# Uninstall:
+qwen4-uninstall            # Stops services & optionally removes config/models
+brew uninstall qwen4
 ```
-The formula installs the ~160 KB `qwen4` launcher; the engine, GGUF weights and
-config are bootstrapped on first run (models live in `~/.local/share/qwen4`,
-config in `~/.config/qwen4`). Update with `brew upgrade qwen4`.
+The formula installs the lightweight ~170 KB `qwen4` launcher (plus `qwen4-uninstall`); the TurboQuant+ engine (`~/.local/lib/turboquant/`), GGUF weights (`~/models/`), and config (`~/.config/qwen4-mac/`) are downloaded and managed automatically on demand.
 
 ### macOS & Linux
 ```bash

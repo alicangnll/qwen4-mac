@@ -10,12 +10,30 @@
 
 ## 一条命令安装并启动（macOS、Linux & Windows）
 
-### Homebrew（macOS Apple Silicon）
+### Homebrew（macOS Apple Silicon & Linuxbrew）
 ```bash
+# 一键从 Tap 安装 qwen4 启动器：
 brew install alicangnll/tap/qwen4
-qwen4 start   # 首次运行自动下载 TurboQuant+ 引擎与模型权重（约 12–23 GB）
+
+# 或先添加 Tap 再安装：
+brew tap alicangnll/tap
+brew install qwen4
+
+# 首次运行（16 GB Mac 建议先执行一次 boost 解锁 Metal 显存上限）：
+qwen4 boost                # 仅 16 GB Mac 需要（设置 iogpu.wired_limit_mb=14336）
+qwen4 engine turboquant    # 自动下载预编译 TurboQuant+ llama-server 到 ~/.local/lib/turboquant/
+qwen4 start -d             # 后台启动网关（http://0.0.0.0:8080）
+
+# 随时升级（同时升级 Homebrew CLI 与 TurboQuant+ 预编译包）：
+qwen4 upgrade              # 自动执行 'brew upgrade alicangnll/tap/qwen4' 并更新引擎
+# 或直接通过 Homebrew 升级：
+brew upgrade qwen4
+
+# 卸载：
+qwen4-uninstall            # 停止服务并按需清理配置与模型
+brew uninstall qwen4
 ```
-Formula 仅安装 ~160 KB 的 `qwen4` 启动器；首次运行时自动引导下载引擎、GGUF 权重与配置（模型位于 `~/.local/share/qwen4`，配置位于 `~/.config/qwen4`）。升级使用 `brew upgrade qwen4`。
+Formula 仅安装 ~170 KB 的轻量 `qwen4` 启动器（附带 `qwen4-uninstall`）；TurboQuant+ 引擎（`~/.local/lib/turboquant/`）、GGUF 权重（`~/models/`）和配置（`~/.config/qwen4-mac/`）均按需自动下载管理。
 
 ### macOS & Linux
 ```bash
