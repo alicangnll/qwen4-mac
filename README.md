@@ -126,8 +126,9 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
 | **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
 | **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`163,840`** | **12.68 GB (79%)** | **`151.8 tok/s`** *(zero thrash)* | **`32.14 tok/s`** *(same as 16K)* |
+| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, QSA `use_sparse`)** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% needle)* | **`38.92 tok/s` @ 128K** (`43.7` short) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16` LoRA OFF (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
+| **Apple M4 (16 GB) — Muse-Glimmer 30B Dense `IQ2_M` + TurboQuant+ (`turbo4/turbo3` @ 256K–512K / `turbo4/turbo2` @ 1M)** | **`256K / 512K / 1M`** | **10.2 / 10.9 / 11.6 GB** | **`53.7 tok/s` @ 13K** *(100% needle)* | **`7.34 tok/s`** *(flat to 1M, 0 swap growth)* |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
