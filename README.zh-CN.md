@@ -1,165 +1,288 @@
-# qwen4-mac
+# qwen4-mac (Turbo Edition)
 
 [English](README.md) | **简体中文**
 
-一条命令在 **16 GB 统一内存 Apple Silicon Mac** 上本地跑通 **Qwen4-35B-A3B** —— Turbo 模式实测 **42–46 tok/s** 生成（8.8K 上下文下 prefill 高达 **248 tok/s**），物理内存仅占 **~11.6 GB**，零 OOM。
+一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（同时支持 **Inkling-2-Mini-Uncensored** 与 **Muse-Glimmer-1.5-30B-Uncensored**）：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **~200K（`196,608`）上下文窗口**（实测 **33.8–39.7 tok/s** 生成、11K prompt **264.2 tok/s** prefill 且 **100% 精准大海捞针召回**、仅占 **12.5–12.7 GB** 物理内存）；或切回 80K `q8_0` Turbo 模式跑出 **42–46 tok/s**（**~11.6 GB** RSS）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
 
-实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用 `llama.cpp` + Unsloth `UD-IQ2_XXS` 动态量化版，全 40 层 Metal GPU 卸载（`-ngl 99`），20.5B 的 Engram 嵌入表放到 NVMe SSD 按需读取，开启 3 步 MTP 投机解码（接受率 74–80%）与 Heretic-v3 无审查 LoRA。
+实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用预编译 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases)（`llama.cpp` `b13494`）+ Unsloth `UD-IQ2_XXS` 动态量化版，全 40 层 Metal GPU 卸载（`-ngl 99` + 硬件 `fused top-k mask`），20.5B Engram 嵌入表放到 NVMe SSD 按需懒加载，MTP 投机解码（接受率 74–80%）及可选 Heretic-v3 无审查 LoRA。
 
 ![Apple M4 16GB Turbo 模式实测数据](assets/benchmark.png)
 
-## 一条命令安装并启动
+## 一条命令安装并启动（macOS、Linux & Windows）
 
+### Homebrew（macOS Apple Silicon）
 ```bash
+brew install alicangnll/tap/qwen4
+qwen4 start   # 首次运行自动下载 TurboQuant+ 引擎与模型权重（约 12–23 GB）
+```
+Formula 仅安装 ~160 KB 的 `qwen4` 启动器；首次运行时自动引导下载引擎、GGUF 权重与配置（模型位于 `~/.local/share/qwen4`，配置位于 `~/.config/qwen4`）。升级使用 `brew upgrade qwen4`。
+
+### macOS & Linux
+```bash
+# 首次运行：弹出系统原生 GUI 选择器（macOS osascript / Linux zenity|kdialog；SSH 下自动切换终端菜单）
+# 并在 ~/.config/qwen4-mac/installer.env 中记住你的选择
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
+
+# 随时通过 --change（或 CHANGE=1）重新选择模型：
+./install.sh --change
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
+
+# 或直接指定模型（qwen4 | inkling | muse-glimmer | both）：
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=muse-glimmer bash
 ```
 
-**中国大陆用户可使用镜像加速下载（支持断点续传）：**
+### Windows（PowerShell 5.1 / 7 — 原生 GUI + CUDA / Vulkan / CPU）
+```powershell
+# 首次运行：弹出 Windows 原生 GUI 选择器并在 %USERPROFILE%\.config\qwen4-mac\installer.env 记住选择
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# 随时修改模型选择：
+.\install.ps1 -Change
+$env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# 或直接指定安装（qwen4 | inkling | muse-glimmer | both）：
+$env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+$env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+```
+
+> **16 GB 机器多模型（`MODEL=both`）：** 将两个高速 MoE 模型（`qwen4-35b-a3b` + `inkling-2-mini-uncensored`）同时下载到磁盘。`/v1/models` 会暴露所有已安装模型，网关按请求自动卸载空闲模型并唤醒目标模型（通过 `mmap` 约 2–4 秒），始终只保留 **1 个模型常驻内存**，16 GB Mac mini 绝不 OOM。
+
+下载器会自动测速对比 `huggingface.co` 与 `hf-mirror.com` 并择优下载。中国大陆用户也可直接固定镜像，或加 `USE_ARIA2=1` 开启 `aria2c` 16 线程加速：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HF_ENDPOINT=https://hf-mirror.com MODEL=qwen4 bash
 ```
 
-脚本会自动完成以下 4 步：
-1. 自动识别 Apple Silicon 芯片与统一内存容量（`16 GB` → `UD-IQ2_XXS`，`24 GB` → `UD-IQ3_XXS`，`32 GB+` → `UD-IQ4_XS`）。
-2. 通过 Homebrew 安装或升级 `llama.cpp`（需 `>= 1.1.1` / build `12977` 才原生支持 `qwen4` 与 `--lazy-mode`）。
-3. 双分片并行断点续传下载模型到 `~/models/Qwen4-35B-A3B-<QUANT>/`（`UD-IQ2_XXS` 合计 23.4 GB）。
-4. 安装轻量级管理命令 `qwen4` 到 `~/.local/bin/qwen4`，并自动在后台启动 `http://127.0.0.1:8080`。
+### 支持的模型
 
-## 为什么 16 GB 内存也能稳跑？
+| 模型（`MODEL=...`） | Hugging Face 仓库 | 架构 | 按内存自动选量化 | Model ID（`ALIAS`） |
+|---|---|---|---|---|
+| `qwen4` *(默认)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（M4 16GB ~42–46 tok/s） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `inkling` *(高速无审查 MoE)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心，原生无审查，0.64 GB 视觉，M4 16GB ~25–32 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `muse-glimmer` | [`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) | 30B Dense（13 层全局 + 39 层滑动窗口，原生无审查，可选 3.85 GB 视觉，M4 16GB ~7 tok/s） | 16GB: `IQ2_M` (9.85 GB), 24GB: `IQ4_XS` (15.22 GB), 32GB: `Q5_K_M` (19.81 GB), 48GB+: `Q6_K` | `muse-glimmer-1.5-30b-uncensored` |
 
-Qwen4-35B-A3B 除了 35B MoE 主干（每次激活 3B 参数），还附带了一张 **20.5B 的 per-layer n-gram 嵌入表（Engram / PLE，Q4 约 11.52 GB）** 和 2B 的 MTP 投机头。
+安装后随时切换模型，无需重新运行安装脚本：
 
-在 16 GB M2 Pro 上，macOS 默认的 Metal 工作集上限（`recommendedMaxWorkingSetSize`）是 **11.84 GiB**。直接 `-ngl 99` 或保留默认 `n_slots=4` 都会顶破红线并触发 `kIOGPUCommandBufferCallbackErrorOutOfMemory`。本脚本内置了 4 组调优参数：
+```bash
+qwen4 model list                             # 查看当前与已下载模型
+qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
+qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
+qwen4 model use muse-glimmer                 # 自动下载并切换至 Muse-Glimmer-1.5-30B-Uncensored
+qwen4 model use muse-glimmer IQ3_XXS         # 指定量化档位（IQ2_XXS..Q8_0）
+qwen4 model use muse-glimmer Q4_K_M --vision # 同时启用 3.85 GB 视觉投影器
+qwen4 model use qwen4                        # 切回 Qwen4-35B-A3B
+```
 
-| 参数 | 作用 |
-|------|------|
-| `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` | 将 11.52 GB 的 Engram 表留在 SSD 按需读取，几乎不占显存 |
-| `-ngl 35`（M1/M2 基础版默认 `30`） | 40 层里放 35 层到 Metal GPU、5 层走 CPU 统一内存，稳压在 11.84 GiB 以内 |
-| `-np 1 -c 8192 -fa on -ctk q8_0 -ctv q8_0` | 单并发槽 + Flash Attention + Q8 KV 缓存，大幅减少显存开销 |
-| `--spec-type draft-mtp --spec-draft-n-max 2` | 启用内置 MTP 投机解码（实测接受率 ~68.1%，显著拉升生成速度） |
+`install.sh` 会自动完成以下 5 步：
+1. 自动识别芯片/系统与统一内存容量（`16 GB` → `UD-IQ2_XXS`，`24 GB` → `UD-IQ3_XXS`，`32 GB+` → `UD-IQ4_XS`）。
+2. 在 16 GB Mac 上解锁 macOS Metal 固定显存上限（`iogpu.wired_limit_mb=14336`，通过 `/Library/LaunchDaemons/local.iogpu.wired_limit.plist` 重启持久化），让 **全 40 层 MoE + 硬件 `fused top-k mask`** 运行在 Metal GPU（`-ngl 99`），搭配 TurboQuant+ 实现最高 **196K（`196,608`）** 上下文。
+3. 自动下载对应操作系统的预编译 **TurboQuant+** `llama-server`（默认 `ENGINE=turboquant`，基于 `llama.cpp` `b13494`）至 `~/.local/lib/turboquant/`；也可随时通过 `qwen4 engine default` 切回 Homebrew/系统 `llama-server`。
+4. 断点续传下载 GGUF 权重（默认 `curl -C -`，可选 `USE_ARIA2=1`）到 `~/models/<MODEL>-<QUANT>/`。
+5. 安装管理命令 `qwen4` 到 `~/.local/bin/qwen4`，并在后台启动网关与 `llama-server`（`http://0.0.0.0:8080`，支持本机与局域网访问）。
 
-## 按需休眠（Auto-Wake 网关）
+## 为什么 16 GB 内存能从 ~18 tok/s 飙升到 ~49 tok/s 并跑出 196K 上下文？
 
-默认情况下 `llama-server` 运行在一个轻量网关（约 10 MB 内存）后面，没人提问时 Mac 保持安静：
+Qwen4-35B-A3B 结合了 35B MoE 主干（每次激活 3B 参数）、一张 **20.5B 的 per-layer n-gram 嵌入表（Engram / PLE，Q4 约 11.52 GB）** 以及 2B MTP 投机头。
+
+macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。为了不超限而降到 `-ngl 30/35` 时，部分层退回 CPU **并导致 `llama.cpp` 关闭硬件 `fused top-k mask`**，每层都要 CPU↔GPU 同步。将 `iogpu.wired_limit_mb` 提升至 `14336`（`14.0 GB`）后，**全部 40 层 MoE + MTP 投机头常驻 Metal GPU（`-ngl 99`）**，仅将 11.52 GB Engram 表留在 NVMe SSD 通过 `mmap` 按需读取；再配合 **TurboQuant+ `turbo4/turbo3` KV 压缩**，16 GB 机器即可轻松容纳 **196,608（~200K）** 上下文。
+
+## 实测基准数据（16 GB 统一内存）
+
+| 硬件与配置 | 上下文 | 物理内存（RSS） | Prefill | 生成速度（Decode） |
+|---|---|---|---|---|
+| Apple M4 (16 GB) — `-ngl 30`, `MTP max=2`（未解锁上限） | `44,000` | ~9.1 GB（换页） | `15.4 tok/s` | `18.7 tok/s` |
+| Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
+| **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`**（MTP 78.2%） |
+| **Apple M4 (16 GB) — Turbo + Heretic-v3 LoRA 复测** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`**（MTP 74–80%） |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
+| **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
+| **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
+
+## TurboQuant+ 引擎、KV 压缩与 LLMTuning（默认预编译包）
+
+默认配置（`ENGINE=turboquant`）会自动从 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) 下载匹配操作系统的预编译 `llama-server`（基于 `llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV 缓存 + 可选 3 阶段 **LLMTuning** 权重虚拟化）至 `~/.local/lib/turboquant/`：
+
+```bash
+qwen4 engine status                # 查看当前引擎、二进制路径、版本、turbo KV 与 LLMTuning 状态
+qwen4 engine turboquant            # 默认：自动下载预编译包并配置 196K–256K 上下文
+qwen4 engine turboquant --update   # 强制重新下载最新 Release 预编译包
+qwen4 llmtuning [status|on|off]    # 切换 3 阶段 SSD 权重换页（--turbo-async / --no-turbo-async）
+qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 196K（Qwen4）/ 256K（Inkling & Muse-Glimmer）
+qwen4 engine default               # 随时切回 Homebrew/系统默认 llama-server（80K q8_0 极限速度）
+qwen4 engine /path/to/llama-server # 指定任意自定义 llama-server 路径
+```
+
+- **LLMTuning（`qwen4 llmtuning on|off`）：** 16 GB 机器模型本身可常驻内存，因此默认关闭（`--no-turbo-async`）以保持满速 Metal 推理；开启后可对超大/CPU/部分卸载模型启用 3 阶段 `madvise` 换页 + 双缓冲预取 + `.tqr` 缓存（16 GB M4 `-ngl 0` 实测 22 GB Qwen4 仅占 **~1.93 GB 峰值内存、0 swap、16.2 tok/s**）。`qwen4 status` 与 `qwen4 engine status` 均实时展示 `LLMTuning:` 状态。
+- **Pi 自动同步：** 执行 `qwen4 engine` 或 `qwen4 profile` 时会自动同步更新 `~/.pi/agent/models.json` 中的 `contextWindow`（Qwen4 为 `196608`，Inkling / Muse-Glimmer 为 `262144`）。
+- **24–32 GB 与 1M 上下文说明：** 配合 `turbo4/turbo3`，1M 上下文理论 KV 占用约 ~7.3 GiB（Qwen4，indexer 保持 `q8_0`）、~7.0 GiB（Inkling）或 ~3.0 GiB（Muse-Glimmer），内存上可装入 24–32 GB 设备；但基础版 M4 完整 1M prefill 耗时需数小时，且 11K 以上长上下文精度仍待实测验证。Gemma 4 原生上限为 `256K`。
+
+## 无审查模式（Heretic-v3 LoRA — 零重复下载、零智商损失）
+
+无需重新下载 23.4 GB 破坏编码能力的粗暴去审查权重，直接在原版 Unsloth `UD-IQ2_XXS` 上热挂载 **190 MB OT-Ridge LoRA**：
+
+```bash
+qwen4 uncensored on      # 首次自动下载 190 MB LoRA 并启用无审查模式
+qwen4 uncensored off     # 5ms 内热关闭 LoRA（scale=0.0），无需重启服务
+qwen4 uncensored status  # 查看 LoRA 挂载状态
+```
+
+## 按需休眠（Auto-Wake 网关）与纯 API 模式
+
+默认 `llama-server` 运行在轻量网关（约 10 MB 内存）后面：
 
 | 阶段 | 行为 |
-|------|------|
+|---|---|
 | **空闲** | `llama-server` 完全卸载（模型占用 0 GB）→ Mac 保持 **~7 GB 内存**，风扇静音 |
-| **收到 Prompt** | 网关自动唤醒 `llama-server`（借助 `mmap` + 懒加载约 1–4 秒），以 Turbo 全速运行 |
+| **收到 Prompt** | 网关自动唤醒 `llama-server`（借助 `mmap` + 懒加载约 1–4 秒），全速运行 |
 | **响应结束** | 空闲 `IDLE_TIMEOUT` 秒后再次卸载模型 → 内存回落到 ~7 GB |
-
-控制命令：
 
 ```bash
 qwen4 idle status       # 查看休眠/唤醒状态、超时与唤醒次数
-qwen4 idle on 60        # 启用 60 秒空闲超时
+qwen4 idle on 60        # 启用 60 秒空闲超时（推荐多轮对话保持 prompt cache 热度）
 qwen4 idle set 60       # 在线修改超时（无需重启；0 = 每条响应后立即卸载）
 qwen4 idle off          # 常开模式（从不休眠）
-qwen4 idle now          # 立即卸载模型
-qwen4 sleep             # 同 'qwen4 idle now'（网关与隧道保持在线）
-qwen4 wake              # 后台预热模型
+qwen4 sleep | wake      # 手动卸载 / 后台预热模型
+qwen4 webui off|on|status  # 关闭 Web UI（仅开放 /v1 纯 API 模式）或重新启用
 ```
 
-> **提示 —— Prompt 缓存与长对话：** 每次卸载/唤醒都会清空服务端 prompt 缓存，下一个请求会对完整历史重新 prefill。多轮交互聊天建议设置 **60–120 秒**（`qwen4 idle set 60`），快速追问时缓存保持热度，离开后仍会自动回落到 ~7 GB。仅在单轮 API 调用场景才建议设为 `0`。
+## Web 登录页、API 鉴权与 Cloudflare Tunnel
 
-### 纯 API 模式（关闭 Web UI）
-
-如果你只用 OpenAI 兼容客户端（Pi/Orca、Cursor、脚本），从不打开浏览器界面：
+`install.sh` 默认生成 24 位加密随机密码并启用深色 **Web 登录页** + `/v1` API 鉴权（`AUTH=off` 可跳过）：
 
 ```bash
-qwen4 webui off      # 仅服务 /v1 —— 浏览器请求返回 404，不显示登录页
-qwen4 webui on       # 重新启用登录页与网页聊天
-qwen4 webui status   # 查看当前状态
+qwen4 auth random admin          # 生成/轮换强随机密码并重启
+qwen4 auth show                  # 查看当前用户名、密码与 OpenAI apiKey
+qwen4 auth set alican            # 设置自定义用户名并自动生成随机密码
+qwen4 auth off                   # 关闭鉴权
+qwen4 tunnel on|off|status|url   # 一键开启 Cloudflare Tunnel 公网 HTTPS 访问
+qwen4 tunnel token <your-token>  # 绑定 Cloudflare 固定域名命名隧道
 ```
 
-开关在网关运行时热加载（无需重启），并持久化在 `~/.config/qwen4-mac/config.env`（`WEBUI=on|off`），重启后依然生效。
-
-## 同机实测对比（Apple M2 Pro 16 GB）
-
-| 方案 / 参数 | 显存 / 内存占用 | 实测结果 |
-|------------|----------------|---------|
-| Strata 0.1.74 Compact（4K 上下文、关视觉/MTP） | ~16.9 GB Metal | 启动即 OOM |
-| `llama.cpp` `-ngl 99`（默认 4 并发槽） | >11.84 GiB Metal | 请求 OOM（HTTP 500） |
-| `llama.cpp` `-ngl 30 -np 1` | 9.10 GB RSS（56.9%） | **14.2 – 18.4 tok/s**（MTP 65.7% – 73.5%） |
-| **`llama.cpp` `-ngl 35 -np 1`（Pro/Max 默认）** | **9.01 GB RSS（56.3%）** | **22.5 tok/s**（Prefill 21.0 tok/s，MTP 68.1%，加载 4.1 秒） |
-
-> 说明：`22.5 tok/s` 为本地 API 直出模式（`enable_thinking: false`）且前台无重负载时的实测成绩；如果在浏览器开启长思考链并伴随录屏或其他 GPU 应用，速度约为 9–14 tok/s。
-
-![本地 Llama Chat 实时问答截图](assets/webui.png)
-
-## Cloudflare Tunnel（随时随地公网 HTTPS 访问）
-
-通过 Cloudflare 的 `cloudflared` 把本地 Qwen4 服务以 HTTPS 暴露到公网 —— 无需端口映射、无需路由器配置：
+## 内存预设档位（Profiles）
 
 ```bash
-qwen4 tunnel on                # 快速隧道：随机分配 https://<slug>.trycloudflare.com 域名
-qwen4 tunnel url               # 打印当前公网 URL
-qwen4 tunnel off               # 停止并禁用隧道
-qwen4 tunnel status            # 查看隧道状态（运行中 / 已停止 / URL）
+qwen4 profile desktop    # 24–32 GB+ 显存 / 64 GB+ 内存：256K ctx, k8v8, Engram 常驻内存, MTP 3
+qwen4 profile ultra      # 16 GB+ GPU / 64 GB RAM：256K ctx, --lazy-mode off, MTP 4, slot-save
+qwen4 profile max16      # 16 GB 机器最大安全上下文：TurboQuant+ 下 196K–256K (turbo4/turbo3)
+qwen4 profile 1m         # 24–64 GB+ 机器（或 16 GB + Muse-Glimmer）：1M ctx, turbo4/turbo3
+qwen4 profile cool       # 16 GB Mac mini 长上下文低发热：128K ctx, k8v4, MTP 2, 60s 休眠
+qwen4 profile turbo      # ~12 GB：80K ctx, KV q8_0, MTP 3, -ngl 99
+qwen4 profile balanced   # ~10 GB：40K ctx, KV q4_0, MTP 2
+qwen4 profile lite       # ~8–9 GB：24K ctx, -ngl 35, wired 9216 MB
+qwen4 profile eco        # ~6–7 GB：8K ctx, 关闭 MTP, -ngl 30
 ```
-
-隧道指向 `http://127.0.0.1:8080`（开启鉴权时指向鉴权代理），因此即使暴露到公网，登录页与 `/v1` API 依然受密码保护。启用后（`TUNNEL=on`），`qwen4 start -d` 会自动拉起隧道。
-
-### 固定域名（命名隧道）
-
-快速隧道每次重启都会换一个随机域名。想要固定域名，请在 [Cloudflare Zero Trust → Networks → Tunnels](https://one.cloudflare.com) 创建一个隧道并复制 Token，然后：
-
-```bash
-qwen4 tunnel token <your-token>            # 保存 Token，切换到命名隧道模式
-qwen4 tunnel hostname ai.example.com       # 设置公网域名
-# 然后在 Cloudflare 控制台：Tunnels → 你的隧道 → Public Hostname → ai.example.com → http://127.0.0.1:8080
-```
-
-`cloudflared` 会由 `install.sh` 自动安装（也可手动安装：`brew install cloudflared`）。
 
 ## 日常管理命令
 
 ```bash
-qwen4 start -d                 # 后台启动服务（http://127.0.0.1:8080）
-qwen4 start --no-thinking -d   # 关闭思考链启动（响应最快）
-qwen4 status                   # 查看运行状态、PID 与实时物理内存占用
-qwen4 bench                    # 跑一遍内置速度与 MTP 命中率测试
-qwen4 logs                     # 查看服务日志
-qwen4 tunnel on|off|status     # 通过 Cloudflare Tunnel 将服务暴露到公网（HTTPS）
-qwen4 idle [status|on|set|off|now]  # 按需休眠/唤醒控制（空闲 ~7 GB 内存）
-qwen4 webui on|off|status    # 关闭 Web UI（纯 API 模式）或重新启用
-qwen4 sleep|wake              # 手动卸载 / 预热模型
-qwen4 stop                     # 停止后台服务，立刻释放 ~9 GB 内存
-qwen4 logs [server|gateway]   # 查看服务 / 网关日志
-qwen4 uninstall                # 干净卸载 CLI 与配置（会提示模型目录路径供按需删除）
+qwen4 start -d                 # 后台启动服务（http://0.0.0.0:8080）
+qwen4 model list               # 查看当前与已下载模型（qwen4 / inkling / muse-glimmer）
+qwen4 model use inkling        # 切换至 Inkling-2-Mini-Uncensored
+qwen4 engine [status|default|turboquant|<path>]  # 切换 TurboQuant+（默认）或原生 llama-server
+qwen4 llmtuning [status|on|off]                  # 开启/关闭 LLMTuning SSD 权重换页
+qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # 切换内存/性能档位
+qwen4 auth random|show|set|off # 管理 Web 登录与 API 鉴权
+qwen4 uncensored on|off        # 热切换 Heretic-v3 无审查 LoRA
+qwen4 tunnel on|off|status     # 开启/关闭 Cloudflare Tunnel 公网 HTTPS
+qwen4 boost [MB]               # 解锁并持久化 macOS Metal 显存上限
+qwen4 status                   # 查看健康状态、引擎、LLMTuning、Metal 上限、PID 与实时 RSS
+qwen4 version                  # 查看当前 qwen4 CLI 版本
+qwen4 bench                    # 运行内置速度与 MTP 接受率基准测试
+qwen4 logs [server|gateway]    # 查看后端 / 网关日志
+qwen4 idle [status|on|set|off|now]  # 按需休眠/唤醒控制
+qwen4 webui on|off|status      # 开关 Web UI（纯 API 模式）
+qwen4 stop                     # 停止服务并释放内存
+qwen4 uninstall [--purge-models] [--reset-wired] [--all]  # 完整卸载
 ```
 
-## 接入日常工具与 AI 编程客户端
+## 接入 Orca（`Pi` Agent）与 OpenAI 兼容客户端
 
-- **浏览器直接聊**：打开 `http://127.0.0.1:8080`
-- **OpenAI 兼容 API**（支持 Cursor、Chatbox、DeepSeek Harness / DSH、OpenCode、Cline 等）：
-  - **Base URL**：`http://127.0.0.1:8080/v1`
-  - **API Key**：`local`（任意非空字符串）
-  - **Model ID**：`qwen4-35b-a3b`
+### Orca / Pi（`~/.pi/agent/models.json`）
+将 `192.168.1.21` 替换为 `127.0.0.1`（本机）或 Mac mini 局域网 IP：
 
-## 可选环境变量覆盖
+```json
+{
+  "providers": {
+    "qwen4-mini": {
+      "baseUrl": "http://192.168.1.21:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "llamacpp",
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false,
+        "maxTokensField": "max_tokens",
+        "thinkingFormat": "qwen-chat-template",
+        "thinkingTokenBudgetField": "thinking_budget_tokens"
+      },
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4 35B-A3B (Mac mini)",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 196608,
+          "maxTokens": 32768,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    }
+  }
+}
+```
+
+### 其他 OpenAI 兼容客户端（Cursor、OpenCode、Codex、Cline、Chatbox）
+- **内置网页聊天**：`http://<mac-ip>:8080`
+- **Base URL**：`http://<mac-ip>:8080/v1`
+- **API Key**：`llamacpp`（开启鉴权后为 `"<username>:<password>"`）
+- **Model ID**：`qwen4-35b-a3b`（或 `inkling-2-mini-uncensored` / `muse-glimmer-1.5-30b-uncensored`）
+
+## 卸载（macOS、Linux & Windows）
 
 ```bash
-# M1 / M2 基础版 16G 或后台常驻软件较多时，建议保守用 -ngl 30
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NGL=30 bash
+# macOS / Linux 交互式卸载（删除模型或 LaunchDaemon 前会二次确认）
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash
 
-# 需要更大上下文（例如接 Agent 跑多轮任务开到 16K）
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | CONTEXT=16384 bash
+# 非交互彻底清除（CLI + 配置 + 模型 + Metal 守护进程）
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | PURGE=1 YES=1 bash
+```
 
-# 手动指定量化档位（如 24G/32G Mac）
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | QUANT=UD-IQ3_XXS bash
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.ps1 | iex
+```
 
-# 仅下载安装、暂不自动启动服务
-curl -fsSL https://raw.githubusercontent.com/Lihaila/qwen4-mac/main/install.sh | NO_START=1 bash
+## 常用环境变量覆盖
+
+```bash
+# 安装 Inkling-2-Mini-Uncensored 并附带 0.64 GB 视觉投影器
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling VISION=on bash
+
+# 自定义用户名/密码开启 WebUI 与 API 鉴权
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
+
+# 安装时默认启用 Heretic-v3 无审查 LoRA
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
+
+# 仅本机监听（关闭局域网暴露）
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | HOST=127.0.0.1 bash
+
+# 不使用 sudo / Metal 解锁
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | BOOST=0 bash
+
+# 指定量化档位或仅安装不自动启动
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | QUANT=UD-IQ3_XXS NO_START=1 bash
 ```
 
 ## 致谢与参考
 
-- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- 上游项目：[Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
+- TurboQuant+ / LLMTuning 引擎：[alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus)（基于 [TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus)）
+- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)、[AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
 - 推理引擎：[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
-- 完整踩坑记录与实战长文：[X Article (@QwenAIFans)](https://x.com/QwenAIFans/status/2129088462376837173)
 
 ## License
 
