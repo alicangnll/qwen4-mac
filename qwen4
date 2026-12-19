@@ -3156,6 +3156,32 @@ engine_turbo_kv_flags() {
   [ -n "$flags" ] && echo "$flags" || echo "none"
 }
 
+sync_pi_models_context() {
+  local target_ctx="${1:-$CONTEXT}"
+  local pi_cfg="${HOME}/.pi/agent/models.json"
+  [ -f "$pi_cfg" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c '
+import json, sys, pathlib
+p = pathlib.Path(sys.argv[1])
+ctx = int(sys.argv[2])
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+changed = False
+local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "muse-glimmer-1.5-30b-uncensored"}
+for prov in (data.get("providers") or {}).values():
+    for m in (prov.get("models") or []):
+        if isinstance(m, dict) and m.get("id") in local_ids and m.get("contextWindow") != ctx:
+            m["contextWindow"] = ctx
+            changed = True
+if changed:
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"Synced Pi contextWindow -> {ctx} in {p}")
+' "$pi_cfg" "$target_ctx" 2>/dev/null || true
+}
+
 cmd_engine() {
   local sub="${1:-status}"
   case "$sub" in
@@ -3182,7 +3208,20 @@ cmd_engine() {
       set_config_kv "LLAMA_SERVER_BIN" ""
       ENGINE="default"
       LLAMA_SERVER_BIN=""
-      echo "Engine set to default (system llama-server on PATH)."
+      if [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* || "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]]; then
+        set_config_kv "KV_TYPE" "q8_0"
+        set_config_kv "KV_TYPE_K" "q8_0"
+        set_config_kv "KV_TYPE_V" "q8_0"
+        KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
+        local _ram_gb
+        _ram_gb=$(total_ram_gb)
+        if [ "${_ram_gb:-0}" -gt 0 ] && [ "${_ram_gb:-0}" -lt 24 ] && [ "${CONTEXT:-81920}" -gt 81920 ]; then
+          set_config_kv "CONTEXT" "81920"
+          CONTEXT="81920"
+        fi
+      fi
+      sync_pi_models_context "$CONTEXT"
+      echo "Engine set to default (system llama-server on PATH, -c ${CONTEXT}, KV=${KV_TYPE_K}/${KV_TYPE_V})."
       if is_service_running; then
         echo "Restart to apply: qwen4 stop && qwen4 start -d"
       fi
@@ -3211,8 +3250,33 @@ cmd_engine() {
         set_config_kv "LLAMA_SERVER_BIN" "$found"
         ENGINE="turboquant"
         LLAMA_SERVER_BIN="$found"
+        local _tq_flags
+        _tq_flags="$(engine_turbo_kv_flags "$found")"
         echo "TurboQuant+ engine saved: ${found}"
-        echo "Turbo KV flags: $(engine_turbo_kv_flags "$found")"
+        echo "Turbo KV flags: ${_tq_flags}"
+        if [[ "$_tq_flags" == *turbo4* ]]; then
+          local _tq_ctx=196608
+          if is_single_file_baked_model; then
+            _tq_ctx=262144
+          fi
+          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
+            set_config_kv "CONTEXT" "$_tq_ctx"
+            set_config_kv "KV_TYPE" "turbo4"
+            set_config_kv "KV_TYPE_K" "turbo4"
+            set_config_kv "KV_TYPE_V" "turbo3"
+            set_config_kv "BATCH_SIZE" "1024"
+            set_config_kv "UBATCH_SIZE" "256"
+            if ! is_single_file_baked_model && [ "${MTP_MAX:-3}" -gt 2 ]; then
+              set_config_kv "MTP_MAX" "2"
+              MTP_MAX="2"
+            fi
+            CONTEXT="$_tq_ctx"
+            KV_TYPE="turbo4"; KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+            BATCH_SIZE="1024"; UBATCH_SIZE="256"
+            echo "TurboQuant+ context & KV configured: -c ${CONTEXT}, KV=turbo4/turbo3, batch=1024/256"
+          fi
+        fi
+        sync_pi_models_context "$CONTEXT"
         if is_service_running; then
           echo "Restart to apply: qwen4 stop && qwen4 start -d"
         fi
@@ -3465,6 +3529,7 @@ apply_profile() {
     mkdir -p "$SLOT_SAVE_PATH"
   fi
   echo "Profile '${name}' saved: -c ${CONTEXT}, -ngl ${NGL}, MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}), KV=${KV_TYPE_K}/${KV_TYPE_V}, batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default}, lazy=${LAZY_MODE}, cache-ram=${CACHE_RAM}, cache-reuse=${CACHE_REUSE}, slot-save=${SLOT_SAVE_PATH:-off}, idle-timeout=${IDLE_TIMEOUT}s, wired=${WIRED_TARGET} MB"
+  sync_pi_models_context "$CONTEXT"
   if is_proxy_running && idle_unload_enabled; then
     signal_gateway HUP
     if is_running; then

@@ -312,8 +312,8 @@ Replace `192.168.1.21` with `127.0.0.1` (same Mac) or your Mac mini's LAN IP:
           "name": "Qwen4 35B-A3B (Mac mini)",
           "reasoning": true,
           "input": ["text"],
-          "contextWindow": 81920,
-          "maxTokens": 16384,
+          "contextWindow": 196608,
+          "maxTokens": 32768,
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         }
       ]
