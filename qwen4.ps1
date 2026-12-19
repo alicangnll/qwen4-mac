@@ -32,7 +32,7 @@ $HereticRel  = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/mai
 function Load-Config {
   $cfg = @{
     MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""
-    ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""
+    ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""; LLMTUNING = "off"
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
     BATCH_SIZE = ""; UBATCH_SIZE = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"
@@ -318,16 +318,20 @@ function Cmd-Status {
     $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
     $rssGb = if ($proc) { [Math]::Round($proc.WorkingSet64 / 1GB, 2) } else { 0 }
     $engineBin = if ($cfg.LLAMA_SERVER_BIN) { $cfg.LLAMA_SERVER_BIN } else { "system llama-server" }
+    $llmStatus = if ($cfg.LLMTUNING -eq "on") { "ON (3-stage async prefetch/eviction on CPU/partial offload)" } else { "OFF (--no-turbo-async; RAM-resident speed)" }
     Write-Host "Status:      RUNNING (PID $p | RAM ${rssGb} GB)"
     Write-Host "Engine:      $($cfg.ENGINE) ($engineBin)"
+    Write-Host "LLMTuning:   $llmStatus"
     Write-Host "Model:       $display ($($cfg.QUANT))"
     Write-Host "Web UI:      http://$($cfg.HOST):$($cfg.PORT)"
     Write-Host "OpenAI API:  http://$($cfg.HOST):$($cfg.PORT)/v1 (model: $($cfg.ALIAS))"
     Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
   } else {
     $engineBin = if ($cfg.LLAMA_SERVER_BIN) { $cfg.LLAMA_SERVER_BIN } else { "system llama-server" }
+    $llmStatus = if ($cfg.LLMTUNING -eq "on") { "ON (3-stage async prefetch/eviction on CPU/partial offload)" } else { "OFF (--no-turbo-async; RAM-resident speed)" }
     Write-Host "Status:      STOPPED"
     Write-Host "Engine:      $($cfg.ENGINE) ($engineBin)"
+    Write-Host "LLMTuning:   $llmStatus"
     Write-Host "Model:       $display ($($cfg.QUANT), alias=$($cfg.ALIAS))"
     Write-Host "Config:      -ngl $($cfg.NGL) | -c $($cfg.CONTEXT) | KV $($cfg.KV_TYPE_K)/$($cfg.KV_TYPE_V) | uncensored=$($cfg.UNCENSORED)"
     Write-Host "Start:       qwen4 start -d"

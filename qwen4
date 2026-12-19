@@ -91,6 +91,7 @@ EXTRA_ARGS="${EXTRA_ARGS:-}"
 # 'default' = system llama-server on PATH, 'custom' = explicit LLAMA_SERVER_BIN
 ENGINE="${ENGINE:-turboquant}"
 LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-}"
+LLMTUNING="${LLMTUNING:-off}"
 LLAMA_BIN_CMD=""
 
 # Cloudflare Tunnel settings
@@ -3182,6 +3183,56 @@ if changed:
 ' "$pi_cfg" "$target_ctx" 2>/dev/null || true
 }
 
+llmtuning_status_line() {
+  if ! llama_supports "--no-turbo-async"; then
+    echo "N/A (requires TurboQuant+ engine: qwen4 engine turboquant)"
+    return 0
+  fi
+  if [ "${LLMTUNING:-off}" = "on" ]; then
+    if is_running && [ -f "$LOG_FILE" ] && grep -q "Async 3-stage pipeline initialized" "$LOG_FILE" 2>/dev/null; then
+      echo "ACTIVE (3-stage async prefetch/eviction + TQR)"
+    elif [ "${NGL:-99}" -ge 99 ] 2>/dev/null || { is_running && [ -f "$LOG_FILE" ] && grep -q "skipping CPU async pipeline" "$LOG_FILE" 2>/dev/null; }; then
+      echo "ON (auto-skipped while all layers are on GPU; activates on partial/CPU offload)"
+    else
+      echo "ON (3-stage async prefetch/eviction + TQR — applies on wake)"
+    fi
+  else
+    echo "OFF (--no-turbo-async; RAM-resident speed — enable: qwen4 llmtuning on)"
+  fi
+}
+
+cmd_llmtuning() {
+  local sub="${1:-status}"
+  case "$sub" in
+    status)
+      echo "LLMTuning:   $(llmtuning_status_line)"
+      ;;
+    on)
+      if ! llama_supports "--no-turbo-async"; then
+        echo "Warning: active llama-server does not support LLMTuning; switch first with: qwen4 engine turboquant" >&2
+      fi
+      set_config_kv "LLMTUNING" "on"
+      LLMTUNING="on"
+      echo "LLMTuning enabled (LLMTUNING=on). Effective when layers reside in host RAM (partial/CPU offload)."
+      if is_service_running; then
+        echo "Restart to apply: qwen4 stop && qwen4 start -d"
+      fi
+      ;;
+    off)
+      set_config_kv "LLMTUNING" "off"
+      LLMTUNING="off"
+      echo "LLMTuning disabled (LLMTUNING=off; passes --no-turbo-async for full RAM-resident speed)."
+      if is_service_running; then
+        echo "Restart to apply: qwen4 stop && qwen4 start -d"
+      fi
+      ;;
+    *)
+      echo "Usage: qwen4 llmtuning [status | on | off]" >&2
+      return 1
+      ;;
+  esac
+}
+
 cmd_engine() {
   local sub="${1:-status}"
   case "$sub" in
@@ -3189,10 +3240,11 @@ cmd_engine() {
       local bin
       if resolve_llama_bin; then
         bin="$LLAMA_BIN_CMD"
-        echo "Engine:      ${ENGINE:-default}"
+        echo "Engine:      ${ENGINE:-turboquant}"
         echo "Binary:      ${bin}"
         echo "Version:     $(engine_version_line "$bin" || true)"
         echo "Turbo KV:    $(engine_turbo_kv_flags "$bin")"
+        echo "LLMTuning:   $(llmtuning_status_line)"
       else
         echo "Engine:      ${ENGINE:-default} (unresolved)"
         if [ -n "${LLAMA_SERVER_BIN:-}" ]; then
@@ -3885,9 +3937,12 @@ except Exception:
 PY
 )
       echo "Status:      RUNNING — ${gw_state}"
-      echo "Engine:      ${ENGINE:-default} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
+      echo "Engine:      ${ENGINE:-turboquant} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
+      echo "LLMTuning:   $(llmtuning_status_line)"
     else
       echo "Status:      RUNNING"
+      echo "Engine:      ${ENGINE:-turboquant} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
+      echo "LLMTuning:   $(llmtuning_status_line)"
     fi
     if webui_enabled; then
       echo "Web UI:      http://${HOST}:${PORT}"
@@ -3963,7 +4018,8 @@ PY
   else
     echo "Status:      STOPPED"
     echo "Model:       ${MODEL_DISPLAY} (${QUANT}, alias=${ALIAS})"
-    echo "Engine:      ${ENGINE:-default} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
+    echo "Engine:      ${ENGINE:-turboquant} ($([ -n "${LLAMA_SERVER_BIN:-}" ] && echo "${LLAMA_SERVER_BIN}" || echo "system llama-server on PATH"))"
+    echo "LLMTuning:   $(llmtuning_status_line)"
     echo "Config:      ${QUANT}, -ngl ${NGL}, -c ${CONTEXT}, MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}), KV=${KV_TYPE_K}/${KV_TYPE_V}, batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default}, lazy=${LAZY_MODE}, slot-save=${SLOT_SAVE_PATH:-off}, uncensored=${UNCENSORED}, webui=${WEBUI}, wired_limit=${wired_mb} MB"
     echo "Idle Sleep:  $(idle_unload_enabled && echo "ON (${IDLE_TIMEOUT}s after response)" || echo "OFF (always resident)")"
     if auth_enabled; then
@@ -4135,6 +4191,7 @@ Usage:
   qwen4 tunnel status               # Show tunnel state
   qwen4 boost [MB]                  # Unlock Metal GPU wired memory (-ngl 99 + 80K context on 16GB Macs)
   qwen4 engine [status|default|turboquant|<path>]  # Show/switch llama-server engine (TurboQuant+ for turbo2/3/4 KV)
+  qwen4 llmtuning [status|on|off]   # Show or toggle TurboQuant+ LLMTuning 3-stage weight paging
   qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
   qwen4 stop
   qwen4 status
@@ -4177,6 +4234,7 @@ case "${1:-help}" in
   tunnel) shift; cmd_tunnel "${1:-status}" "${2:-}" ;;
   boost) shift; cmd_boost "${1:-}" ;;
   engine) shift; cmd_engine "${1:-status}" "${2:-}" ;;
+  llmtuning) shift; cmd_llmtuning "${1:-status}" ;;
   profile) shift; apply_profile "${1:-status}" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
