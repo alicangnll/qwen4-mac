@@ -2941,10 +2941,25 @@ cmd_model() {
       set_config_kv "LAZY_MODE" "$new_lazy"
       set_config_kv "UNCENSORED" "$new_unc"
 
-      # Auto-tune 16 GB RAM footprint when switching models (keep 80K context on all models)
+      # Auto-tune 16 GB RAM footprint when switching models (preserve TurboQuant+ KV when active)
       local _sw_mem_gb
       _sw_mem_gb=$(total_ram_gb)
-      if { [ "$target_model" = "muse-glimmer" ] || [ "$target_model" = "inkling" ]; } && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
+      if [ "${ENGINE:-turboquant}" = "turboquant" ] && llama_supports_turbo_kv; then
+        BATCH_SIZE="1024"
+        UBATCH_SIZE="256"
+        [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]] || KV_TYPE_K="turbo4"
+        [[ "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]] || KV_TYPE_V="turbo3"
+        KV_TYPE="$KV_TYPE_K"
+        if [ "$target_model" = "qwen4" ] && [ "${MTP_MAX:-2}" -gt 2 ]; then
+          new_mtp_max="2"
+          set_config_kv "MTP_MAX" "$new_mtp_max"
+        fi
+        set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
+        set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
+        set_config_kv "KV_TYPE" "$KV_TYPE"
+        set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
+        set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
+      elif { [ "$target_model" = "muse-glimmer" ] || [ "$target_model" = "inkling" ]; } && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
         BATCH_SIZE="1024"
         UBATCH_SIZE="256"
         KV_TYPE="q8_0"
