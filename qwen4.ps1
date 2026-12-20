@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.4"
+$Qwen4Version = "1.2.5"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -26,9 +26,10 @@ $TunnelLog  = Join-Path $ConfDir "tunnel.log"
 $ModelsRoot = Join-Path $env:USERPROFILE "models"
 
 $Qwen4Repo           = "unsloth/Qwen4-35B-A3B-GGUF"
-$Qwen4UncensoredRepo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+$HereticRel          = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+$Qwen4AtomicRepo     = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
 $Qwen4RepairLoraName = "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
-$Qwen4RepairLoraRel  = "$Qwen4UncensoredRepo/resolve/main/$Qwen4RepairLoraName"
+$Qwen4RepairLoraRel  = "$Qwen4AtomicRepo/resolve/main/$Qwen4RepairLoraName"
 $InklingRepo         = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 $InklingDsparkName   = "dspark-Inkling-2-Mini-Q8_0.gguf"
 
@@ -38,7 +39,7 @@ function Load-Config {
     ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""; LLMTUNING = "off"
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
-    BATCH_SIZE = ""; UBATCH_SIZE = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"
+    BATCH_SIZE = ""; UBATCH_SIZE = ""; CACHE_REUSE = "256"; REASONING_PRESERVE = "off"; UNCENSORED = "off"; REPAIR_LORA = "off"
     AUTH_USER = ""; AUTH_PASS = ""; ALIAS = ""; EXTRA_ARGS = ""; TUNNEL = "off"
     TUNNEL_MODE = "quick"; TUNNEL_TOKEN = ""; TUNNEL_HOSTNAME = ""
   }
@@ -66,9 +67,9 @@ function Load-Config {
     }
   } else {
     $cfg.MODEL = "qwen4"
-    $isQ4Unc = ($cfg.UNCENSORED -eq "on") -or ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+    $isQ4Atomic = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
     if (-not $cfg.MODEL_DIR) {
-      $cfg.MODEL_DIR = if ($isQ4Unc) { Join-Path $ModelsRoot "Qwen4-35B-A3B-Uncensored-$($cfg.QUANT)" } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-$($cfg.QUANT)" }
+      $cfg.MODEL_DIR = if ($isQ4Atomic) { Join-Path $ModelsRoot "Qwen4-35B-A3B-Uncensored-$($cfg.QUANT)" } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-$($cfg.QUANT)" }
     }
     if (-not $cfg.ALIAS) { $cfg.ALIAS = "qwen4-35b-a3b" }
   }
@@ -94,7 +95,7 @@ function Get-ModelPath($cfg) {
   if ($cfg.MODEL -eq "inkling") {
     return (Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf")
   }
-  if ($cfg.UNCENSORED -eq "on" -or $cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*" -or $cfg.QUANT -like "AD-*") {
+  if ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*" -or $cfg.QUANT -like "AD-*") {
     return (Join-Path $cfg.MODEL_DIR "Qwen4-35B-A3B-Uncensored-$($cfg.QUANT)-00001-of-00002.gguf")
   }
   return (Join-Path $cfg.MODEL_DIR "Qwen4-35B-A3B-$($cfg.QUANT)-00001-of-00002.gguf")
@@ -199,6 +200,7 @@ function Build-LlamaArgs($cfg) {
   )
   if ($cfg.BATCH_SIZE)  { $argsList += @("-b", $cfg.BATCH_SIZE) }
   if ($cfg.UBATCH_SIZE) { $argsList += @("-ub", $cfg.UBATCH_SIZE) }
+  if ($cfg.CACHE_REUSE -and [int]$cfg.CACHE_REUSE -gt 0) { $argsList += @("--cache-reuse", $cfg.CACHE_REUSE) }
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
@@ -211,13 +213,25 @@ function Build-LlamaArgs($cfg) {
   if ($cfg.REASONING_PRESERVE -eq "off") {
     $argsList += "--no-reasoning-preserve"
   }
-  if (-not $isBaked -and ($cfg.UNCENSORED -eq "on" -or $cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*" -or $cfg.QUANT -like "AD-*")) {
-    $loraPath = Join-Path $cfg.MODEL_DIR "lora\$Qwen4RepairLoraName"
+  $isQ4Atomic = ($cfg.MODEL -eq "qwen4") -and (($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*"))
+  if ($isQ4Atomic) {
+    if ($cfg.REPAIR_LORA -eq "on") {
+      $loraPath = Join-Path $cfg.MODEL_DIR "lora\$Qwen4RepairLoraName"
+      if (-not (Test-Path $loraPath)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
+        $hf = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
+        Write-Host "Downloading AtomicChat Qwen4 Repair LoRA (~3.8 MB)..."
+        & curl.exe -fL -C - --retry 5 --retry-delay 2 --progress-bar -o $loraPath "$hf/$Qwen4RepairLoraRel"
+      }
+      $argsList += @("--lora", $loraPath)
+    }
+  } elseif (-not $isBaked -and $cfg.UNCENSORED -eq "on") {
+    $loraPath = Join-Path $cfg.MODEL_DIR "lora\Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
     if (-not (Test-Path $loraPath)) {
       New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
       $hf = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "https://huggingface.co" }
-      Write-Host "Downloading AtomicChat Qwen4 Repair LoRA (~3.8 MB)..."
-      & curl.exe -fL -C - --retry 5 --retry-delay 2 --progress-bar -o $loraPath "$hf/$Qwen4RepairLoraRel"
+      Write-Host "Downloading Heretic-v3 Uncensored LoRA (~190 MB)..."
+      & curl.exe -fL -C - --retry 5 --retry-delay 2 --progress-bar -o $loraPath "$hf/$HereticRel"
     }
     $argsList += @("--lora", $loraPath)
   }
@@ -377,32 +391,34 @@ function Cmd-Model($subArgs) {
   $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
   switch ($sub) {
     { $_ -in @("list", "ls", "status") } {
-      $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($cfg.UNCENSORED -eq "on") { "Qwen4-35B-A3B-Uncensored" } else { "Qwen4-35B-A3B" }
+      $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+      $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
       Write-Host "Active model: $($cfg.MODEL) ($display)"
       Write-Host "  Quant:      $($cfg.QUANT)"
       Write-Host "  Alias:      $($cfg.ALIAS)"
       Write-Host "  File:       $(Get-ModelPath $cfg)"
+      Write-Host "  Uncensored: $($cfg.UNCENSORED) (toggle: qwen4 uncensored on | qwen4 censored)"
       Write-Host ""
       Write-Host "Available models:"
-      Write-Host "  qwen4              Qwen4-35B-A3B Standard ($Qwen4Repo)"
-      Write-Host "  qwen4-uncensored   Qwen4-35B-A3B Uncensored ($Qwen4UncensoredRepo + 3.8 MB Repair LoRA)"
+      Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo — censored + 190 MB Heretic-v3 LoRA)"
+      Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo — optional baked abliterated AD-IQ2_XXS)"
       Write-Host "  inkling            Inkling-2-Mini-Uncensored ($InklingRepo)"
       Write-Host ""
-      Write-Host "Switch: qwen4 model use <qwen4|qwen4-uncensored|inkling> [QUANT] [--vision]"
+      Write-Host "Switch: qwen4 model use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|qwen4-uncensored|inkling> [QUANT] [--uncensored|--standard] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
-      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-uncensored, inkling)" }
-      $targetQ = ""; $wantVision = $false; $wantUnc = if ($rawM -match "uncensored") { "on" } else { "" }
+      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-atomic, inkling)" }
+      $targetQ = ""; $wantVision = $false; $wantAtomic = ($rawM -match "atomic|uncensored")
       for ($i = 2; $i -lt $subArgs.Count; $i++) {
         if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
-        elseif ($subArgs[$i] -eq "--uncensored") { $wantUnc = "on" }
-        elseif ($subArgs[$i] -in @("--standard", "--censored")) { $wantUnc = "off" }
+        elseif ($subArgs[$i] -eq "--atomic") { $wantAtomic = $true }
+        elseif ($subArgs[$i] -in @("--standard", "--censored")) { $wantAtomic = $false }
         elseif ($subArgs[$i] -notlike "-*") { $targetQ = $subArgs[$i] }
       }
-      if ($targetM -eq "qwen4" -and -not $wantUnc) {
-        if ($targetQ -like "AD-*" -or $targetQ -eq "Q8_0") { $wantUnc = "on" }
+      if ($targetM -eq "qwen4" -and -not $wantAtomic) {
+        if ($targetQ -like "AD-*" -or $targetQ -eq "Q8_0") { $wantAtomic = $true }
       }
       $ramGb = Get-TotalRamGb
       if ($targetM -eq "inkling") {
@@ -448,22 +464,19 @@ function Cmd-Model($subArgs) {
             Set-ConfigKv "KV_TYPE_V" "q4_0"
           }
         }
-      } elseif ($wantUnc -eq "on") {
+      } elseif ($wantAtomic) {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 36) { "AD-IQ4_XS" } elseif ($ramGb -ge 32) { "AD-IQ3_S" } elseif ($ramGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" } }
         $newDir = Join-Path $ModelsRoot "Qwen4-35B-A3B-Uncensored-$targetQ"
         $loraDir = Join-Path $newDir "lora"
         New-Item -ItemType Directory -Force -Path $newDir, $loraDir | Out-Null
         $s1 = "Qwen4-35B-A3B-Uncensored-$targetQ-00001-of-00002.gguf"
-        $hf = Select-FastestHfEndpoint "$Qwen4UncensoredRepo/resolve/main/$s1"
+        $hf = Select-FastestHfEndpoint "$Qwen4AtomicRepo/resolve/main/$s1"
         foreach ($idx in @("00001", "00002")) {
           $sn = "Qwen4-35B-A3B-Uncensored-$targetQ-$idx-of-00002.gguf"
           $sp = Join-Path $newDir $sn
           Write-Host "Ensuring $sn from $hf..."
-          Invoke-FastDownload "$hf/$Qwen4UncensoredRepo/resolve/main/$sn" $sp
+          Invoke-FastDownload "$hf/$Qwen4AtomicRepo/resolve/main/$sn" $sp
         }
-        $lp = Join-Path $loraDir $Qwen4RepairLoraName
-        Write-Host "Ensuring $Qwen4RepairLoraName (~3.8 MB Repair LoRA) from $hf..."
-        Invoke-FastDownload "$hf/$Qwen4RepairLoraRel" $lp
         Set-ConfigKv "MODEL" "qwen4"
         Set-ConfigKv "QUANT" $targetQ
         Set-ConfigKv "MODEL_DIR" $newDir
@@ -473,7 +486,7 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MTP" "on"
         Set-ConfigKv "MTP_MAX" "2"
         Set-ConfigKv "LAZY_MODE" $(if ($ramGb -ge 48) { "off" } else { "on" })
-        Set-ConfigKv "UNCENSORED" "on"
+        Set-ConfigKv "UNCENSORED" "baked-atomic"
       } else {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" } }
         $newDir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$targetQ"
@@ -492,9 +505,9 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MMPROJ_FILE" ""
         Set-ConfigKv "ALIAS" "qwen4-35b-a3b"
         Set-ConfigKv "MTP" "on"
-        Set-ConfigKv "MTP_MAX" "3"
+        Set-ConfigKv "MTP_MAX" "2"
         Set-ConfigKv "LAZY_MODE" $(if ($ramGb -ge 48) { "off" } else { "on" })
-        Set-ConfigKv "UNCENSORED" "off"
+        Set-ConfigKv "UNCENSORED" $(if ($cfg.UNCENSORED -eq "on") { "on" } else { "off" })
       }
       Write-Host "Switched active model to $targetM ($targetQ)." -ForegroundColor Green
       if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
@@ -532,14 +545,16 @@ function Cmd-Profile($subArgs) {
     "max16" {
       if ($turboKv) {
         $kvk = "turbo4"; $kvv = "turbo3"
+        $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
         if ($isBaked) { $ctx = "262144" }
+        elseif (-not $isAtom -and $ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on") { $ctx = "163840" }
         else { $ctx = "196608" }
       } else {
         $kvk = "q4_0"; $kvv = "q4_0"
         if ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
         else { $ctx = "131072" }
       }
-      $ngl="99"; $mtp="on"; $mmax="2"; $bs="1024"; $ubs="256"; $lazy="on"
+      $ngl="99"; $mtp="on"; $mmax="2"; $bs=$(if ($isBaked) { "1024" } else { "2048" }); $ubs=$(if ($isBaked) { "256" } else { "512" }); $lazy="on"
     }
     "1m" {
       if ($turboKv) { $kvk = "turbo4"; $kvv = "turbo3" } else { $kvk = "q4_0"; $kvv = "q4_0" }
@@ -831,7 +846,10 @@ function Cmd-Context($subArgs) {
     exit 1
   }
   $ramGb = Get-TotalRamGb
-  if ($ramGb -gt 0 -and $ramGb -lt 24 -and $newCtx -gt 262144) {
+  $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+  if ($cfg.MODEL -eq "qwen4" -and -not $isAtom -and $ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on" -and $newCtx -gt 163840) {
+    Write-Host "Warning: 16 GB RAM + Heretic-v3 LoRA at -c $newCtx (>160K) may reduce speed due to page-cache pressure (160K recommended)." -ForegroundColor Yellow
+  } elseif ($ramGb -gt 0 -and $ramGb -lt 24 -and $newCtx -gt 262144) {
     Write-Host "Warning: -c $newCtx on $ramGb GB RAM may OOM or swap heavily during prefill." -ForegroundColor Yellow
   }
   Set-ConfigKv "CONTEXT" ([string]$newCtx)
@@ -936,14 +954,18 @@ function Cmd-Engine($subArgs) {
         Write-Host "Turbo KV flags: $tqFlags"
         if ($tqFlags -match "turbo4") {
           $isBaked = ($cfg.MODEL -eq "inkling")
-          $tqCtx = if ($isBaked) { 262144 } else { 196608 }
+          $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+          $ramGb = Get-TotalRamGb
+          $tqCtx = if ($isBaked) { 262144 } elseif (-not $isAtom -and $ramGb -gt 0 -and $ramGb -lt 24 -and $cfg.UNCENSORED -eq "on") { 163840 } else { 196608 }
           $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
-          if ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*")) {
+          if ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*") -or ($tqCtx -eq 163840 -and $curCtx -gt 163840)) {
+            $tqB = if ($isBaked) { "1024" } else { "2048" }
+            $tqUb = if ($isBaked) { "256" } else { "512" }
             Set-ConfigKv "CONTEXT" ([string]$tqCtx)
             Set-ConfigKv "KV_TYPE" "turbo4"; Set-ConfigKv "KV_TYPE_K" "turbo4"; Set-ConfigKv "KV_TYPE_V" "turbo3"
-            Set-ConfigKv "BATCH_SIZE" "1024"; Set-ConfigKv "UBATCH_SIZE" "256"
+            Set-ConfigKv "BATCH_SIZE" $tqB; Set-ConfigKv "UBATCH_SIZE" $tqUb; Set-ConfigKv "CACHE_REUSE" "256"
             Sync-PiModelsContext $tqCtx
-            Write-Host "TurboQuant+ context & KV configured: -c $tqCtx, KV=turbo4/turbo3, batch=1024/256"
+            Write-Host "TurboQuant+ context & KV configured: -c $tqCtx, KV=turbo4/turbo3, batch=$tqB/$tqUb, cache-reuse=256"
           }
         }
         if (Test-ServerRunning) { Write-Host "Restart to apply: qwen4 stop && qwen4 start -d" }
@@ -974,35 +996,52 @@ function Cmd-Engine($subArgs) {
   }
 }
 
+function Cmd-Censored($subArgs) {
+  $cfg = Load-Config
+  $sub = if ($subArgs.Count -gt 0) { $subArgs[0].ToLowerInvariant() } else { "on" }
+  if ($sub -eq "status") { Cmd-Uncensored @("status"); return }
+  $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+  if ($isAtom) {
+    Write-Host "Switching from AtomicChat abliterated model to standard censored Unsloth Qwen4..."
+    Set-ConfigKv "UNCENSORED" "off"
+    Cmd-Model @("use", "qwen4", "--standard")
+  } else {
+    Cmd-Uncensored @("off")
+  }
+}
+
 function Cmd-Uncensored($subArgs) {
   $cfg = Load-Config
   if ($cfg.MODEL -eq "inkling") {
     Write-Host "$($cfg.MODEL) already has refusal-direction ablation baked in."
     return
   }
-  $mode = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "status" }
+  $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
+  $mode = if ($subArgs.Count -gt 0) { $subArgs[0].ToLowerInvariant() } else { "status" }
+  if ($isAtom) {
+    if ($mode -eq "off") { Cmd-Censored @("on") }
+    else { Write-Host "UNCENSORED=ON (baked-in AtomicChat $($cfg.QUANT); switch to censored: qwen4 censored)" }
+    return
+  }
   switch ($mode) {
     "on"  {
-      if ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*" -and (Test-Path (Get-ModelPath $cfg))) {
-        Set-ConfigKv "UNCENSORED" "on"
-        $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
-        if ($curCtx -eq 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
-          Set-ConfigKv "CONTEXT" "196608"
-          Sync-PiModelsContext 196608
-          Write-Host "Upgraded 16 GB TurboQuant+ context 160K -> 196608 (196K) for AtomicChat + 3.8 MB Repair LoRA."
-        }
-        Write-Host "UNCENSORED=on saved (AtomicChat $($cfg.QUANT) + 3.8 MB Repair LoRA)."
-        if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
-      } else {
-        Write-Host "Switching Qwen4 to AtomicChat Uncensored (abliterated + 3.8 MB Repair LoRA)..."
-        Cmd-Model @("use", "qwen4-uncensored")
+      Set-ConfigKv "UNCENSORED" "on"
+      $ramGb = Get-TotalRamGb
+      $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
+      if ($ramGb -gt 0 -and $ramGb -lt 24 -and $curCtx -gt 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
+        Set-ConfigKv "CONTEXT" "163840"
+        Sync-PiModelsContext 163840
+        Write-Host "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA."
       }
+      Write-Host "UNCENSORED=on saved (Heretic-v3 LoRA)."
+      if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
     }
     "off" {
-      Write-Host "Switching Qwen4 to standard Unsloth weights (UNCENSORED=off)..."
-      Cmd-Model @("use", "qwen4", "--standard")
+      Set-ConfigKv "UNCENSORED" "off"
+      Write-Host "Censored mode saved (UNCENSORED=off, standard Unsloth weights)."
+      if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
     }
-    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) ($($cfg.MODEL_DIR))" }
+    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) (Heretic-v3 LoRA — toggle: qwen4 uncensored on | qwen4 censored)" }
   }
 }
 
@@ -1083,13 +1122,14 @@ Usage:
   qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]
   qwen4 stop
   qwen4 status
-  qwen4 model [list | use <qwen4|inkling> [QUANT] [--vision]]
+  qwen4 model [list | use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]]
   qwen4 engine [status|default|turboquant [--update]|<path>]  # Switch llama-server engine (auto-downloads TurboQuant+ release)
   qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]       # Show or change context window (+ sync Pi)
   qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]     # Show or change KV cache quantization
   qwen4 llmtuning [status|on|off]                             # Toggle TurboQuant+ LLMTuning weight paging
   qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]
-  qwen4 uncensored [on|off|status]
+  qwen4 uncensored [on|off|status]                            # Toggle Heretic-v3 Uncensored LoRA (~190 MB)
+  qwen4 censored [status]                                     # Switch to standard censored Qwen4
   qwen4 auth [status|show|random|off]
   qwen4 bench
   qwen4 logs
@@ -1111,6 +1151,7 @@ switch ($Command.ToLowerInvariant()) {
   "kv"         { Cmd-Kv $Rest }
   "llmtuning"  { Cmd-LLMTuning $Rest }
   "uncensored" { Cmd-Uncensored $Rest }
+  "censored"   { Cmd-Censored $Rest }
   "auth"       { Cmd-Auth $Rest }
   "bench"      { Cmd-Bench }
   "logs"       { Cmd-Logs }
