@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** and **Inkling-2-Mini-Uncensored** locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **160K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**38.9 tok/s @ 128K** with Heretic-v3 LoRA and **100% exact needle recall**, **12.6–12.8 GB** RSS) — or **42–46 tok/s** in 80K `q8_0` Turbo mode (**~11.6 GB** RSS) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
+Run **Qwen4-35B-A3B** (Standard & **AtomicChat Uncensored**) and **Inkling-2-Mini-Uncensored** locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **196K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**40.72 tok/s @ 196K** with AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA, **80.8% MTP**, **12.54 GB** RSS, and **100% exact 128K needle recall @ 30.54 tok/s**) — or **42–46 tok/s** in 80K `q8_0` Turbo mode — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
 
-Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) engine + Unsloth's `UD-IQ2_XXS` dynamic quant, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, MTP speculative decoding (74–80% acceptance), and optional Heretic-v3 Uncensored LoRA.
+Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) engine + [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) (`AD-IQ2_XXS` + 3.8 MB Repair LoRA) or Unsloth `UD-IQ2_XXS`, full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), SSD lazy-loading for the 20.5B Engram table, and MTP speculative decoding (75–81% acceptance).
 
 ![Benchmark on Apple M4 16GB — Turbo Mode](assets/benchmark-en.png)
 
@@ -77,16 +77,18 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | Model (`MODEL=...`) | Hugging Face Repo | Architecture | Auto Quant by RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
-| `qwen4` *(default)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (~42–46 tok/s on M4 16GB) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `qwen4` *(standard)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (~40–46 tok/s on M4 16GB) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `qwen4-uncensored` *(AtomicChat + Repair LoRA)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B active) abliterated + 3.8 MB Repair LoRA + MTP (**40.72 tok/s @ 196K**, 80.8% MTP, 12.54 GB RSS on M4 16GB) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(baked uncensored MoE — M4 Pro/Max recommended)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core + DSpark MTP, baked uncensored, 0.64 GB vision; **M4 Pro / M4 Max recommended** for 35–40+ tok/s; ~12–19 tok/s on base M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 Switch models anytime after installation without re-running the installer:
 
 ```bash
 qwen4 model list                             # Show active & downloaded models
+qwen4 model use qwen4-uncensored             # Download (if needed) & switch to AtomicChat Uncensored AD-IQ2_XXS + 3.8 MB Repair LoRA
 qwen4 model use inkling                      # Download (if needed) & switch to Inkling-2-Mini-Uncensored (8.67 GB on 16GB)
 qwen4 model use inkling --vision             # Also download & enable lightweight 0.64 GB vision projector (mmproj)
-qwen4 model use qwen4                        # Switch back to Qwen4-35B-A3B
+qwen4 model use qwen4                        # Switch back to standard Qwen4-35B-A3B
 ```
 
 What `install.sh` does:
@@ -119,26 +121,23 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` (upstream default) | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
-| **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
-| **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA (`KV=turbo4/turbo3`, QSA `use_sparse`)** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% needle)* | **`38.92 tok/s` @ 128K** (`43.7` short) |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` LoRA OFF (`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA (`KV=turbo4/turbo3`, `MTP max=2`)** | **`196,608`** | **12.54 GB (78.4%)** | **`215.6 tok/s` @ 131.8K** *(100% needle)* | **`40.72 tok/s`** (`30.54` @ 131.8K, MTP 80.8%) |
+| **Apple M4 (16 GB) — TurboQuant+ `160K`, AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA (`KV=turbo4/turbo3`, `MTP max=2`)** | **`163,840`** | **12.52 GB (78.3%)** | **`115.2 tok/s`** | **`41.48 tok/s`** (MTP 80.8%) |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` Standard (`KV=turbo4/turbo3`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE + DSpark MTP; *M4 Pro/Max recommended*)** | **`204,800` / `262,144`** | **10.78 GB (w/ DSpark) / 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`16.7–18.65 tok/s` code** (DSpark 58–66%, `12.4–12.8` w/o DSpark) |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
-## Uncensored Mode (`Heretic-v3` LoRA — Zero Re-Download, Zero IQ Loss)
+## Uncensored Mode (`AtomicChat AD-IQ2_XXS` + 3.8 MB Repair LoRA — Full 196K Speed)
 
-Instead of re-downloading 23.4 GB of crudely abliterated weights that degrade coding and tool-calling, `qwen4` supports **one-command uncensored mode** using [`OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF`](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF)'s **190 MB OT-Ridge LoRA** on top of the stock Unsloth `UD-IQ2_XXS` shards:
+`qwen4` uses [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) (`AD-IQ2_XXS` v6 abliterated shards + **3.8 MB `Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf`**) for uncensored Qwen4. Because the Repair LoRA is only **3.8 MB** (instead of a 190 MB LoRA that pushed 16 GB Macs into page-cache thrashing past 160K), it runs at full **196K (`196,608`)** context on 16 GB M4:
 
-- **0 of 40 routed MoE experts and 0 of 30 MTP tensors touched** — preserves MMLU within `-0.07 pt` (`81.51%`), HumanEval (`92.48%`), native OpenAI `tool_calls`, and full **`47.5 tok/s`** MTP decode speed.
-- Reduces refusals from `206/208 → 2/208` (`50/50 → 0/47` with thinking on).
-- **Live hot-toggle** without restarting `llama-server` once loaded:
+- **Live-measured on Apple M4 16 GB @ `196K` (`KV=turbo4/turbo3`, `MTP max=2`):** **`40.72 tok/s`** decode (**80.8% MTP acceptance**), **`12.54 GB` RSS**, **131,831-token needle 100% verbatim** (`215.6 tok/s` prefill, **`30.54 tok/s`** decode, `12.59 GB` RSS), clean Turkish (`32.18 tok/s`), and zero refusals on security/CTF prompts.
 
 ```bash
-qwen4 uncensored on      # Auto-downloads 190 MB LoRA (first time) & activates uncensored mode
-qwen4 uncensored off     # Hot-disables LoRA (scale=0.0) in 5ms without restarting
-qwen4 uncensored status  # Inspect active LoRA adapter state
+qwen4 uncensored on      # Downloads (if needed) & switches to AtomicChat AD-IQ2_XXS + 3.8 MB Repair LoRA (196K)
+qwen4 uncensored off     # Switches back to standard Unsloth UD-IQ2_XXS weights
+qwen4 uncensored status  # Inspect active variant & Repair LoRA path
 ```
 
 ## On-Demand Idle Sleep (Auto-Wake Gateway)
@@ -249,15 +248,15 @@ qwen4 engine status                # Active engine, binary path, version, turbo 
 qwen4 engine turboquant            # Default: auto-downloads OS-appropriate prebuilt release + sets 196K–256K ctx
 qwen4 engine turboquant --update   # Force re-download the latest release bundle
 qwen4 llmtuning [status|on|off]    # Toggle 3-stage SSD weight paging (--turbo-async vs --no-turbo-async)
-qwen4 profile max16                # 160K (Qwen4 + LoRA) / 196K (Qwen4) / 256K (Inkling) with turbo4/turbo3 KV on 16 GB
+qwen4 profile max16                # 196K (Qwen4 Standard & AtomicChat Uncensored) / 256K (Inkling) with turbo4/turbo3 KV on 16 GB
 qwen4 engine default               # Switch to stock Homebrew/PATH llama-server anytime (e.g. 80K q8_0 speed)
 qwen4 engine /path/to/llama-server # Use any custom llama-server binary
 ```
 
-- **Live-measured on Apple M4 16 GB (`Qwen4-35B-A3B UD-IQ2_XXS`, `KV=turbo4/turbo3`, `--no-turbo-async`):** **160K (`163,840`) with Heretic-v3 LoRA ON** runs at full speed (**32.14 tok/s** decode, identical to 16K, **12.68 GB RSS**, zero SSD page-cache thrashing); **196K (`196,608`) with LoRA OFF** hits **12.5–12.7 GB RSS**, **264.2 tok/s prefill** (11K-token prompt, **100% exact needle recall**), and **33.8–39.7 tok/s decode** (74.6% MTP acceptance). `qwen4` automatically clamps 16 GB TurboQuant+ context to `163,840` when `UNCENSORED=on` so wired memory never crosses the macOS Engram page-cache cliff.
+- **Live-measured on Apple M4 16 GB (`AtomicChat Qwen4-35B-A3B-Uncensored AD-IQ2_XXS` + 3.8 MB Repair LoRA, `KV=turbo4/turbo3`, `--no-turbo-async`):** Full **196K (`196,608`)** runs at **`40.72 tok/s`** decode (**80.8% MTP acceptance**, **`12.54 GB` RSS**) and passes **131,831-token needle recall 100% verbatim** (`215.6 tok/s` prefill, **`30.54 tok/s`** decode, `12.59 GB` RSS); `160K` runs at **`41.48 tok/s`** (`12.52 GB` RSS).
 - **LLMTuning (`qwen4 llmtuning on|off`):** OFF by default (`--no-turbo-async`) so 16 GB RAM-resident models stay at full Metal speed. Turning it ON enables 3-stage `madvise` evacuation + double-buffered prefetch + `.tqr` weight cache for CPU/partial-offload and 70B+ models (live-verified on 16 GB M4 at `-ngl 0`: 22 GB Qwen4 runs in **~1.93 GB peak RAM**, **0 swap**, **16.2 tok/s**). `qwen4 status` and `qwen4 engine status` both report the active `LLMTuning:` state.
-- **Automatic Pi sync:** Running `qwen4 engine`, `qwen4 profile`, or `qwen4 context` automatically updates `contextWindow` in `~/.pi/agent/models.json` (if present) to match your active context window (`163,840`–`196,608` for Qwen4 / `204,800`–`262,144` for Inkling).
-- **24–32 GB & 1M context note:** On paper with `turbo4/turbo3`, 1M KV memory is ~7.3 GiB (Qwen4, indexer kept `q8_0`) or ~7.0 GiB (Inkling), which fits 24–32 GB machines alongside weights — and Qwen4 exact needle recall is live-verified up to **128K** (`38.92 tok/s` decode). Full-1M prefill takes hours on base M4.
+- **Automatic Pi sync:** Running `qwen4 engine`, `qwen4 profile`, or `qwen4 context` automatically updates `contextWindow` in `~/.pi/agent/models.json` (if present) to match your active context window (`196,608` for Qwen4 / `262,144` for Inkling).
+- **24–32 GB & 1M context note:** On paper with `turbo4/turbo3`, 1M KV memory is ~7.3 GiB (Qwen4, indexer kept `q8_0`) or ~7.0 GiB (Inkling), which fits 24–32 GB machines alongside weights — and Qwen4 exact needle recall is live-verified up to **131.8K** (`30.54 tok/s` decode @ `196K`). Full-1M prefill takes hours on base M4.
 
 ## Daily CLI Commands
 
@@ -270,7 +269,7 @@ qwen4 auth random [user]       # Generate strong random password + enable modern
 qwen4 auth show                # Display current username, random password, and OpenAI apiKey
 qwen4 auth set <user> [pass]   # Set custom username (omit pass to auto-generate random)
 qwen4 auth off                 # Disable WebUI & API authentication
-qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
+qwen4 uncensored on|off        # Switch between AtomicChat Uncensored (+3.8 MB Repair LoRA, 196K) & standard Unsloth
 qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (HTTPS)
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost [MB]               # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
@@ -368,7 +367,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 # Install with WebUI & API user:pass authentication enabled out of the box
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
 
-# Install with Uncensored Heretic-v3 LoRA enabled out of the box (full 80K context on 16GB)
+# Install AtomicChat Qwen4-35B-A3B-Uncensored (AD-IQ2_XXS + 3.8 MB Repair LoRA, full 196K context on 16GB)
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
 
 # Localhost-only binding (disable LAN exposure)
@@ -388,6 +387,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 - Upstream project: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - Dynamic GGUF quants: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- Uncensored Qwen4 + Repair LoRA GGUF: [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)
 - Inkling-2-Mini Uncensored GGUF: [AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
 - TurboQuant+ / LLMTuning engine: [alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus) (based on [TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus))
 - Inference engine: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)

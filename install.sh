@@ -11,15 +11,15 @@ set -euo pipefail
 # Optional env overrides:
 #   MODEL=                        (leave unset for GUI picker; or set qwen4 | inkling | both | choose)
 #   NO_GUI=1 / YES=1              (skip GUI/menu picker and use defaults or env overrides)
-#   QUANT=                        (auto by RAM; qwen4: UD-IQ2_XXS/UD-IQ3_XXS/UD-IQ4_XS; inkling: AD-IQ2_M/AD-IQ4_XS/AD-Q5_K/AD-Q6_K)
+#   QUANT=                        (auto by RAM; qwen4: UD-IQ2_XXS/UD-IQ3_XXS/UD-IQ4_XS; qwen4 uncensored: AD-IQ2_XXS/AD-IQ2_XS/AD-IQ3_S/AD-IQ4_XS; inkling: AD-IQ2_M/AD-IQ4_XS/AD-Q5_K/AD-Q6_K)
 #   VISION=off                    (inkling only: set VISION=on to also download 0.64 GB mmproj vision projector)
 #   MMPROJ_QUANT=                 (inkling vision projector: auto F16 on 16GB, BF16 on 24GB+)
 #   NGL=99                        (GPU layers; 99 offloads all layers to Metal GPU)
-#   CONTEXT=81920                 (80K default stock; TurboQuant+ auto-sets 160K-196K on Qwen4, 200K-256K on Inkling)
+#   CONTEXT=81920                 (80K default stock; TurboQuant+ auto-sets 196K on Qwen4, 256K on Inkling)
 #   HOST=0.0.0.0                  (bind address; 0.0.0.0 enables LAN & remote Orca/Pi access, 127.0.0.1 for local-only)
 #   PORT=8080                     (HTTP server port)
 #   MTP_MAX=3                     (qwen4 only: MTP speculative draft depth)
-#   UNCENSORED=on                 (qwen4 only: download & attach 190 MB Heretic-v3 LoRA; inkling is already uncensored)
+#   UNCENSORED=on                 (qwen4 only: install AtomicChat abliterated GGUF + 3.8 MB Repair LoRA; inkling is already uncensored)
 #   AUTH=on                       (enabled by default on 0.0.0.0: generates random password + modern Web Login UI; set AUTH=off to disable)
 #   AUTH_USER=admin AUTH_PASS=... (optional: override username or password; if AUTH_PASS omitted when AUTH=on, auto-generates random password)
 #   BOOST=1                       (unlock iogpu.wired_limit_mb=14336 on 16GB Macs for -ngl 99 + 80K; set BOOST=0 to skip sudo)
@@ -30,9 +30,11 @@ REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/alicangnll/qwen4-mac/mai
 HF_ENDPOINT="${HF_ENDPOINT:-}"
 HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
+QWEN4_UNCENSORED_HF_REPO="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+QWEN4_REPAIR_LORA_NAME="Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
+QWEN4_REPAIR_LORA_REL="${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${QWEN4_REPAIR_LORA_NAME}"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
-HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 INSTALLER_PREF_FILE="${HOME}/.config/qwen4-mac/installer.env"
 
@@ -45,10 +47,10 @@ normalize_model() {
   local raw
   raw="$(printf '%s' "${1:-qwen4}" | tr '[:upper:]' '[:lower:]')"
   case "$raw" in
-    qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
+    qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-uncensored|qwen4-35b-a3b-uncensored|"") echo "qwen4" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, inkling, both" ;;
+    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, qwen4-uncensored, inkling, both" ;;
   esac
 }
 
@@ -231,6 +233,16 @@ else
   _Q4_Q="UD-IQ2_XXS"; _Q4_SZ="~23.4 GB"
 fi
 
+if [ "$TIER_GB" -ge 36 ]; then
+  _Q4U_Q="AD-IQ4_XS"; _Q4U_SZ="~35.4 GB"
+elif [ "$TIER_GB" -ge 32 ]; then
+  _Q4U_Q="AD-IQ3_S"; _Q4U_SZ="~31.1 GB"
+elif [ "$TIER_GB" -ge 24 ]; then
+  _Q4U_Q="AD-IQ2_XS"; _Q4U_SZ="~24.2 GB"
+else
+  _Q4U_Q="AD-IQ2_XXS"; _Q4U_SZ="~23.1 GB"
+fi
+
 if [ "$TIER_GB" -ge 48 ]; then
   _INK_Q="AD-Q6_K"; _INK_SZ="23.9 GB"
 elif [ "$TIER_GB" -ge 32 ]; then
@@ -244,11 +256,11 @@ fi
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
 Choose what you want to install:"
-  local opt1="1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s, 160K-196K ctx)"
-  local opt2="2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
+  local opt1="1) Qwen4-35B-A3B — Standard MoE (${_Q4_Q}, ${_Q4_SZ}, ~40 tok/s, 196K ctx)"
+  local opt2="2) Qwen4-35B-A3B Uncensored — AtomicChat (${_Q4U_Q} + 3.8 MB Repair LoRA, ${_Q4U_SZ}, ~41 tok/s @ 196K)"
   local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   local opt4="4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  local opt5="5) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  local opt5="5) Both Fast MoEs — Qwen4 Uncensored + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
   local opt6="6) Custom — Pick model & quantization manually..."
 
   local sel
@@ -270,8 +282,9 @@ Choose what you want to install:"
     "6)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
-        "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)" \
-        "Qwen4-35B-A3B (35B MoE / 3B active, fastest ~45 tok/s)")"
+        "Qwen4-35B-A3B Uncensored (AtomicChat — abliterated + 3.8 MB Repair LoRA, ~41 tok/s @ 196K)" \
+        "Qwen4-35B-A3B Standard (Unsloth — 35B MoE / 3B active, ~40 tok/s @ 196K)" \
+        "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)")"
       [ "$m_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
       case "$m_sel" in
         Inkling*)
@@ -294,19 +307,29 @@ Choose what you want to install:"
           [ "$ex_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
           case "$ex_sel" in Yes*) VISION="on" ;; *) VISION="off" ;; esac
           ;;
-        *)
+        *"Uncensored"*)
           MODEL="qwen4"
-          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/3" "Choose quantization for ${MEM_GB} GB Mac (recommended: ${_Q4_Q}):" "Next" \
-            "UD-IQ2_XXS (~23.4 GB — 16 GB Mac recommended)" \
-            "UD-IQ3_XXS (~26 GB — 24 GB Mac recommended)" \
-            "UD-IQ4_XS (~31 GB — 32 GB+ Mac recommended)")"
+          UNCENSORED="on"
+          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/2" "Choose AtomicChat quantization for ${MEM_GB} GB RAM (recommended: ${_Q4U_Q}):" "Install" \
+            "AD-IQ2_XXS (~23.1 GB — 16 GB recommended, +3.8 MB Repair LoRA)" \
+            "AD-IQ2_XS (~24.2 GB — 24 GB recommended, +3.8 MB Repair LoRA)" \
+            "AD-IQ3_S (~31.1 GB — 32 GB recommended, +3.8 MB Repair LoRA)" \
+            "AD-IQ4_XS (~35.4 GB — 36 GB+ recommended, +3.8 MB Repair LoRA)" \
+            "AD-Q4_K_M (~38.6 GB — 48 GB+)" \
+            "AD-Q5_K_M (~43.7 GB — 48 GB+)" \
+            "AD-Q6_K (~54.1 GB — 64 GB+)")"
           [ "$q_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
           QUANT="${q_sel%% *}"
-          ex_sel="$(gui_choose "qwen4-mac Installer — Step 3/3" "Enable Heretic-v3 Uncensored LoRA (+190 MB)?" "Install" \
-            "No — Standard Qwen4-35B-A3B" \
-            "Yes — Enable Heretic-v3 Uncensored LoRA (+190 MB)")"
-          [ "$ex_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-          case "$ex_sel" in Yes*) UNCENSORED="on" ;; *) UNCENSORED="off" ;; esac
+          ;;
+        *)
+          MODEL="qwen4"
+          UNCENSORED="off"
+          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/2" "Choose Unsloth quantization for ${MEM_GB} GB RAM (recommended: ${_Q4_Q}):" "Install" \
+            "UD-IQ2_XXS (~23.4 GB — 16 GB recommended)" \
+            "UD-IQ3_XXS (~26 GB — 24 GB recommended)" \
+            "UD-IQ4_XS (~31 GB — 32 GB+ recommended)")"
+          [ "$q_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+          QUANT="${q_sel%% *}"
           ;;
       esac
       ;;
@@ -317,11 +340,11 @@ Choose what you want to install:"
 run_tui_picker() {
   echo ""
   say "Choose a model to install (${CHIP}, ${MEM_GB} GB RAM):"
-  echo "  1) Qwen4-35B-A3B — Fastest MoE (${_Q4_Q}, ${_Q4_SZ}, ~45 tok/s)"
-  echo "  2) Qwen4-35B-A3B + Uncensored LoRA (${_Q4_Q} + 190 MB Heretic-v3)"
+  echo "  1) Qwen4-35B-A3B — Standard MoE (${_Q4_Q}, ${_Q4_SZ}, ~40 tok/s, 196K ctx)"
+  echo "  2) Qwen4-35B-A3B Uncensored — AtomicChat (${_Q4U_Q} + 3.8 MB Repair LoRA, ${_Q4U_SZ}, ~41 tok/s @ 196K)"
   echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   echo "  4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  echo "  5) Both Fast MoEs — Qwen4 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  echo "  5) Both Fast MoEs — Qwen4 Uncensored + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
   printf "Select [1-5] (default 1, q to cancel): "
   local _choice=""
   read -r _choice </dev/tty || _choice="1"
@@ -367,6 +390,9 @@ if [ "$MODEL_EXPLICIT" -eq 0 ] && [ "$USED_REMEMBERED" -eq 0 ] && [ "$YES" != "1
   fi
 fi
 
+case "$(printf '%s' "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
+  *qwen4*uncensored*) UNCENSORED="on" ;;
+esac
 INSTALL_MODE="$(normalize_model "${MODEL:-qwen4}")"
 if [ "$INSTALL_MODE" = "both" ]; then
   INSTALL_BOTH=1
@@ -434,6 +460,17 @@ if [ "$MODEL" = "inkling" ]; then
   case "$QUANT" in
     AD-IQ2_M|AD-IQ2_XXS|AD-IQ2_S|AD-IQ3_XXS|AD-IQ3_S|AD-IQ4_XS|AD-Q4_K|AD-Q5_K|AD-Q6_K|Q8_0) ;;
     *) die "Unsupported QUANT '${QUANT}' for inkling. Valid: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0" ;;
+  esac
+elif [ "${UNCENSORED:-off}" = "on" ] || [[ "${QUANT:-}" == AD-* ]]; then
+  UNCENSORED="on"
+  HF_REPO="$QWEN4_UNCENSORED_HF_REPO"
+  MODEL_DISPLAY="Qwen4-35B-A3B-Uncensored"
+  if [ -z "${QUANT:-}" ]; then
+    QUANT="$_Q4U_Q"
+  fi
+  case "$QUANT" in
+    AD-IQ2_XXS|AD-IQ2_XS|AD-IQ3_S|AD-IQ4_XS|AD-Q4_K_M|AD-Q5_K_M|AD-Q6_K|Q8_0) ;;
+    *) die "Unsupported QUANT '${QUANT}' for AtomicChat Qwen4-35B-A3B-Uncensored. Valid: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0" ;;
   esac
 else
   HF_REPO="$QWEN4_HF_REPO"
@@ -572,15 +609,19 @@ if [ "$MODEL" = "inkling" ]; then
   ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | DSpark MTP on | vision ${VISION} | host ${HOST}"
 else
   MTP="${MTP:-on}"
-  MTP_MAX="${MTP_MAX:-3}"
+  MTP_MAX="${MTP_MAX:-2}"
   SPEC_TYPE="${SPEC_TYPE:-draft-mtp}"
   LAZY_MODE="${LAZY_MODE:-on}"
   UNCENSORED="${UNCENSORED:-off}"
   ALIAS="${ALIAS:-qwen4-35b-a3b}"
-  MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
+  if [ "$UNCENSORED" = "on" ]; then
+    MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-Uncensored-${QUANT}}"
+  else
+    MODEL_DIR="${MODEL_DIR:-${HOME}/models/Qwen4-35B-A3B-${QUANT}}"
+  fi
   MODEL_FILE_PATH=""
   DSPARK_FILE=""
-  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | host ${HOST}"
+  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP ${MTP} (max=${MTP_MAX}) | uncensored=${UNCENSORED} | host ${HOST}"
 fi
 
 # 4. Check free disk space (POSIX df -Pk works on both macOS and Linux)
@@ -612,8 +653,13 @@ if [ "$MODEL" = "inkling" ]; then
     ok "Disk space ok (${FREE_GB} GB available, need ~${NEED_GB} GB)"
   fi
 else
-  SHARD1_NAME="Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
-  SHARD2_NAME="Qwen4-35B-A3B-${QUANT}-00002-of-00002.gguf"
+  if [ "$UNCENSORED" = "on" ]; then
+    SHARD1_NAME="Qwen4-35B-A3B-Uncensored-${QUANT}-00001-of-00002.gguf"
+    SHARD2_NAME="Qwen4-35B-A3B-Uncensored-${QUANT}-00002-of-00002.gguf"
+  else
+    SHARD1_NAME="Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf"
+    SHARD2_NAME="Qwen4-35B-A3B-${QUANT}-00002-of-00002.gguf"
+  fi
   SHARD1_PATH="${MODEL_DIR}/${SHARD1_NAME}"
   SHARD2_PATH="${MODEL_DIR}/${SHARD2_NAME}"
 
@@ -896,11 +942,17 @@ if [ "$MODEL" = "inkling" ]; then
     ok "Vision projector ready: $(du -h "$MMPROJ_FILE" | cut -f1)"
   fi
 else
-  HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}")"
-  URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
-  URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD2_NAME}"
+  if [ "$UNCENSORED" = "on" ]; then
+    HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${SHARD1_NAME}")"
+    URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${SHARD1_NAME}"
+    URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${SHARD2_NAME}"
+  else
+    HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}")"
+    URL1="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD1_NAME}"
+    URL2="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${QUANT}/${SHARD2_NAME}"
+  fi
 
-  say "Downloading Qwen4-35B-A3B ${QUANT} from ${HF_ENDPOINT} (resumable)..."
+  say "Downloading ${MODEL_DISPLAY} ${QUANT} from ${HF_ENDPOINT} (resumable)..."
   echo "  Destination: ${MODEL_DIR}"
   echo "  [1/2] ${SHARD1_NAME}"
   download_resumable "$URL1" "$SHARD1_PATH" 0 || die "Shard 1 download interrupted. Re-run to resume."
@@ -911,11 +963,11 @@ else
   ok "Shard 2 ready (Engram table): $(du -h "$SHARD2_PATH" | cut -f1)"
 
   if [ "$UNCENSORED" = "on" ]; then
-    LORA_DEST="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
-    say "Ensuring Heretic-v3 Uncensored LoRA (~190 MB)..."
-    download_resumable "${HF_ENDPOINT}/${HERETIC_LORA_REL}" "$LORA_DEST" 0 \
-      || die "LoRA download interrupted. Re-run to resume."
-    ok "Heretic-v3 Uncensored LoRA ready: $(du -h "$LORA_DEST" | cut -f1)"
+    LORA_DEST="${MODEL_DIR}/lora/${QWEN4_REPAIR_LORA_NAME}"
+    say "Ensuring AtomicChat Qwen4 Repair LoRA (~3.8 MB)..."
+    download_resumable "${HF_ENDPOINT}/${QWEN4_REPAIR_LORA_REL}" "$LORA_DEST" 0 \
+      || die "Repair LoRA download interrupted. Re-run to resume."
+    ok "AtomicChat Repair LoRA ready: $(du -h "$LORA_DEST" | cut -f1)"
   fi
 fi
 
@@ -934,16 +986,18 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
       || warn "Companion DSpark MTP draft download skipped."
     ok "Companion model ready: $(du -h "$_BOTH_INK_PATH" | cut -f1)"
   else
-    _BOTH_Q4_Q="${QUANT_QWEN4:-$_Q4_Q}"
-    _BOTH_Q4_DIR="${HOME}/models/Qwen4-35B-A3B-${_BOTH_Q4_Q}"
-    _BOTH_S1="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00001-of-00002.gguf"
-    _BOTH_S2="Qwen4-35B-A3B-${_BOTH_Q4_Q}-00002-of-00002.gguf"
-    mkdir -p "$_BOTH_Q4_DIR"
-    say "Downloading companion model Qwen4-35B-A3B (${_BOTH_Q4_Q}) from ${HF_ENDPOINT}..."
-    echo "  [1/2] ${_BOTH_S1}"
-    download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 || die "Companion shard 1 download interrupted."
-    echo "  [2/2] ${_BOTH_S2}"
-    download_resumable "${HF_ENDPOINT}/${QWEN4_HF_REPO}/resolve/main/${_BOTH_Q4_Q}/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 0 || die "Companion shard 2 download interrupted."
+    _BOTH_Q4_Q="${QUANT_QWEN4:-$_Q4U_Q}"
+    _BOTH_Q4_DIR="${HOME}/models/Qwen4-35B-A3B-Uncensored-${_BOTH_Q4_Q}"
+    _BOTH_S1="Qwen4-35B-A3B-Uncensored-${_BOTH_Q4_Q}-00001-of-00002.gguf"
+    _BOTH_S2="Qwen4-35B-A3B-Uncensored-${_BOTH_Q4_Q}-00002-of-00002.gguf"
+    mkdir -p "$_BOTH_Q4_DIR" "${_BOTH_Q4_DIR}/lora"
+    say "Downloading companion model Qwen4-35B-A3B-Uncensored (AtomicChat ${_BOTH_Q4_Q}) from ${HF_ENDPOINT}..."
+    echo "  [1/3] ${_BOTH_S1}"
+    download_resumable "${HF_ENDPOINT}/${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${_BOTH_S1}" "${_BOTH_Q4_DIR}/${_BOTH_S1}" 0 || die "Companion shard 1 download interrupted."
+    echo "  [2/3] ${_BOTH_S2}"
+    download_resumable "${HF_ENDPOINT}/${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${_BOTH_S2}" "${_BOTH_Q4_DIR}/${_BOTH_S2}" 0 || die "Companion shard 2 download interrupted."
+    echo "  [3/3] ${QWEN4_REPAIR_LORA_NAME} (~3.8 MB Repair LoRA)"
+    download_resumable "${HF_ENDPOINT}/${QWEN4_REPAIR_LORA_REL}" "${_BOTH_Q4_DIR}/lora/${QWEN4_REPAIR_LORA_NAME}" 0 || die "Companion Repair LoRA download interrupted."
     ok "Companion model ready: ${_BOTH_Q4_DIR}"
   fi
   ok "Both models installed! Gateway exposes both in /v1/models and auto-switches on demand (1 in RAM at a time)."
@@ -1084,7 +1138,7 @@ echo "  qwen4 bench                  # run a built-in tok/s benchmark"
 echo "  qwen4 auth random [user]     # rotate to a new random password"
 echo "  qwen4 auth show              # print current username, password & apiKey"
 if [ "$MODEL" = "qwen4" ]; then
-  echo "  qwen4 uncensored on|off      # hot-toggle Heretic-v3 Uncensored LoRA (~190 MB)"
+  echo "  qwen4 uncensored on|off      # switch between AtomicChat Uncensored (+3.8 MB Repair LoRA) & standard Unsloth"
 fi
 echo "  qwen4 boost                  # unlock Metal wired limit (-ngl 99 on 16GB Macs)"
 echo "  qwen4 stop                   # stop background server"

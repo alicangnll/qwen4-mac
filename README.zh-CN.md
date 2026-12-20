@@ -2,9 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B** 与 **Inkling-2-Mini-Uncensored**：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **160K–256K 上下文窗口**（Heretic-v3 LoRA 开启下 **128K 满上下文实测 38.92 tok/s**、**100% 精准大海捞针召回**、仅占 **12.6–12.8 GB** 物理内存）；或切回 80K `q8_0` Turbo 模式跑出 **42–46 tok/s**（**~11.6 GB** RSS）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
+一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（标准版 & **AtomicChat 无审查版**）与 **Inkling-2-Mini-Uncensored**：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **196K–256K 上下文窗口**（AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA 在 **196K 满上下文实测 40.72 tok/s**、**80.8% MTP**、仅占 **12.54 GB** RSS，**131.8K 精准大海捞针 100% 召回 @ 30.54 tok/s**）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
 
-实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用预编译 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases)（`llama.cpp` `b13494`）+ Unsloth `UD-IQ2_XXS` 动态量化版，全 40 层 Metal GPU 卸载（`-ngl 99` + 硬件 `fused top-k mask`），20.5B Engram 嵌入表放到 NVMe SSD 按需懒加载，MTP 投机解码（接受率 74–80%）及可选 Heretic-v3 无审查 LoRA。
+实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用预编译 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases)（`llama.cpp` `b13494`）+ [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)（`AD-IQ2_XXS` + 3.8 MB Repair LoRA）或 Unsloth `UD-IQ2_XXS`，全 40 层 Metal GPU 卸载（`-ngl 99` + 硬件 `fused top-k mask`），20.5B Engram 嵌入表放到 NVMe SSD 按需懒加载，MTP 投机解码（接受率 75–81%）。
 
 ![Apple M4 16GB Turbo 模式实测数据](assets/benchmark.png)
 
@@ -77,16 +77,18 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | 模型（`MODEL=...`） | Hugging Face 仓库 | 架构 | 按内存自动选量化 | Model ID（`ALIAS`） |
 |---|---|---|---|---|
-| `qwen4` *(默认)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（M4 16GB ~42–46 tok/s） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `qwen4` *(标准版)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（M4 16GB ~40–46 tok/s） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `qwen4-uncensored` *(AtomicChat + Repair LoRA)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE（激活 3B）去审查 + 3.8 MB Repair LoRA + MTP（M4 16GB **196K 满上下文 40.72 tok/s**，80.8% MTP，12.54 GB RSS） | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(原生无审查 MoE — 推荐 M4 Pro/Max)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心 + DSpark MTP，原生无审查，0.64 GB 视觉；**推荐 M4 Pro / M4 Max** 以获得 35–40+ tok/s，基础版 M4 16GB 实测 ~12–19 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 
 安装后随时切换模型，无需重新运行安装脚本：
 
 ```bash
 qwen4 model list                             # 查看当前与已下载模型
+qwen4 model use qwen4-uncensored             # 下载（如需）并切换至 AtomicChat 无审查版 AD-IQ2_XXS + 3.8 MB Repair LoRA
 qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
 qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
-qwen4 model use qwen4                        # 切回 Qwen4-35B-A3B
+qwen4 model use qwen4                        # 切回标准版 Qwen4-35B-A3B
 ```
 
 `install.sh` 会自动完成以下 5 步：
@@ -109,9 +111,9 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | Apple M4 (16 GB) — `-ngl 30`, `MTP max=2`（未解锁上限） | `44,000` | ~9.1 GB（换页） | `15.4 tok/s` | `18.7 tok/s` |
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`**（MTP 78.2%） |
-| **Apple M4 (16 GB) — Turbo + Heretic-v3 LoRA 复测** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`**（MTP 74–80%） |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` + Heretic-v3 LoRA（`KV=turbo4/turbo3`, QSA `use_sparse`）** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% 召回)* | **`38.92 tok/s` @ 128K**（短句 `43.7`） |
-| **Apple M4 (16 GB) — TurboQuant+ `max16` 无 LoRA（`KV=turbo4/turbo3`, `--no-turbo-async`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA（`KV=turbo4/turbo3`, `MTP max=2`）** | **`196,608`** | **12.54 GB (78.4%)** | **`215.6 tok/s` @ 131.8K** *(100% 召回)* | **`40.72 tok/s`**（131.8K 满上下文 `30.54`，MTP 80.8%） |
+| **Apple M4 (16 GB) — TurboQuant+ `160K`, AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA（`KV=turbo4/turbo3`, `MTP max=2`）** | **`163,840`** | **12.52 GB (78.3%)** | **`115.2 tok/s`** | **`41.48 tok/s`**（MTP 80.8%） |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` 标准版（`KV=turbo4/turbo3`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE + DSpark MTP；*推荐 M4 Pro/Max*）** | **`204,800` / `262,144`** | **10.78 GB（含 DSpark）/ 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`16.7–18.65 tok/s` 代码**（DSpark 58–66%，无 DSpark `12.4–12.8`） |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
@@ -125,23 +127,23 @@ qwen4 engine status                # 查看当前引擎、二进制路径、版�
 qwen4 engine turboquant            # 默认：自动下载预编译包并配置 196K–256K 上下文
 qwen4 engine turboquant --update   # 强制重新下载最新 Release 预编译包
 qwen4 llmtuning [status|on|off]    # 切换 3 阶段 SSD 权重换页（--turbo-async / --no-turbo-async）
-qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 160K（Qwen4+LoRA）/ 196K（Qwen4）/ 256K（Inkling）
+qwen4 profile max16                # 16 GB 机器：turbo4/turbo3 KV 跑 196K（Qwen4 标准/AtomicChat）/ 256K（Inkling）
 qwen4 engine default               # 随时切回 Homebrew/系统默认 llama-server（80K q8_0 极限速度）
 qwen4 engine /path/to/llama-server # 指定任意自定义 llama-server 路径
 ```
 
 - **LLMTuning（`qwen4 llmtuning on|off`）：** 16 GB 机器模型本身可常驻内存，因此默认关闭（`--no-turbo-async`）以保持满速 Metal 推理；开启后可对超大/CPU/部分卸载模型启用 3 阶段 `madvise` 换页 + 双缓冲预取 + `.tqr` 缓存（16 GB M4 `-ngl 0` 实测 22 GB Qwen4 仅占 **~1.93 GB 峰值内存、0 swap、16.2 tok/s**）。`qwen4 status` 与 `qwen4 engine status` 均实时展示 `LLMTuning:` 状态。
 - **Pi 自动同步：** 执行 `qwen4 engine`、`qwen4 profile` 或 `qwen4 context` 时会自动同步更新 `~/.pi/agent/models.json` 中的 `contextWindow`。
-- **24–32 GB 与 1M 上下文说明：** 配合 `turbo4/turbo3`，1M 上下文理论 KV 占用约 ~7.3 GiB（Qwen4，indexer 保持 `q8_0`）或 ~7.0 GiB（Inkling），内存上可装入 24–32 GB 设备；Qwen4 已实测至 **128K 100% 精准召回（38.92 tok/s）**。
+- **24–32 GB 与 1M 上下文说明：** 配合 `turbo4/turbo3`，1M 上下文理论 KV 占用约 ~7.3 GiB（Qwen4，indexer 保持 `q8_0`）或 ~7.0 GiB（Inkling），内存上可装入 24–32 GB 设备；Qwen4（AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA）已实测至 **131.8K 100% 精准召回（30.54 tok/s @ 196K）**。
 
-## 无审查模式（Heretic-v3 LoRA — 零重复下载、零智商损失）
+## 无审查模式（AtomicChat `AD-IQ2_XXS` + 3.8 MB Repair LoRA — 196K 满速）
 
-无需重新下载 23.4 GB 破坏编码能力的粗暴去审查权重，直接在原版 Unsloth `UD-IQ2_XXS` 上热挂载 **190 MB OT-Ridge LoRA**：
+`qwen4` 无审查版使用 [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)（`AD-IQ2_XXS` v6 + 仅 **3.8 MB** 的 `Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf`），彻底消除大 LoRA 在 16 GB 机器 196K 下的换页瓶颈：实测 **40.72 tok/s**（80.8% MTP，12.54 GB RSS）、**131.8K 大海捞针 100% 命中**：
 
 ```bash
-qwen4 uncensored on      # 首次自动下载 190 MB LoRA 并启用无审查模式
-qwen4 uncensored off     # 5ms 内热关闭 LoRA（scale=0.0），无需重启服务
-qwen4 uncensored status  # 查看 LoRA 挂载状态
+qwen4 uncensored on      # 自动下载（如需）并切换至 AtomicChat AD-IQ2_XXS + 3.8 MB Repair LoRA（196K）
+qwen4 uncensored off     # 切回原版 Unsloth UD-IQ2_XXS 权重
+qwen4 uncensored status  # 查看当前权重与 Repair LoRA 状态
 ```
 
 ## 按需休眠（Auto-Wake 网关）与纯 API 模式
@@ -202,7 +204,7 @@ qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]  # 查看或修改 KV �
 qwen4 llmtuning [status|on|off]                  # 开启/关闭 LLMTuning SSD 权重换页
 qwen4 profile [desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # 切换内存/性能档位
 qwen4 auth random|show|set|off # 管理 Web 登录与 API 鉴权
-qwen4 uncensored on|off        # 热切换 Heretic-v3 无审查 LoRA
+qwen4 uncensored on|off        # 切换 AtomicChat 无审查版（+3.8 MB Repair LoRA，196K）与标准 Unsloth 版
 qwen4 tunnel on|off|status     # 开启/关闭 Cloudflare Tunnel 公网 HTTPS
 qwen4 boost [MB]               # 解锁并持久化 macOS Metal 显存上限
 qwen4 status                   # 查看健康状态、引擎、LLMTuning、Metal 上限、PID 与实时 RSS
@@ -282,7 +284,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 # 自定义用户名/密码开启 WebUI 与 API 鉴权
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | AUTH_USER=admin AUTH_PASS=mySecret bash
 
-# 安装时默认启用 Heretic-v3 无审查 LoRA
+# 安装 AtomicChat 无审查版 Qwen4（AD-IQ2_XXS + 3.8 MB Repair LoRA，16GB 满速 196K）
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | UNCENSORED=on bash
 
 # 仅本机监听（关闭局域网暴露）
@@ -299,7 +301,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 - 上游项目：[Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
 - TurboQuant+ / LLMTuning 引擎：[alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus)（基于 [TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus)）
-- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
+- 模型量化权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)、[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
 - 推理引擎：[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ## License

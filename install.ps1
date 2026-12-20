@@ -23,10 +23,12 @@ $ErrorActionPreference = "Stop"
 
 $RepoRaw       = if ($env:REPO_RAW) { $env:REPO_RAW.TrimEnd('/') } else { "https://raw.githubusercontent.com/alicangnll/qwen4-mac/main" }
 $HfEndpoint    = if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT.TrimEnd('/') } else { "" }
-$Qwen4Repo     = "unsloth/Qwen4-35B-A3B-GGUF"
-$InklingRepo   = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
-$InklingDspark = "dspark-Inkling-2-Mini-Q8_0.gguf"
-$HereticRel    = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+$Qwen4Repo           = "unsloth/Qwen4-35B-A3B-GGUF"
+$Qwen4UncensoredRepo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+$Qwen4RepairLoraName = "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
+$Qwen4RepairLoraRel  = "$Qwen4UncensoredRepo/resolve/main/$Qwen4RepairLoraName"
+$InklingRepo         = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+$InklingDspark       = "dspark-Inkling-2-Mini-Q8_0.gguf"
 
 $AppRoot       = Join-Path $env:LOCALAPPDATA "qwen4-mac"
 $BinDir        = Join-Path $AppRoot "bin"
@@ -44,7 +46,7 @@ function Die($msg)  { Write-Host "Error: $msg" -ForegroundColor Red; exit 1 }
 function Normalize-Model([string]$raw) {
   $r = if ($raw) { $raw.Trim().ToLowerInvariant() } else { "qwen4" }
   switch ($r) {
-    { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b") } { return "qwen4" }
+    { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-uncensored", "qwen4-35b-a3b-uncensored") } { return "qwen4" }
     { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
     { $_ -in @("both", "all") } { return "both" }
     default { Die "Unsupported MODEL '$raw'. Supported: qwen4, inkling, both" }
@@ -101,8 +103,10 @@ if ($MemGb -lt 16) {
 
 # Effective tier uses VRAM when discrete GPU >= 8 GB, else system RAM
 $TierGb = if ($VramGb -ge 8 -and $VramGb -lt $MemGb) { $VramGb } else { $MemGb }
-$Q4AutoQ  = if ($TierGb -ge 32) { "UD-IQ4_XS" } elseif ($TierGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" }
-$Q4AutoSz = if ($TierGb -ge 32) { "~31 GB" } elseif ($TierGb -ge 24) { "~26 GB" } else { "~23.4 GB" }
+$Q4AutoQ   = if ($TierGb -ge 32) { "UD-IQ4_XS" } elseif ($TierGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" }
+$Q4AutoSz  = if ($TierGb -ge 32) { "~31 GB" } elseif ($TierGb -ge 24) { "~26 GB" } else { "~23.4 GB" }
+$Q4UAutoQ  = if ($TierGb -ge 36) { "AD-IQ4_XS" } elseif ($TierGb -ge 32) { "AD-IQ3_S" } elseif ($TierGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" }
+$Q4UAutoSz = if ($TierGb -ge 36) { "~35.4 GB" } elseif ($TierGb -ge 32) { "~31.1 GB" } elseif ($TierGb -ge 24) { "~24.2 GB" } else { "~23.1 GB" }
 $InkAutoQ  = if ($TierGb -ge 48) { "AD-Q6_K" } elseif ($TierGb -ge 32) { "AD-Q5_K" } elseif ($TierGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" }
 $InkAutoSz = if ($TierGb -ge 48) { "23.9 GB" } elseif ($TierGb -ge 32) { "19.2 GB" } elseif ($TierGb -ge 24) { "15.1 GB" } else { "8.67 GB" }
 
@@ -208,11 +212,11 @@ if (-not $SkipGui) {
   $gpuSummary = if ($VramGb -gt 0) { "$GpuName (${VramGb} GB VRAM)" } else { "$GpuName" }
   $subtitle = "Detected: $CpuName | ${MemGb} GB RAM | $gpuSummary`nChoose what you want to install:"
   $opts = @(
-    "1) Qwen4-35B-A3B — Fastest MoE ($Q4AutoQ, $Q4AutoSz, 160K-196K ctx)",
-    "2) Qwen4-35B-A3B + Uncensored LoRA ($Q4AutoQ + 190 MB Heretic-v3)",
-    "3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 200K+ ctx)",
+    "1) Qwen4-35B-A3B — Standard MoE ($Q4AutoQ, $Q4AutoSz, 196K ctx)",
+    "2) Qwen4-35B-A3B Uncensored — AtomicChat ($Q4UAutoQ + 3.8 MB Repair LoRA, $Q4UAutoSz, ~41 tok/s @ 196K)",
+    "3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 256K ctx)",
     "4) Inkling-2-Mini-Uncensored + Vision ($InkAutoQ + 0.64 GB mmproj)",
-    "5) Both Fast MoEs — Qwen4 + Inkling-2-Mini (install both)",
+    "5) Both Fast MoEs — Qwen4 Uncensored + Inkling-2-Mini (install both)",
     "6) Custom — Pick model & quantization manually..."
   )
 
@@ -244,8 +248,9 @@ if (-not $SkipGui) {
       "5)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
       "6)*" {
         $mPick = Show-WinFormsPicker "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" @(
-          "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)",
-          "Qwen4-35B-A3B (35B MoE / 3B active, fastest)"
+          "Qwen4-35B-A3B Uncensored (AtomicChat — abliterated + 3.8 MB Repair LoRA, 196K ctx)",
+          "Qwen4-35B-A3B Standard (Unsloth — 35B MoE / 3B active)",
+          "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)"
         )
         if ($mPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
         if ($mPick -like "Inkling*") {
@@ -269,27 +274,34 @@ if (-not $SkipGui) {
           )
           if ($vPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $Vision = if ($vPick -like "Yes*") { "on" } else { "off" }
+        } elseif ($mPick -like "*Uncensored*") {
+          $ModelRaw = "qwen4"
+          $Uncensored = "on"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/2" "Choose AtomicChat quantization (recommended: $Q4UAutoQ):" "Install" @(
+            "AD-IQ2_XXS (~23.1 GB — 16 GB recommended, +3.8 MB Repair LoRA)",
+            "AD-IQ2_XS (~24.2 GB — 24 GB recommended, +3.8 MB Repair LoRA)",
+            "AD-IQ3_S (~31.1 GB — 32 GB recommended, +3.8 MB Repair LoRA)",
+            "AD-IQ4_XS (~35.4 GB — 36 GB+ recommended, +3.8 MB Repair LoRA)"
+          )
+          if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+          $QuantRaw = $qPick.Split(" ")[0]
         } else {
           $ModelRaw = "qwen4"
-          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose quantization (recommended: $Q4AutoQ):" "Next" @(
+          $Uncensored = "off"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/2" "Choose Unsloth quantization (recommended: $Q4AutoQ):" "Install" @(
             "UD-IQ2_XXS (~23.4 GB — 16 GB recommended)",
             "UD-IQ3_XXS (~26 GB — 24 GB recommended)",
             "UD-IQ4_XS (~31 GB — 32 GB+ recommended)"
           )
           if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $QuantRaw = $qPick.Split(" ")[0]
-          $uPick = Show-WinFormsPicker "qwen4-mac Installer — Step 3/3" "Enable Heretic-v3 Uncensored LoRA (+190 MB)?" "Install" @(
-            "No — Standard Qwen4-35B-A3B",
-            "Yes — Enable Heretic-v3 Uncensored LoRA (+190 MB)"
-          )
-          if ($uPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-          $Uncensored = if ($uPick -like "Yes*") { "on" } else { "off" }
         }
       }
     }
   }
 }
 
+if ($ModelRaw -match "qwen4.*uncensored") { $Uncensored = "on" }
 $InstallMode = Normalize-Model $ModelRaw
 $InstallBoth = ($InstallMode -eq "both")
 $ModelId = if ($InstallBoth) {
@@ -345,15 +357,22 @@ if ($ModelId -eq "inkling") {
   $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
   $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } elseif ($TierGb -lt 24) { "q4_0" } else { $KvType }
 } else {
-  $ModelDisplay = "Qwen4-35B-A3B"
-  $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $Q4AutoQ }
-  $ModelDir   = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-$QuantFinal" }
+  if ($QuantRaw -like "AD-*") { $Uncensored = "on" }
+  if ($Uncensored -eq "on") {
+    $ModelDisplay = "Qwen4-35B-A3B-Uncensored"
+    $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $Q4UAutoQ }
+    $ModelDir     = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-Uncensored-$QuantFinal" }
+  } else {
+    $ModelDisplay = "Qwen4-35B-A3B"
+    $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $Q4AutoQ }
+    $ModelDir     = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Qwen4-35B-A3B-$QuantFinal" }
+  }
   $ModelFile  = ""
   $MmprojFile = ""
   $DsparkFile = ""
   $Alias      = if ($env:ALIAS) { $env:ALIAS } else { "qwen4-35b-a3b" }
   $Mtp        = if ($env:MTP) { $env:MTP } else { "on" }
-  $MtpMax     = if ($env:MTP_MAX) { $env:MTP_MAX } else { "3" }
+  $MtpMax     = if ($env:MTP_MAX) { $env:MTP_MAX } else { "2" }
   $LazyMode   = if ($env:LAZY_MODE) { $env:LAZY_MODE } elseif ($MemGb -ge 48) { "off" } else { "on" }
   $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "" }
@@ -469,6 +488,8 @@ function Invoke-ResumableDownload([string]$Url, [string]$Dest) {
 
 if ($ModelId -eq "inkling") {
   $HfEndpoint = Select-FastestHfEndpoint "$InklingRepo/resolve/main/$ModelFname"
+} elseif ($Uncensored -eq "on") {
+  $HfEndpoint = Select-FastestHfEndpoint "$Qwen4UncensoredRepo/resolve/main/Qwen4-35B-A3B-Uncensored-$QuantFinal-00001-of-00002.gguf"
 } else {
   $HfEndpoint = Select-FastestHfEndpoint "$Qwen4Repo/resolve/main/$QuantFinal/Qwen4-35B-A3B-$QuantFinal-00001-of-00002.gguf"
 }
@@ -494,6 +515,24 @@ if ($ModelId -eq "inkling") {
     Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$mmName" $MmprojFile
     Ok "Vision projector ready: $MmprojFile"
   }
+} elseif ($Uncensored -eq "on") {
+  $s1 = "Qwen4-35B-A3B-Uncensored-$QuantFinal-00001-of-00002.gguf"
+  $s2 = "Qwen4-35B-A3B-Uncensored-$QuantFinal-00002-of-00002.gguf"
+  $p1 = Join-Path $ModelDir $s1
+  $p2 = Join-Path $ModelDir $s2
+  Say "Downloading Qwen4-35B-A3B-Uncensored (AtomicChat $QuantFinal, 2 shards, resumable)..."
+  Invoke-ResumableDownload "$HfEndpoint/$Qwen4UncensoredRepo/resolve/main/$s1" $p1
+  Ok "Shard 1 ready: $p1"
+  Invoke-ResumableDownload "$HfEndpoint/$Qwen4UncensoredRepo/resolve/main/$s2" $p2
+  Ok "Shard 2 ready (Engram table): $p2"
+  $loraDir  = Join-Path $ModelDir "lora"
+  New-Item -ItemType Directory -Force -Path $loraDir | Out-Null
+  $loraPath = Join-Path $loraDir $Qwen4RepairLoraName
+  if (-not (Test-Path $loraPath)) {
+    Say "Downloading AtomicChat Qwen4 Repair LoRA (~3.8 MB)..."
+    Invoke-ResumableDownload "$HfEndpoint/$Qwen4RepairLoraRel" $loraPath
+  }
+  Ok "AtomicChat Repair LoRA ready: $loraPath"
 } else {
   $s1 = "Qwen4-35B-A3B-$QuantFinal-00001-of-00002.gguf"
   $s2 = "Qwen4-35B-A3B-$QuantFinal-00002-of-00002.gguf"
@@ -504,16 +543,6 @@ if ($ModelId -eq "inkling") {
   Ok "Shard 1 ready: $p1"
   Invoke-ResumableDownload "$HfEndpoint/$Qwen4Repo/resolve/main/$QuantFinal/$s2" $p2
   Ok "Shard 2 ready (Engram table): $p2"
-  if ($Uncensored -eq "on") {
-    $loraDir  = Join-Path $ModelDir "lora"
-    New-Item -ItemType Directory -Force -Path $loraDir | Out-Null
-    $loraPath = Join-Path $loraDir "Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
-    if (-not (Test-Path $loraPath)) {
-      Say "Downloading Heretic-v3 Uncensored LoRA (~190 MB)..."
-      Invoke-ResumableDownload "$HfEndpoint/$HereticRel" $loraPath
-    }
-    Ok "Heretic-v3 LoRA ready: $loraPath"
-  }
 }
 
 if ($InstallBoth) {
@@ -528,14 +557,16 @@ if ($InstallBoth) {
     try { Invoke-ResumableDownload "$HfEndpoint/$InklingRepo/resolve/main/$InklingDspark" (Join-Path $bothInkDir $InklingDspark) } catch {}
     Ok "Companion model ready: $bothInkPath"
   } else {
-    $bothQ4Q = if ($env:QUANT_QWEN4) { $env:QUANT_QWEN4 } else { $Q4AutoQ }
-    $bothQ4Dir = Join-Path $ModelsRoot "Qwen4-35B-A3B-$bothQ4Q"
-    New-Item -ItemType Directory -Force -Path $bothQ4Dir | Out-Null
-    Say "Downloading companion model Qwen4-35B-A3B ($bothQ4Q, 2 shards)..."
+    $bothQ4Q = if ($env:QUANT_QWEN4) { $env:QUANT_QWEN4 } else { $Q4UAutoQ }
+    $bothQ4Dir = Join-Path $ModelsRoot "Qwen4-35B-A3B-Uncensored-$bothQ4Q"
+    $bothLoraDir = Join-Path $bothQ4Dir "lora"
+    New-Item -ItemType Directory -Force -Path $bothQ4Dir, $bothLoraDir | Out-Null
+    Say "Downloading companion model Qwen4-35B-A3B-Uncensored (AtomicChat $bothQ4Q, 2 shards + 3.8 MB Repair LoRA)..."
     foreach ($idx in @("00001", "00002")) {
-      $sn = "Qwen4-35B-A3B-$bothQ4Q-$idx-of-00002.gguf"
-      Invoke-ResumableDownload "$HfEndpoint/$Qwen4Repo/resolve/main/$bothQ4Q/$sn" (Join-Path $bothQ4Dir $sn)
+      $sn = "Qwen4-35B-A3B-Uncensored-$bothQ4Q-$idx-of-00002.gguf"
+      Invoke-ResumableDownload "$HfEndpoint/$Qwen4UncensoredRepo/resolve/main/$sn" (Join-Path $bothQ4Dir $sn)
     }
+    Invoke-ResumableDownload "$HfEndpoint/$Qwen4RepairLoraRel" (Join-Path $bothLoraDir $Qwen4RepairLoraName)
     Ok "Companion model ready: $bothQ4Dir"
   }
   Ok "Both models installed! Switch anytime with: qwen4 model use qwen4 | qwen4 model use inkling"

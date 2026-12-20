@@ -4,7 +4,7 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-QWEN4_VERSION="1.2.3"
+QWEN4_VERSION="1.2.4"
 
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
@@ -50,9 +50,11 @@ PROXY_LOG_FILE="${HOME}/.config/qwen4-mac/proxy.log"
 TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
+QWEN4_UNCENSORED_HF_REPO="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+QWEN4_REPAIR_LORA_NAME="Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
+QWEN4_REPAIR_LORA_REL="${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${QWEN4_REPAIR_LORA_NAME}"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
-HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 
 # Defaults (Turbo performance on prompt + silent on-demand idle unload + Cloudflare anti-524)
 MODEL="${MODEL:-qwen4}"
@@ -125,10 +127,18 @@ normalize_model_id() {
   local raw
   raw="$(printf '%s' "${1:-qwen4}" | tr '[:upper:]' '[:lower:]')"
   case "$raw" in
-    qwen4|qwen4-35b|qwen4-35b-a3b|"") echo "qwen4" ;;
+    qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-uncensored|qwen4-35b-a3b-uncensored|"") echo "qwen4" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     *) return 1 ;;
   esac
+}
+
+is_qwen4_uncensored_model() {
+  [ "${MODEL:-qwen4}" = "qwen4" ] && {
+    [ "${UNCENSORED:-off}" = "on" ] ||
+    [[ "${MODEL_DIR:-}" == *Qwen4-35B-A3B-Uncensored-* ]] ||
+    [[ "${QUANT:-}" == AD-* ]]
+  }
 }
 
 refresh_model_vars() {
@@ -149,6 +159,21 @@ refresh_model_vars() {
     if [ -z "${DSPARK_FILE:-}" ] && [ -f "${MODEL_DIR}/${INKLING_DSPARK_NAME}" ]; then
       DSPARK_FILE="${MODEL_DIR}/${INKLING_DSPARK_NAME}"
     fi
+    DEFAULT_LORA=""
+  elif is_qwen4_uncensored_model; then
+    MODEL_DISPLAY="Qwen4-35B-A3B-Uncensored"
+    if [ -z "${MODEL_DIR:-}" ]; then
+      MODEL_DIR="${HOME}/models/Qwen4-35B-A3B-Uncensored-${QUANT}"
+    fi
+    if [ -n "${MODEL_FILE:-}" ]; then
+      MODEL_PATH="$MODEL_FILE"
+    else
+      MODEL_PATH="${MODEL_DIR}/Qwen4-35B-A3B-Uncensored-${QUANT}-00001-of-00002.gguf"
+    fi
+    if [ -z "${ALIAS:-}" ]; then
+      ALIAS="qwen4-35b-a3b"
+    fi
+    DEFAULT_LORA="${MODEL_DIR}/lora/${QWEN4_REPAIR_LORA_NAME}"
   else
     MODEL_DISPLAY="Qwen4-35B-A3B"
     if [ -z "${MODEL_DIR:-}" ]; then
@@ -162,9 +187,9 @@ refresh_model_vars() {
     if [ -z "${ALIAS:-}" ]; then
       ALIAS="qwen4-35b-a3b"
     fi
+    DEFAULT_LORA=""
   fi
   SHARD1="$MODEL_PATH"
-  DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
   LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
 }
 
@@ -352,7 +377,7 @@ resolve_threads() {
 HF_SELECTED_ENDPOINT=""
 
 select_fastest_hf_endpoint() {
-  local rel_path="${1:-OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf}"
+  local rel_path="${1:-${QWEN4_REPAIR_LORA_REL}}"
   if [ -n "${HF_ENDPOINT:-}" ]; then
     echo "${HF_ENDPOINT%/}"
     return 0
@@ -440,14 +465,15 @@ download_resumable() {
   fi
 }
 
-ensure_heretic_lora() {
+ensure_repair_lora() {
   local hf_ep
-  hf_ep="$(select_fastest_hf_endpoint "$HERETIC_LORA_REL")"
+  [ -n "${LORA_PATH:-}" ] || LORA_PATH="${MODEL_DIR}/lora/${QWEN4_REPAIR_LORA_NAME}"
+  hf_ep="$(select_fastest_hf_endpoint "$QWEN4_REPAIR_LORA_REL")"
   mkdir -p "$(dirname "$LORA_PATH")"
   if [ ! -f "$LORA_PATH" ] || [ -f "${LORA_PATH}.aria2" ]; then
-    echo "Downloading Heretic-v3 Uncensored LoRA (~190 MB) from ${hf_ep} to ${LORA_PATH} ..."
+    echo "Downloading AtomicChat Qwen4 Repair LoRA (~3.8 MB) from ${hf_ep} to ${LORA_PATH} ..."
   fi
-  download_resumable "${hf_ep}/${HERETIC_LORA_REL}" "$LORA_PATH" 0
+  download_resumable "${hf_ep}/${QWEN4_REPAIR_LORA_REL}" "$LORA_PATH" 0
 }
 
 is_running() {
@@ -759,12 +785,9 @@ check_16gb_metal_guard() {
         if [ "${CONTEXT:-8192}" -gt 16384 ]; then
           CONTEXT="16384"
         fi
-      elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 65536 ] && [ "${wired_mb:-0}" -lt 14200 ]; then
-        echo "Note: Clamping 16 GB LoRA context from ${CONTEXT} to 65536 (wired_limit=${wired_mb} < 14336 MB; run 'qwen4 boost' for 80K)." >&2
+      elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 65536 ] && [ "${wired_mb:-0}" -lt 14200 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
+        echo "Note: Clamping 16 GB context from ${CONTEXT} to 65536 (wired_limit=${wired_mb} < 14336 MB; run 'qwen4 boost' for full context)." >&2
         CONTEXT="65536"
-      elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
-        echo "Warning: 16 GB TurboQuant+ with Heretic-v3 LoRA at -c ${CONTEXT} (>163840) may trigger macOS page-cache thrashing (~24 tok/s vs ~32-44 tok/s at 160K)." >&2
-        echo "         Tip: run 'qwen4 context 160k' for full speed with Uncensored ON." >&2
       fi
     fi
 
@@ -931,8 +954,8 @@ build_cmd() {
   if [ "$REASONING_PRESERVE" = "off" ] && llama_supports "--no-reasoning-preserve"; then
     CMD+=(--no-reasoning-preserve)
   fi
-  if ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ]; then
-    ensure_heretic_lora
+  if is_qwen4_uncensored_model && [ "$UNCENSORED" != "off" ]; then
+    ensure_repair_lora
     CMD+=(--lora "$LORA_PATH")
   fi
   if [ -n "$EXTRA_ARGS" ]; then
@@ -997,14 +1020,23 @@ apply_start_overrides() {
         [ "${MTP_MAX:-0}" -le 0 ] && MTP_MAX="3"
         LAZY_MODE="on"
         [ "${_mem_gb:-0}" -ge 48 ] && LAZY_MODE="off"
-        for _d in "${HOME}/models"/Qwen4-35B-A3B-*; do
+        for _d in "${HOME}/models"/Qwen4-35B-A3B-Uncensored-* "${HOME}/models"/Qwen4-35B-A3B-*; do
           if [ -d "$_d" ]; then
-            QUANT="${_d##*/Qwen4-35B-A3B-}"
+            case "$_d" in
+              */Qwen4-35B-A3B-Uncensored-*)
+                QUANT="${_d##*/Qwen4-35B-A3B-Uncensored-}"
+                UNCENSORED="on"
+                ;;
+              *)
+                QUANT="${_d##*/Qwen4-35B-A3B-}"
+                UNCENSORED="off"
+                ;;
+            esac
             MODEL_DIR="$_d"
             break
           fi
         done
-        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ]; then
+        if [ "${_mem_gb:-0}" -gt 0 ] && [ "${_mem_gb:-0}" -lt 24 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
           BATCH_SIZE=""
           UBATCH_SIZE=""
           KV_TYPE_K="q8_0"
@@ -2692,13 +2724,19 @@ cmd_auth() {
 }
 
 default_quant_for_model() {
-  local m="$1" mem_gb
+  local m="$1" unc="${2:-off}" mem_gb
   mem_gb=$(total_ram_gb)
   if [ "$m" = "inkling" ]; then
     if [ "${mem_gb:-0}" -ge 48 ]; then echo "AD-Q6_K"
     elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-Q5_K"
     elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ4_XS"
     else echo "AD-IQ2_M"
+    fi
+  elif [ "$unc" = "on" ]; then
+    if [ "${mem_gb:-0}" -ge 36 ]; then echo "AD-IQ4_XS"
+    elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-IQ3_S"
+    elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ2_XS"
+    else echo "AD-IQ2_XXS"
     fi
   else
     if [ "${mem_gb:-0}" -ge 32 ]; then echo "UD-IQ4_XS"
@@ -2720,13 +2758,16 @@ cmd_model() {
         echo "  DSpark MTP: $([ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && echo "on (${DSPARK_FILE})" || echo "off")"
         echo "  Vision:     ${MMPROJ_FILE:-off}"
         echo "  Uncensored: baked-in (refusal-direction ablation)"
+      elif is_qwen4_uncensored_model; then
+        echo "  Uncensored: on (AtomicChat abliterated + 3.8 MB Repair LoRA)"
       else
-        echo "  Uncensored: ${UNCENSORED} (Heretic-v3 LoRA)"
+        echo "  Uncensored: off (Unsloth standard; enable AtomicChat: qwen4 uncensored on)"
       fi
       echo ""
       echo "Available models:"
-      echo "  qwen4         Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, ~45 tok/s)"
-      echo "  inkling       Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, M4 Pro/Max recommended)"
+      echo "  qwen4              Qwen4-35B-A3B Standard (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, 196K ctx)"
+      echo "  qwen4-uncensored   Qwen4-35B-A3B Uncensored (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF — AD-IQ2_XXS + 3.8 MB Repair LoRA, ~41 tok/s @ 196K)"
+      echo "  inkling            Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, M4 Pro/Max recommended)"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
@@ -2745,20 +2786,25 @@ cmd_model() {
         echo "  (none found)"
       fi
       echo ""
-      echo "Switch anytime: qwen4 model use <qwen4|inkling> [QUANT] [--vision]"
+      echo "Switch anytime: qwen4 model use <qwen4|qwen4-uncensored|inkling> [QUANT] [--vision]"
       ;;
     use|switch|select)
       shift || true
-      local target_raw="${1:-}" target_quant="" want_vision=0 mmproj_q=""
+      local target_raw="${1:-}" target_quant="" want_vision=0 want_unc="" mmproj_q=""
       if [ -z "$target_raw" ]; then
-        echo "Usage: qwen4 model use <qwen4|inkling> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
+        echo "Usage: qwen4 model use <qwen4|qwen4-uncensored|inkling> [QUANT] [--uncensored|--standard] [--vision] [--mmproj-quant BF16|F16]" >&2
         exit 1
       fi
+      case "$(printf '%s' "$target_raw" | tr '[:upper:]' '[:lower:]')" in
+        *uncensored*) want_unc="on" ;;
+      esac
       shift || true
       while [ $# -gt 0 ]; do
         case "$1" in
           --vision) want_vision=1 ;;
           --no-vision) want_vision=0 ;;
+          --uncensored) want_unc="on" ;;
+          --standard|--censored) want_unc="off" ;;
           --mmproj-quant) mmproj_q="${2:-}"; shift ;;
           -*) echo "Unknown option for 'qwen4 model use': $1" >&2; exit 1 ;;
           *) target_quant="$1" ;;
@@ -2775,8 +2821,16 @@ cmd_model() {
 
       local target_model
       if ! target_model=$(normalize_model_id "$target_raw"); then
-        echo "Error: Unsupported model '${target_raw}'. Supported: qwen4, inkling" >&2
+        echo "Error: Unsupported model '${target_raw}'. Supported: qwen4, qwen4-uncensored, inkling" >&2
         exit 1
+      fi
+
+      if [ "$target_model" = "qwen4" ] && [ -z "$want_unc" ]; then
+        if [[ "$target_quant" == AD-* || "$target_quant" == "Q8_0" ]]; then
+          want_unc="on"
+        elif [[ "$target_quant" == UD-* ]]; then
+          want_unc="off"
+        fi
       fi
 
       if [ -z "$target_quant" ]; then
@@ -2789,15 +2843,38 @@ cmd_model() {
               break
             fi
           done
-        else
-          for existing_dir in "${HOME}/models"/Qwen4-35B-A3B-*; do
+        elif [ "$want_unc" = "on" ]; then
+          for existing_dir in "${HOME}/models"/Qwen4-35B-A3B-Uncensored-*; do
+            if [ -d "$existing_dir" ]; then
+              target_quant="${existing_dir##*/Qwen4-35B-A3B-Uncensored-}"
+              break
+            fi
+          done
+        elif [ "$want_unc" = "off" ]; then
+          for existing_dir in "${HOME}/models"/Qwen4-35B-A3B-UD-*; do
             if [ -d "$existing_dir" ]; then
               target_quant="${existing_dir##*/Qwen4-35B-A3B-}"
               break
             fi
           done
+        else
+          for existing_dir in "${HOME}/models"/Qwen4-35B-A3B-Uncensored-* "${HOME}/models"/Qwen4-35B-A3B-*; do
+            if [ -d "$existing_dir" ]; then
+              case "$existing_dir" in
+                */Qwen4-35B-A3B-Uncensored-*)
+                  target_quant="${existing_dir##*/Qwen4-35B-A3B-Uncensored-}"
+                  want_unc="on"
+                  ;;
+                *)
+                  target_quant="${existing_dir##*/Qwen4-35B-A3B-}"
+                  want_unc="off"
+                  ;;
+              esac
+              break
+            fi
+          done
         fi
-        [ -z "$target_quant" ] && target_quant="$(default_quant_for_model "$target_model")"
+        [ -z "$target_quant" ] && target_quant="$(default_quant_for_model "$target_model" "${want_unc:-off}")"
       fi
 
       local hf_ep=""
@@ -2839,6 +2916,45 @@ cmd_model() {
           new_mmproj="${new_dir}/${mname}"
           echo "Ensuring Inkling-2-Mini vision projector (${mmproj_q}, ~0.64 GB) from ${hf_ep}..."
           download_resumable "${hf_ep}/${INKLING_HF_REPO}/resolve/main/${mname}" "$new_mmproj" 0
+        fi
+      elif [ "${want_unc:-off}" = "on" ]; then
+        case "$target_quant" in
+          AD-IQ2_XXS|AD-IQ2_XS|AD-IQ3_S|AD-IQ4_XS|AD-Q4_K_M|AD-Q5_K_M|AD-Q6_K|Q8_0) ;;
+          *)
+            echo "Error: Unsupported QUANT '${target_quant}' for AtomicChat Qwen4-35B-A3B-Uncensored." >&2
+            echo "Valid: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0" >&2
+            exit 1
+            ;;
+        esac
+        new_dir="${HOME}/models/Qwen4-35B-A3B-Uncensored-${target_quant}"
+        local s1="Qwen4-35B-A3B-Uncensored-${target_quant}-00001-of-00002.gguf"
+        local s2="Qwen4-35B-A3B-Uncensored-${target_quant}-00002-of-00002.gguf"
+        local p1="${new_dir}/${s1}" p2="${new_dir}/${s2}"
+        local plora="${new_dir}/lora/${QWEN4_REPAIR_LORA_NAME}"
+        new_file=""
+        new_alias="qwen4-35b-a3b"
+        new_mtp="on"
+        new_mtp_max="2"
+        new_spec="draft-mtp"
+        new_lazy="on"
+        new_unc="on"
+        mkdir -p "$new_dir" "${new_dir}/lora"
+        hf_ep="$(select_fastest_hf_endpoint "${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${s1}")"
+        echo "Ensuring Qwen4-35B-A3B-Uncensored (AtomicChat ${target_quant}) from ${hf_ep} (resumable)..."
+        echo "  [1/3] ${s1}"
+        if ! download_resumable "${hf_ep}/${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${s1}" "$p1" 0; then
+          echo "Error: Shard 1 download interrupted. Re-run 'qwen4 model use qwen4-uncensored ${target_quant}' to resume." >&2
+          exit 1
+        fi
+        echo "  [2/3] ${s2}"
+        if ! download_resumable "${hf_ep}/${QWEN4_UNCENSORED_HF_REPO}/resolve/main/${s2}" "$p2" 0; then
+          echo "Error: Shard 2 download interrupted. Re-run 'qwen4 model use qwen4-uncensored ${target_quant}' to resume." >&2
+          exit 1
+        fi
+        echo "  [3/3] ${QWEN4_REPAIR_LORA_NAME} (~3.8 MB Repair LoRA)"
+        if ! download_resumable "${hf_ep}/${QWEN4_REPAIR_LORA_REL}" "$plora" 0; then
+          echo "Error: Repair LoRA download interrupted. Re-run 'qwen4 model use qwen4-uncensored ${target_quant}' to resume." >&2
+          exit 1
         fi
       else
         new_dir="${HOME}/models/Qwen4-35B-A3B-${target_quant}"
@@ -2957,72 +3073,60 @@ cmd_model() {
 }
 
 cmd_uncensored() {
-  local mode="${1:-status}" hhost adapters
+  local mode="${1:-status}" hhost
   hhost=$(health_host)
 
   if is_single_file_baked_model; then
     echo "${MODEL_DISPLAY} already has refusal-direction ablation baked into the weights."
-    echo "No LoRA toggle is needed (Heretic-v3 LoRA is for Qwen4-35B-A3B only)."
+    echo "No toggle is needed."
     return 0
   fi
 
   case "$mode" in
     on)
-      ensure_heretic_lora
-      set_config_kv "UNCENSORED" "on"
-      UNCENSORED="on"
-      local _unc_mem_gb _ctx_clamped=0
-      _unc_mem_gb=$(total_ram_gb)
-      if [ "${_unc_mem_gb:-0}" -gt 0 ] && [ "${_unc_mem_gb}" -lt 24 ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
-        set_config_kv "CONTEXT" "163840"
-        CONTEXT="163840"
-        _ctx_clamped=1
-        sync_pi_models_context "$CONTEXT"
-        echo "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA (avoids SSD page-cache thrashing)."
-      fi
-      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-        if [ "$_ctx_clamped" -eq 0 ] && echo "$adapters" | grep -q '"id":0'; then
-          api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
-            -H "Content-Type: application/json" \
-            -d '[{"id":0,"scale":1.0}]' >/dev/null
-          echo "Uncensored mode ENABLED live (Heretic-v3 LoRA scale=1.0, zero restart)."
-          return 0
+      if [[ "${MODEL_DIR:-}" == *Qwen4-35B-A3B-Uncensored-* ]] && [ -f "$MODEL_PATH" ]; then
+        ensure_repair_lora
+        set_config_kv "UNCENSORED" "on"
+        UNCENSORED="on"
+        if [ "${CONTEXT:-81920}" -eq 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
+          set_config_kv "CONTEXT" "196608"
+          CONTEXT="196608"
+          sync_pi_models_context "$CONTEXT"
+          echo "Upgraded 16 GB TurboQuant+ context 160K -> 196608 (196K) for AtomicChat + 3.8 MB Repair LoRA."
         fi
         if is_proxy_running && idle_unload_enabled; then
-          signal_gateway USR1
-          echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Unloading warm backend so next prompt wakes with Heretic-v3 LoRA."
-          return 0
+          signal_gateway HUP
+          if is_running; then
+            signal_gateway USR1
+          fi
+          echo "Uncensored mode active (AtomicChat ${QUANT} + 3.8 MB Repair LoRA, -c ${CONTEXT})."
+        elif is_service_running; then
+          echo "Restarting server with AtomicChat ${QUANT} + 3.8 MB Repair LoRA (-c ${CONTEXT})..."
+          cmd_stop
+          cmd_start -d
+        else
+          echo "Uncensored mode saved (AtomicChat ${QUANT} + 3.8 MB Repair LoRA, -c ${CONTEXT}). Start with: qwen4 start -d"
         fi
-        echo "Restarting server to attach Heretic-v3 LoRA (-c ${CONTEXT})..."
-        cmd_stop
-        cmd_start -d
-      elif is_proxy_running; then
-        echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Will activate automatically on next prompt (server is sleeping)."
       else
-        echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Start server with: qwen4 start -d"
+        echo "Switching Qwen4 to AtomicChat Uncensored (abliterated + 3.8 MB Repair LoRA, full 196K TurboQuant+ speed)..."
+        cmd_model use qwen4-uncensored
+        if [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]] && [ "${CONTEXT:-81920}" -le 163840 ]; then
+          set_config_kv "CONTEXT" "196608"
+          CONTEXT="196608"
+          sync_pi_models_context "$CONTEXT"
+          echo "Upgraded TurboQuant+ context to 196608 (196K)."
+        fi
       fi
       ;;
     off)
-      set_config_kv "UNCENSORED" "off"
-      UNCENSORED="off"
-      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-        if echo "$adapters" | grep -q '"id":0'; then
-          api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
-            -H "Content-Type: application/json" \
-            -d '[{"id":0,"scale":0.0}]' >/dev/null
-          echo "Uncensored mode DISABLED live (Heretic-v3 LoRA scale=0.0, zero restart)."
-          return 0
-        fi
-      fi
-      echo "Uncensored mode saved (UNCENSORED=off)."
+      echo "Switching Qwen4 to standard Unsloth weights (UNCENSORED=off)..."
+      cmd_model use qwen4 --standard
       ;;
     status)
-      if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
-        api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
+      if is_qwen4_uncensored_model; then
+        echo "Uncensored: ON (AtomicChat ${QUANT} + 3.8 MB Repair LoRA: ${LORA_PATH})"
       else
-        echo "Config UNCENSORED=${UNCENSORED} (LoRA: ${LORA_PATH})"
+        echo "Uncensored: OFF (Standard Unsloth ${QUANT}; switch with: qwen4 uncensored on)"
       fi
       ;;
     *)
@@ -3391,13 +3495,9 @@ parse_context_value() {
 cmd_context() {
   local arg="${1:-status}"
   if [ "$arg" = "status" ]; then
-    local mem_gb rec
-    mem_gb=$(total_ram_gb)
-    rec="196608 (196K)"
+    local rec="196608 (196K)"
     if is_single_file_baked_model; then
       rec="262144 (256K)"
-    elif [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
-      rec="163840 (160K, LoRA-safe on 16 GB)"
     fi
     echo "Context:     ${CONTEXT}"
     echo "KV Cache:    ${KV_TYPE_K}/${KV_TYPE_V}"
@@ -3415,9 +3515,7 @@ cmd_context() {
 
   local mem_gb
   mem_gb=$(total_ram_gb)
-  if ! is_single_file_baked_model && [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ] && [ "$new_ctx" -gt 163840 ]; then
-    echo "Warning: 16 GB RAM + Heretic-v3 LoRA at -c ${new_ctx} (>160K) may hit macOS page-cache thrashing (~24 tok/s vs ~32-44 tok/s at 160K)." >&2
-  elif [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "$new_ctx" -gt 262144 ]; then
+  if [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "$new_ctx" -gt 262144 ]; then
     echo "Warning: -c ${new_ctx} on ${mem_gb} GB RAM may OOM or swap heavily during prefill." >&2
   fi
 
@@ -3622,10 +3720,8 @@ cmd_engine() {
             _tq_ctx=262144
           elif [ "${_tq_mem_gb:-0}" -gt 0 ] && [ "${_tq_mem_gb}" -lt 24 ] && [ "$(uname -s)" = "Darwin" ] && [ "${_tq_wired:-0}" -lt 13500 ]; then
             _tq_ctx=16384
-          elif [ "${_tq_mem_gb:-0}" -gt 0 ] && [ "${_tq_mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
-            _tq_ctx=163840
           fi
-          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
+          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]]; then
             set_config_kv "CONTEXT" "$_tq_ctx"
             set_config_kv "KV_TYPE" "turbo4"
             set_config_kv "KV_TYPE_K" "turbo4"
@@ -3798,20 +3894,12 @@ apply_profile() {
       WIRED_TARGET=9216 ;;
     max16)
       # 16 GB machines: maximize safe context without OOM or page-cache thrashing.
-      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling, 196K on Qwen4
-      # (160K when Heretic-v3 LoRA is ON so wired memory stays below the 16 GB Engram cliff).
+      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling and full 196K on Qwen4 (Standard & AtomicChat Uncensored).
       if llama_supports_turbo_kv; then
         KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
-        local _max16_ram
-        _max16_ram=$(total_ram_gb)
         case "$MODEL" in
           inkling) CONTEXT=262144 ;;
-          *)
-            if [ "${_max16_ram:-0}" -gt 0 ] && [ "${_max16_ram}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
-              CONTEXT=163840
-            else
-              CONTEXT=196608
-            fi ;;
+          *) CONTEXT=196608 ;;
         esac
       else
         KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
@@ -4312,17 +4400,19 @@ PY
     echo "Free RAM:    $(free_ram_mb) MB"
     if is_single_file_baked_model; then
       echo "Uncensored:  ON (baked-in ablation)"
-    elif [ -n "$pid" ]; then
-      lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-      if echo "$lora_info" | grep -q '"scale":1'; then
-        echo "Uncensored:  ON (Heretic-v3 LoRA active)"
-      elif echo "$lora_info" | grep -q '"id":0'; then
-        echo "Uncensored:  OFF (Heretic-v3 LoRA loaded, scale=0.0)"
+    elif is_qwen4_uncensored_model; then
+      if [ -n "$pid" ]; then
+        lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
+        if echo "$lora_info" | grep -q '"scale":1'; then
+          echo "Uncensored:  ON (AtomicChat abliterated + 3.8 MB Repair LoRA active)"
+        else
+          echo "Uncensored:  ON (AtomicChat abliterated)"
+        fi
       else
-        echo "Uncensored:  OFF"
+        echo "Uncensored:  ON (AtomicChat abliterated + 3.8 MB Repair LoRA — applies on wake)"
       fi
     else
-      echo "Uncensored:  ${UNCENSORED} (will apply on wake)"
+      echo "Uncensored:  OFF (Standard Unsloth; enable AtomicChat: qwen4 uncensored on)"
     fi
     if auth_enabled; then
       echo "Auth:        ENABLED (user: ${AUTH_USER} | Web Login UI + API Bearer '${AUTH_USER}:<pass>')"
@@ -4518,7 +4608,7 @@ Usage:
               [--auth USER:PASS] [--uncensored|--censored] [--webui|--no-webui]
               [--no-thinking] [--idle-timeout SEC | --always-on]
   qwen4 model [status|list]         # Show active & downloaded models
-  qwen4 model use <qwen4|inkling> [QUANT] [--vision]  # Download (if needed) & switch active model
+  qwen4 model use <qwen4|qwen4-uncensored|inkling> [QUANT] [--vision]  # Download (if needed) & switch active model
   qwen4 idle [status | on [sec] | set <sec> | off | now]  # On-demand sleep/unload (~7 GB idle RAM, silent fan)
   qwen4 webui [on | off | status]         # Disable Web UI (API-only mode) or re-enable it
   qwen4 sleep                       # Unload model immediately (keep gateway & tunnel online)
@@ -4528,7 +4618,7 @@ Usage:
   qwen4 auth show                   # Display active username, password, and OpenAI apiKey string
   qwen4 auth off                    # Disable WebUI & API authentication
   qwen4 auth status                 # Show current authentication state
-  qwen4 uncensored [on|off|status]  # Qwen4: hot-toggle Heretic-v3 LoRA (~190 MB); Inkling is already uncensored
+  qwen4 uncensored [on|off|status]  # Qwen4: switch to AtomicChat Uncensored (AD-IQ2_XXS + 3.8 MB Repair LoRA, 196K) or standard Unsloth
   qwen4 tunnel on                   # Expose via Cloudflare quick tunnel (HTTP/2, random *.trycloudflare.com URL)
   qwen4 tunnel off                  # Disable & stop the tunnel
   qwen4 tunnel token <token>        # Use a named Cloudflare tunnel (token auth, stable hostname)
