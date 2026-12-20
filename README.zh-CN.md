@@ -1,6 +1,6 @@
 # qwen4-mac (Turbo Edition)
 
-[English](README.md) | **简体中文**
+[English](README.md) | [Türkçe](README.tr-TR.md) | **简体中文**
 
 一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（Unsloth `UD-IQ2_XXS` + 可选 190 MB **Heretic-v3 LoRA**，单模型 5ms 在线切换审查/无审查，另可选 `qwen4-atomic`）与 **Inkling-2-Mini-Uncensored**：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **160K–256K 上下文窗口**（Heretic-v3 开启 **160K 实测 37.2–38.9 tok/s**、**73–78% MTP**、仅占 **12.6–12.8 GB** RSS，**128K 大海捞针 100% 召回**；5 分钟空闲缓存 + `--cache-reuse 256` 让多轮对话续写 Prefill 降至 **<0.4 秒**）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
 

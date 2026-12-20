@@ -1,6 +1,6 @@
 # qwen4-mac (Turbo Edition)
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [Türkçe](README.tr-TR.md) | [简体中文](README.zh-CN.md)
 
 Run **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + optional 190 MB **Heretic-v3 LoRA** for 5 ms live censored/uncensored switching, plus optional `qwen4-atomic` abliterated) and **Inkling-2-Mini-Uncensored** locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **160K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**37–39 tok/s @ 160K** with Heretic-v3 LoRA, **73–78% MTP**, **12.6–12.8 GB** RSS, and **100% exact 128K needle recall**; **<0.4s multi-turn prefill** via 5 min idle cache + `--cache-reuse 256`) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
 

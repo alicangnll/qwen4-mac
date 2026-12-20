@@ -1,0 +1,201 @@
+# qwen4-mac (Turbo Sürüm)
+
+[English](README.md) | **Türkçe** | [简体中文](README.zh-CN.md)
+
+**16 GB Apple Silicon Mac, Linux veya Windows** bilgisayarında **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + tek modelde 5 ms canlı sansürlü/sansürsüz geçiş için isteğe bağlı 190 MB **Heretic-v3 LoRA**, ayrıca opsiyonel `qwen4-atomic`) ve **Inkling-2-Mini-Uncensored** modellerini yerel olarak çalıştırın. Varsayılan **TurboQuant+ (`turbo4/turbo3` KV)** motoru sayesinde kutudan çıktığı gibi **160K–256K context penceresi** (**Heretic-v3 LoRA açıkken 160K'da 37.2–38.9 tok/s**, **%73–78 MTP**, **12.6–12.8 GB** RSS, **128K'da %100 birebir needle recall**; 5 dk idle cache + `--cache-reuse 256` ile **<0.4 sn çok turlu prefill**), LAN'a hazır OpenAI `/v1` API, **talebe bağlı uyku (~7 GB boşta RAM)** ve sıfır OOM.
+
+Tüm veriler temel **Apple M4 Mac mini (10 çekirdek CPU / 10 çekirdek GPU / 16 GB birleşik bellek)** üzerinde hazır derlenmiş [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) motoru + Unsloth `UD-IQ2_XXS` + 190 MB Heretic-v3 LoRA (`0/40` MoE expert ve `0/30` MTP tensörüne dokunulmadan), tam 40 katman Metal GPU yüklemesi (`-ngl 99` + donanımsal `fused top-k mask`) ve 20.5B Engram tablosunun NVMe SSD'den tembel yüklenmesiyle canlı ölçülmüştür.
+
+![Apple M4 16GB Canlı Ölçüm Grafiği](assets/benchmark-en.png)
+
+## Tek Komutla Kurulum & Başlatma (macOS, Linux & Windows)
+
+### Homebrew (macOS Apple Silicon & Linuxbrew) ve Linux APT
+```bash
+# Tap üzerinden qwen4 başlatıcısını tek komutla kurun:
+brew install alicangnll/tap/qwen4
+
+# Veya önce tap ekleyip sonra kurun:
+brew tap alicangnll/tap
+brew install qwen4
+
+# İlk çalıştırmada kurulum sihirbazı (install.sh) otomatik açılır — sonraki çalıştırmalarda tekrar açılmaz:
+qwen4
+
+# İstediğiniz zaman güncelleyin (hem Homebrew paketini hem TurboQuant+ Release'ini günceller):
+qwen4 upgrade
+
+# Kaldırma:
+qwen4-uninstall            # Servisleri durdurur, isteğe bağlı olarak ayar/modelleri temizler
+brew uninstall qwen4
+```
+Homebrew veya Linux APT ile kurulduğunda yalnızca hafif `qwen4` CLI'ı gelir; ilk `qwen4` çalıştırmasında kurulum yöneticisi otomatik açılıp donanımınıza uygun modeli, **TurboQuant+** motorunu (`~/.local/lib/turboquant/`) ve 16 GB Mac'lerde Metal wired bellek ayarını tek seferde kurar (sonraki çalıştırmalarda normal CLI'a geçer; tekrar açmak isterseniz `qwen4 setup`).
+
+### macOS & Linux (Doğrudan Kurulum Betiği)
+```bash
+# İlk çalıştırma: yerel GUI seçici açar (macOS osascript / Linux zenity|kdialog; SSH'ta terminal menüsü)
+# ve seçiminizi ~/.config/qwen4-mac/installer.env içine kaydeder
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | bash
+
+# Kayıtlı model seçiminizi istediğiniz zaman --change (veya CHANGE=1) ile değiştirin:
+./install.sh --change
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
+
+# Veya modeli doğrudan belirtin (qwen4 | qwen4-atomic | inkling | both):
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
+```
+
+### Windows (PowerShell 5.1 / 7 — Yerel GUI + CUDA / Vulkan / CPU)
+```powershell
+# İlk çalıştırma: Windows GUI seçici açar ve seçiminizi %USERPROFILE%\.config\qwen4-mac\installer.env içine kaydeder
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# Seçimi değiştirmek için:
+.\install.ps1 -Change
+$env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+
+# Doğrudan model seçerek kurulum (qwen4 | qwen4-atomic | inkling | both):
+$env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+$env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+```
+
+> **16 GB Makinede Çoklu Model (`MODEL=both`):** Hem `qwen4-35b-a3b` hem `inkling-2-mini-uncensored` diske indirilir. `/v1/models` tüm kurulu modelleri gösterir; `qwen4` gateway'i istek geldiğinde aktif olmayan modeli indirip istenen modeli `mmap` ile ~2–4 sn içinde uyandırır — RAM'de her zaman yalnızca **1 model** tutulur.
+
+İndirici otomatik olarak `huggingface.co` ve `hf-mirror.com` hızlarını ölçüp hızlı olanı seçer (`HF_ENDPOINT=...` ile sabitleyebilir veya `USE_ARIA2=1` ile `aria2c` 16 bağlantılı indirmeyi açabilirsiniz).
+
+### Desteklenen Modeller
+
+| Model (`MODEL=...`) | Hugging Face Deposu | Mimari & Gerçek Hız | RAM'e Göre Otomatik Quant | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `qwen4` *(varsayılan — sansürlü + 190 MB Heretic-v3 LoRA)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B aktif) + 20.5B Engram + MTP (Heretic-v3 ile **160K'da 37–39 tok/s**, **%73–78 MTP**; 5 ms canlı `qwen4 censored` / `qwen4 uncensored on`) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
+| `qwen4-atomic` *(isteğe bağlı gömülü abliterated)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B aktif) gömülü sansürsüz (Repair LoRA'sız **196K'da 33.9–41.1 tok/s**) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
+| `inkling` *(gömülü sansürsüz MoE — M4 Pro/Max önerilir)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B aktif, döngülü çekirdek + DSpark MTP, 0.64 GB Vision; 35–40+ tok/s için **M4 Pro / M4 Max önerilir**; temel M4 16GB'ta ~12–19 tok/s) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+
+Kurulum sonrası modelleri yeniden kurmadan tek komutla değiştirebilirsiniz:
+
+```bash
+qwen4 model list                             # Aktif ve indirilen modelleri listele
+qwen4 uncensored on                          # Tek Qwen4 modelinde 5 ms canlı Heretic-v3 sansürsüz LoRA
+qwen4 censored                               # 5 ms canlı standart sansürlü Qwen4'e dön (scale=0.0)
+qwen4 model use qwen4-atomic                 # İsteğe bağlı: AtomicChat abliterated AD-IQ2_XXS (196K)
+qwen4 model use inkling                      # Inkling-2-Mini-Uncensored'a geç (16GB'ta 8.67 GB)
+qwen4 model use inkling --vision             # 0.64 GB Vision (görsel) projektörüyle birlikte aç
+qwen4 model use qwen4                        # Varsayılan Unsloth Qwen4-35B-A3B'ye dön
+```
+
+## 16 GB Mac'te Turbo Mod Neden ~18 tok/s'den ~49 tok/s'ye Çıkıyor?
+
+Qwen4-35B-A3B; 35B MoE gövdesini (token başına 3B aktif parametre), **20.5B'lik per-layer n-gram Engram tablosunu (Q4'te ~11.52 GB)** ve 2B MTP spekülatif başlığını birleştirir.
+
+macOS, 16 GB Mac'lerde Metal wired bellek limitini varsayılan olarak **~11.84 GiB** ile sınırlar. Bu sınırın altında kalmak için `-ngl 30/35` verildiğinde birkaç katman CPU'ya düşer ve **`llama.cpp` donanımsal `fused top-k mask` optimizasyonunu kapatır** — her katmanda CPU↔GPU senkronizasyonu oluşur. `iogpu.wired_limit_mb=14336` (`14.0 GB`) açıldığında **40 MoE katmanının tamamı + MTP başlığı Metal GPU'da (`-ngl 99`)** çalışır, yalnızca 11.52 GB Engram tablosu NVMe SSD'den `mmap` ile talep üzerine okunur.
+
+## Gerçek Canlı Ölçümler (16 GB Birleşik Bellek — Apple M4 Mac mini)
+
+| Donanım & Profil | Context | Bellek (RSS) | Prefill | Decode Hızı |
+|---|---:|---:|---:|---:|
+| Apple M4 (16 GB) — `-ngl 30`, `MTP max=2` (stok 16 GB sınırı) | `44,000` | ~9.1 GB (swap) | `15.4 tok/s` | `18.7 tok/s` |
+| Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
+| **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `q8_0`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP %78.2) |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth + Heretic-v3 (`KV=turbo4/turbo3`)** | **`163,840`** | **12.6–12.8 GB (79%)** | **`216.6 tok/s` @ 128K** *(100% needle)* | **`37.2–38.9 tok/s`** (MTP %73–78) |
+| **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth Sansürlü (`KV=turbo4/turbo3`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP %74.6) |
+| **Apple M4 (16 GB) — Opsiyonel `qwen4-atomic` (`AD-IQ2_XXS`, `KV=turbo4/turbo3`)** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`** (`215.6` @ 131.8K needle) | **`33.9–41.1 tok/s`** *(LoRA'sız; TR sohbette Repair LoRA ile `25–29`)* |
+| **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` + DSpark MTP (*M4 Pro/Max önerilir*)** | **`204,800` / `262,144`** | **10.78 GB** | **`84.6 tok/s` @ 15.3K** | **`16.7–18.65 tok/s`** (DSpark %58–66) |
+| **Apple M4 (16 GB) — LLMTuning CPU sayfalama (`-ngl 0`, `--turbo-async`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
+| **İş İstasyonu (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP 4`)** | **`262,144` / `131,072`** | **Engram RAM'de** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
+
+## Sansürlü & Sansürsüz Mod (`Heretic-v3` LoRA — Tek Model, 5 ms Canlı Geçiş)
+
+Varsayılan `qwen4` (Unsloth `UD-IQ2_XXS`) modelinde yalnızca **tek bir 23.4 GB indirmeyle** hem standart sansürlü hem sansürsüz kullanım sunulur:
+
+- **0/40 MoE expert ve 0/30 MTP tensörüne dokunmaz** — çok turlu Türkçe ve araç çağrılı (tool-calling) sohbetlerde bile **%73–78 MTP kabulünü (`37–39 tok/s`)** korur.
+- Yeniden başlatmadan veya ekstra 23 GB indirmeden **5 ms'de canlı geçiş**:
+
+```bash
+qwen4 uncensored on      # İlk seferde 190 MB Heretic-v3 LoRA indirir & canlı açar (16 GB'ta 160K)
+qwen4 censored           # 5 ms'de standart sansürlü moda döner (scale=0.0, sıfır restart)
+qwen4 uncensored status  # Aktif LoRA durumunu gösterir
+```
+
+Tam 196K gömülü abliterated model isteyenler istediği zaman `qwen4 model use qwen4-atomic` ile geçebilir (`qwen4 censored` ile tekrar standart Unsloth'a döner).
+
+## Talebe Bağlı Uyku (Auto-Wake Gateway) & 5 dk Prompt Önbelleği
+
+Varsayılan olarak `llama-server`, yalnızca ~10 MB RAM tüketen bir gateway arkasında çalışır (`IDLE_TIMEOUT=300` sn + `--cache-reuse 256` + `-b 2048 -ub 512`):
+- **Aktif sohbette (5 dk içinde):** Sistem promptu KV cache'i sıcak tutulur → 2. mesaj ve sonrasında 5K+ token baştan işlenmez (**<0.4 sn** prefill!).
+- **5 dk boşta kalınca:** `llama-server` tamamen boşaltılır → Mac **~7 GB RAM** ve sessiz fana döner; yeni mesaj gelince ~1–4 sn'de uyanır.
+
+```bash
+qwen4 idle status       # Uyku/uyanıklık durumunu göster
+qwen4 idle set 300      # Boşta kalma süresini canlı değiştir (saniye)
+qwen4 idle off          # Sürekli RAM'de tut (asla uyuma)
+qwen4 sleep / wake      # Elle uyut / uyandır
+qwen4 webui off|on      # Web arayüzünü kapat (sadece /v1 API) veya aç
+```
+
+## TurboQuant+ Motoru, KV Sıkıştırma & LLMTuning
+
+Varsayılan (`ENGINE=turboquant`) olarak [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) üzerinden işletim sistemine özel derlenmiş `llama-server` (`turbo4`/`turbo3`/`turbo2` KV + isteğe bağlı 3 aşamalı **LLMTuning** SSD sayfalama) `~/.local/lib/turboquant/` altına kurulur:
+
+```bash
+qwen4 engine status                # Aktif motor, sürüm, turbo KV ve LLMTuning durumu
+qwen4 engine turboquant [--update] # Hazır TurboQuant+ paketini indir / güncelle
+qwen4 engine default               # Sistem / Homebrew llama-server'a dön
+qwen4 context 160k                 # Context penceresini değiştir (+ Pi models.json otomatik senkron)
+qwen4 kv turbo4/turbo3             # KV cache sıkıştırma tipini değiştir
+qwen4 llmtuning on|off|status      # 3 aşamalı LLMTuning ağırlık sayfalamasını aç/kapat
+qwen4 profile max16                # 16 GB için güvenli maksimum context profili
+```
+
+## Günlük CLI Komutları
+
+```bash
+qwen4 start -d                 # Arka planda başlat (http://0.0.0.0:8080)
+qwen4 status                   # Sağlık, motor, LLMTuning, Metal wired limiti ve canlı RSS
+qwen4 bench                    # Dahili tok/s + MTP kabul testi
+qwen4 model list               # Kurulu ve desteklenen modelleri listele
+qwen4 uncensored on|off        # 5 ms canlı Heretic-v3 sansürsüz LoRA
+qwen4 censored                 # 5 ms canlı standart sansürlü mod
+qwen4 auth show|random|set|off # Web Giriş Ekranı & /v1 API şifre yönetimi
+qwen4 tunnel on|off|url|status # Cloudflare Tunnel ile güvenli HTTPS paylaşımı
+qwen4 setup                    # Kurulum sihirbazını tekrar aç
+qwen4 upgrade                  # CLI + TurboQuant+ motorunu son sürüme güncelle
+qwen4 logs [server|gateway]    # Sunucu / gateway loglarını izle
+qwen4 stop                     # Sunucuyu durdur
+qwen4 uninstall [--all]        # Temiz kaldırma
+```
+
+## Orca (`Pi` Agent) & OpenAI Uyumlu İstemciler
+
+- **Web Arayüzü:** `http://<mac-ip>:8080`
+- **OpenAI Base URL:** `http://<mac-ip>:8080/v1`
+- **API Anahtarı:** `qwen4 auth show` çıktısındaki `"<kullanıcı>:<şifre>"` (auth kapalıysa `llamacpp`)
+- **Model ID:** `qwen4-35b-a3b` (veya `inkling-2-mini-uncensored`)
+- `qwen4 engine`, `qwen4 profile` ve `qwen4 context` çalıştırıldığında varsa `~/.pi/agent/models.json` içindeki `contextWindow` değeri otomatik güncellenir.
+
+## Kaldırma (macOS, Linux & Windows)
+
+```bash
+# macOS / Linux etkileşimli kaldırma:
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | bash
+
+# Tam temizlik (CLI + ayarlar + modeller + Metal LaunchDaemon):
+curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.sh | PURGE=1 YES=1 bash
+```
+
+```powershell
+# Windows (PowerShell):
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/uninstall.ps1 | iex
+```
+
+## Kaynaklar & Teşekkür
+
+- Üst proje: [Lihaila/qwen4-mac](https://github.com/Lihaila/qwen4-mac)
+- Dinamik GGUF quantları: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- Opsiyonel abliterated Qwen4 & Inkling-2-Mini: [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), [AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)
+- TurboQuant+ / LLMTuning motoru: [alicangnll/turboquant_plus](https://github.com/alicangnll/turboquant_plus) ([TheTom/turboquant_plus](https://github.com/TheTom/turboquant_plus) tabanlı)
+- Çıkarım motoru: [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+## Lisans
+
+MIT (üçüncü parti atıflar için [NOTICE](NOTICE) dosyasına bakın).
