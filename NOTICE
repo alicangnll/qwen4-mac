@@ -1,0 +1,13 @@
+qwen4-mac
+Copyright (c) 2026 Lihaila
+Modifications Copyright (c) 2026 Alican Gonullu (https://github.com/alicangnll/qwen4-mac)
+Licensed under the MIT License (see LICENSE).
+
+Third-party software downloaded or orchestrated by this launcher:
+
+1. turboquant_plus (Apache License 2.0)
+   Copyright 2026 Tom Turney (https://github.com/TheTom/turboquant_plus)
+   Fork & release builds: https://github.com/alicangnll/turboquant_plus
+
+2. llama.cpp / ggml (MIT License)
+   Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/llama.cpp)
