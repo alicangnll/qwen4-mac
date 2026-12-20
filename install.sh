@@ -1015,13 +1015,35 @@ BIN_DIR="${HOME}/.local/bin"
 CONF_DIR="${HOME}/.config/qwen4-mac"
 mkdir -p "$BIN_DIR" "$CONF_DIR"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/qwen4" ]; then
-  cp "${SCRIPT_DIR}/qwen4" "${BIN_DIR}/qwen4"
-else
-  curl -fsSL "${REPO_RAW}/qwen4" -o "${BIN_DIR}/qwen4"
+PKG_MANAGED="${QWEN4_MANAGED_BY_PKG:-0}"
+if [ "$PKG_MANAGED" != "1" ]; then
+  _existing_q4="$(command -v qwen4 2>/dev/null || true)"
+  case "$_existing_q4" in
+    /opt/homebrew/bin/qwen4|/home/linuxbrew/*/bin/qwen4|/usr/bin/qwen4)
+      if [ "$_existing_q4" = "/usr/bin/qwen4" ] || [ "$(readlink "$_existing_q4" 2>/dev/null || true)" != "${BIN_DIR}/qwen4" ]; then
+        PKG_MANAGED=1
+      fi
+      ;;
+  esac
 fi
-chmod +x "${BIN_DIR}/qwen4"
+
+QWEN4_CLI_BIN="${BIN_DIR}/qwen4"
+if [ "$PKG_MANAGED" = "1" ] && [ -n "${QWEN4_PKG_BIN:-}" ] && [ -x "${QWEN4_PKG_BIN}" ]; then
+  QWEN4_CLI_BIN="${QWEN4_PKG_BIN}"
+  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
+elif [ "$PKG_MANAGED" = "1" ] && command -v qwen4 >/dev/null 2>&1; then
+  QWEN4_CLI_BIN="$(command -v qwen4)"
+  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
+else
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+  if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/qwen4" ]; then
+    cp "${SCRIPT_DIR}/qwen4" "${BIN_DIR}/qwen4"
+  else
+    curl -fsSL "${REPO_RAW}/qwen4" -o "${BIN_DIR}/qwen4"
+  fi
+  chmod +x "${BIN_DIR}/qwen4"
+  ok "Installed CLI to ${BIN_DIR}/qwen4"
+fi
 
 cat > "${CONF_DIR}/config.env" <<EOF
 MODEL="${MODEL}"
@@ -1063,35 +1085,38 @@ AUTH_PASS="${AUTH_PASS}"
 ALIAS="${ALIAS}"
 EOF
 chmod 600 "${CONF_DIR}/config.env"
+touch "${CONF_DIR}/.setup_done"
+export QWEN4_SKIP_SETUP=1
 
-ok "Installed CLI to ${BIN_DIR}/qwen4"
 ok "Saved config to ${CONF_DIR}/config.env"
 
 # Default to prebuilt TurboQuant+ llama-server release (falls back cleanly to stock llama-server if unavailable)
 if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
   say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
-  if "${BIN_DIR}/qwen4" engine turboquant; then
+  if "${QWEN4_CLI_BIN}" engine turboquant; then
     # Preserve explicit CONTEXT / KV_TYPE overrides passed by the user at install time
     if [ "$_USER_SET_CONTEXT" -eq 1 ]; then
-      "${BIN_DIR}/qwen4" context "${CONTEXT}" >/dev/null 2>&1 || true
+      "${QWEN4_CLI_BIN}" context "${CONTEXT}" >/dev/null 2>&1 || true
     fi
     if [ "$_USER_SET_KV" -eq 1 ]; then
-      "${BIN_DIR}/qwen4" kv "${KV_TYPE_K}" "${KV_TYPE_V}" >/dev/null 2>&1 || true
+      "${QWEN4_CLI_BIN}" kv "${KV_TYPE_K}" "${KV_TYPE_V}" >/dev/null 2>&1 || true
     fi
   else
     warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
-    "${BIN_DIR}/qwen4" engine default >/dev/null 2>&1 || true
+    "${QWEN4_CLI_BIN}" engine default >/dev/null 2>&1 || true
   fi
 fi
 
-# Also symlink into /opt/homebrew/bin (or /usr/local/bin) when writable so `qwen4` works immediately in current shells
-for _sys_bin in /opt/homebrew/bin /usr/local/bin; do
-  if [ -d "$_sys_bin" ] && [ -w "$_sys_bin" ]; then
-    ln -sf "${BIN_DIR}/qwen4" "${_sys_bin}/qwen4"
-    ok "Symlinked ${_sys_bin}/qwen4 -> ${BIN_DIR}/qwen4"
-    break
-  fi
-done
+# Also symlink into /opt/homebrew/bin (or /usr/local/bin) when NOT managed by Homebrew/APT
+if [ "$PKG_MANAGED" != "1" ]; then
+  for _sys_bin in /opt/homebrew/bin /usr/local/bin; do
+    if [ -d "$_sys_bin" ] && [ -w "$_sys_bin" ]; then
+      ln -sf "${BIN_DIR}/qwen4" "${_sys_bin}/qwen4"
+      ok "Symlinked ${_sys_bin}/qwen4 -> ${BIN_DIR}/qwen4"
+      break
+    fi
+  done
+fi
 
 # Ensure ~/.local/bin is persisted in the user's shell rc file so future shells always find qwen4
 _add_path_rc() {
@@ -1125,12 +1150,12 @@ esac
 if [ "${NO_START:-0}" = "1" ]; then
   echo ""
   say "Installation complete! Start anytime with:"
-  echo "  ${BIN_DIR}/qwen4 start -d"
+  echo "  ${QWEN4_CLI_BIN} start -d"
   exit 0
 fi
 
 echo ""
-"${BIN_DIR}/qwen4" start -d
+"${QWEN4_CLI_BIN}" start -d
 echo ""
 if [ -n "$AUTH_USER" ] && [ -n "$AUTH_PASS" ]; then
   say "Web Login UI & OpenAI /v1 API Credentials (saved to ${CONF_DIR}/config.env):"

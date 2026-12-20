@@ -4,7 +4,7 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-QWEN4_VERSION="1.2.5"
+QWEN4_VERSION="1.2.6"
 
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
@@ -39,6 +39,7 @@ TURBOQUANT_GH_REPO="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
 TURBOQUANT_LIB_DIR="${HOME}/.local/lib/turboquant"
 
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
+SETUP_MARKER_FILE="${HOME}/.config/qwen4-mac/.setup_done"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
 PROXY_PID_FILE="${HOME}/.config/qwen4-mac/proxy.pid"
 TUNNEL_PID_FILE="${HOME}/.config/qwen4-mac/tunnel.pid"
@@ -4708,6 +4709,7 @@ Usage:
   qwen4 status
   qwen4 bench
   qwen4 logs [server|gateway|tunnel]
+  qwen4 setup [--change]            # Launch interactive setup wizard (auto-runs on first launch after Homebrew/APT install)
   qwen4 upgrade [--check|--cli|--engine|--force]  # Auto-download & install latest CLI + TurboQuant+ release
   qwen4 version                   # Show launcher version
   qwen4 uninstall [--purge-models] [--reset-wired] [--all]
@@ -4733,9 +4735,108 @@ Config file: ${CONFIG_FILE}
 EOF
 }
 
+is_package_managed_install() {
+  case "${SELF_PATH:-}" in
+    */Cellar/qwen4/*|*/homebrew/bin/qwen4|/home/linuxbrew/*|/usr/bin/qwen4|/usr/lib/qwen4/*|/usr/libexec/qwen4/*)
+      return 0 ;;
+  esac
+  if [ -f /var/lib/dpkg/info/qwen4.list ] || [ -f /var/lib/dpkg/info/qwen4-mac.list ]; then
+    return 0
+  fi
+  return 1
+}
+
+find_local_installer() {
+  local self_dir
+  self_dir="$(dirname "${SELF_PATH:-$0}")"
+  local cand
+  for cand in \
+    "${self_dir}/install.sh" \
+    "${self_dir}/../libexec/qwen4-mac/install.sh" \
+    "${self_dir}/../share/qwen4-mac/install.sh" \
+    "${self_dir}/../share/qwen4/install.sh" \
+    "/opt/homebrew/share/qwen4-mac/install.sh" \
+    "/usr/local/share/qwen4-mac/install.sh" \
+    "/usr/share/qwen4-mac/install.sh" \
+    "/usr/share/qwen4/install.sh"; do
+    if [ -f "$cand" ]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_setup() {
+  local installer_path="" tmp_installer="" rc=0
+  if installer_path="$(find_local_installer 2>/dev/null)"; then
+    :
+  else
+    tmp_installer="$(mktemp "${TMPDIR:-/tmp}/qwen4-install.XXXXXX.sh")"
+    echo "Fetching qwen4-mac setup wizard from https://raw.githubusercontent.com/${QWEN4_GH_REPO}/main/install.sh ..."
+    if ! curl -fsSL "https://raw.githubusercontent.com/${QWEN4_GH_REPO}/main/install.sh" -o "$tmp_installer"; then
+      rm -f "$tmp_installer"
+      echo "Error: failed to download setup wizard. Check internet connectivity or run install.sh manually." >&2
+      return 1
+    fi
+    installer_path="$tmp_installer"
+  fi
+
+  local pkg_flag=0
+  is_package_managed_install && pkg_flag=1
+  if [ -t 0 ] || [ -e /dev/tty ]; then
+    QWEN4_MANAGED_BY_PKG="$pkg_flag" QWEN4_PKG_BIN="$SELF_PATH" QWEN4_SKIP_SETUP=1 bash "$installer_path" "$@" || rc=$?
+  else
+    QWEN4_MANAGED_BY_PKG="$pkg_flag" QWEN4_PKG_BIN="$SELF_PATH" QWEN4_SKIP_SETUP=1 NO_GUI=1 bash "$installer_path" "$@" || rc=$?
+  fi
+
+  [ -n "$tmp_installer" ] && rm -f "$tmp_installer"
+  if [ "$rc" -eq 0 ] && [ -f "$CONFIG_FILE" ]; then
+    mkdir -p "$(dirname "$SETUP_MARKER_FILE")"
+    touch "$SETUP_MARKER_FILE"
+  fi
+  return "$rc"
+}
+
+maybe_run_first_time_setup() {
+  [ "${QWEN4_SKIP_SETUP:-0}" = "1" ] && return 1
+  [ -f "$CONFIG_FILE" ] && return 1
+  [ -f "$SETUP_MARKER_FILE" ] && return 1
+  is_package_managed_install || return 1
+
+  local first_arg="${1:-}"
+  case "$first_arg" in
+    -h|--help|help|version|--version|-V|uninstall|_backend-exec|_gateway-run|setup|init)
+      return 1 ;;
+  esac
+
+  echo "==> First run detected (installed via Homebrew / Linux APT) — starting qwen4-mac setup wizard..."
+  echo "    (This runs once on first launch; future 'qwen4' commands will go straight to normal CLI.)"
+  echo ""
+  cmd_setup
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    exit "$rc"
+  fi
+  # Setup already configured and started qwen4 (unless NO_START=1).
+  # Exit cleanly for bare 'qwen4' or 'qwen4 start'; for other commands (e.g. status), reload config and continue.
+  if [ -z "$first_arg" ] || [ "$first_arg" = "start" ]; then
+    exit 0
+  fi
+  if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$CONFIG_FILE"
+    refresh_model_vars
+  fi
+  return 0
+}
+
+maybe_run_first_time_setup "$@" || true
+
 case "${1:-help}" in
   _backend-exec) shift; cmd_backend_exec "$@" ;;
   _gateway-run) shift; cmd_gateway_run "$@" ;;
+  setup|init) shift; cmd_setup "$@" ;;
   start) shift; cmd_start "$@" ;;
   model) shift; cmd_model "$@" ;;
   idle) shift; cmd_idle "${1:-status}" "${2:-}" ;;
