@@ -121,6 +121,7 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE + DSpark MTP；*推荐 M4 Pro/Max*）** | **`204,800` / `262,144`** | **10.78 GB（含 DSpark）/ 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`16.7–18.65 tok/s` 代码**（DSpark 58–66%，无 DSpark `12.4–12.8`） |
 | **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M`（TurboQuant+ b13494，`KV=turbo4/turbo3`，`-ngl 99`，无 MTP — 稠密模型受内存带宽限制）** | **`32,768`** | **~7.3 GB RSS** | **`116 tok/s` @ 短提示** | **`19.1 tok/s` 基准（tg128）/ 服务器实测 `15.5–16.5 tok/s`**（线程 2/3/4 无差异；稠密 9B 上限 ≈ 22 tok/s @ ~120 GB/s） |
 | **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` 于原版 llama.cpp 1.2.0（b13368），不用 TurboQuant（`-fa on`，默认 f16 KV）** | **`—`** | **~7.3 GB RSS** | **`202.9 tok/s` pp512** | **`19.2 tok/s` 基准（tg128）/ 服务器实测 `18.9 tok/s`** — 与 TurboQuant+ 完全相同：稠密 9B 的上限是内存带宽，而非引擎 |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` TurboQuant+ `31f0635` **稠密 KV 矩阵**（`-fa on`，`llama-bench -p 16384 -n 64`）** | **`16,384`** | **—** | **`146.5 tok/s`（`K=f16 V=turbo4`，较 f16 的 136.8 提升 7%）** — `turbo4 K` 会拖垮稠密 prefill（`K=turbo4 V=f16` 仅 46.5） | **`17.5 tok/s`（tg64）** — 所有 KV 组合下 decode 均在 f16（19.2）的 −9% 以内 |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
