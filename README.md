@@ -2,7 +2,7 @@
 
 **English** | [Türkçe](README.tr-TR.md) | [简体中文](README.zh-CN.md)
 
-Run **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + optional 190 MB **Heretic-v3 LoRA** for 5 ms live censored/uncensored switching, plus optional `qwen4-atomic` abliterated) and **Inkling-2-Mini-Uncensored** locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **160K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**37–39 tok/s @ 160K** with Heretic-v3 LoRA, **73–78% MTP**, **12.6–12.8 GB** RSS, and **100% exact 128K needle recall**; **<0.4s multi-turn prefill** via 5 min idle cache + `--cache-reuse 256`) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
+Run **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + optional 190 MB **Heretic-v3 LoRA** for 5 ms live censored/uncensored switching, plus optional `qwen4-atomic` abliterated), **Inkling-2-Mini-Uncensored**, and **Bilge-9B-Talimat** (Türkçe dense chat) locally on a **16 GB Apple Silicon Mac, Linux, or Windows** machine with a **160K–256K context window** out of the box via the default **TurboQuant+ (`turbo4/turbo3` KV)** engine (**37–39 tok/s @ 160K** with Heretic-v3 LoRA, **73–78% MTP**, **12.6–12.8 GB** RSS, and **100% exact 128K needle recall**; **<0.4s multi-turn prefill** via 5 min idle cache + `--cache-reuse 256`) — with a LAN-ready OpenAI `/v1` API, **on-demand auto-sleep (~7 GB idle RAM)**, and zero OOM.
 
 Live-measured on a base **Apple M4 Mac mini (10-core CPU / 10-core GPU / 16 GB unified memory)** using the prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) engine + Unsloth `UD-IQ2_XXS` dynamic quant + 190 MB Heretic-v3 LoRA (0/40 MoE experts & 0/30 MTP tensors touched), full 40-layer Metal offload (`-ngl 99` + hardware `fused top-k mask`), and SSD lazy-loading for the 20.5B Engram table.
 
@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# Or pass a model directly (qwen4 | inkling | both):
+# Or pass a model directly (qwen4 | inkling | bilge | both):
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
 ```
@@ -59,7 +59,7 @@ irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | ie
 .\install.ps1 -Change
 $env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# Or install directly (qwen4 | inkling | both):
+# Or install directly (qwen4 | inkling | bilge | both):
 $env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
@@ -80,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | `qwen4` *(default — censored + 190 MB Heretic-v3 LoRA)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B active) + 20.5B Engram + MTP (**37–39 tok/s @ 160K** w/ Heretic-v3 LoRA, **73–78% MTP**; 5 ms live `qwen4 censored` / `qwen4 uncensored on`) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
 | `qwen4-atomic` *(optional baked abliterated)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B active) baked abliterated (**33.9–41.1 tok/s @ 196K** w/o Repair LoRA; 25–29 tok/s on non-English chat w/ Repair LoRA) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(baked uncensored MoE — M4 Pro/Max recommended)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core + DSpark MTP, baked uncensored, 0.64 GB vision; **M4 Pro / M4 Max recommended** for 35–40+ tok/s; ~12–19 tok/s on base M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `bilge` *(Türkçe dense chat — TÜBİTAK Bilge-9B-base türevi, 3. parti)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B dense Qwen3-arch (36 layers, 144K vocab, ChatML; SFT+DPO+GRPO, `/think` reasoning, tool calling; **~16 tok/s** on M4 — dense bandwidth-bound). Bilge Community License: "Built with Bilge — https://bilge.gov.tr/license" attribution required | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
 
 Switch models anytime after installation without re-running the installer:
 
@@ -90,6 +91,7 @@ qwen4 censored                               # 5ms live switch back to standard 
 qwen4 model use qwen4-atomic                 # Optional: baked abliterated AtomicChat AD-IQ2_XXS (196K)
 qwen4 model use inkling                      # Download (if needed) & switch to Inkling-2-Mini-Uncensored (8.67 GB on 16GB)
 qwen4 model use inkling --vision             # Also download & enable lightweight 0.64 GB vision projector (mmproj)
+qwen4 model use bilge                        # Download (if needed) & switch to Bilge-9B-Talimat Türkçe chat (5.53 GB on 16GB)
 qwen4 model use qwen4                        # Switch back to default Qwen4-35B-A3B (Unsloth)
 ```
 
@@ -127,6 +129,8 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` Censored (`KV=turbo4/turbo3`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Optional `qwen4-atomic` (`AD-IQ2_XXS`, `KV=turbo4/turbo3`)** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`** (`215.6` @ 131.8K needle) | **`33.9–41.1 tok/s`** *(no LoRA; `25–29` w/ Repair LoRA on TR chat)* |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE + DSpark MTP; *M4 Pro/Max recommended*)** | **`204,800` / `262,144`** | **10.78 GB (w/ DSpark) / 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`16.7–18.65 tok/s` code** (DSpark 58–66%, `12.4–12.8` w/o DSpark) |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` (TurboQuant+ b13494, `KV=turbo4/turbo3`, `-ngl 99`, no MTP — dense bandwidth-bound)** | **`32,768`** | **~7.3 GB RSS** | **`116 tok/s` @ short prompt** | **`19.1 tok/s` bench (tg128) / `15.5–16.5 tok/s` server** (thread 2/3/4 invariant; dense 9B ceiling ≈ 22 tok/s at ~120 GB/s) |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` on **stock llama.cpp 1.2.0 (b13368)**, no TurboQuant (`-fa on`, default f16 KV)** | **`—`** | **~7.3 GB RSS** | **`202.9 tok/s` pp512** | **`19.2 tok/s` bench (tg128) / `18.9 tok/s` server** — identical to TurboQuant+ for Bilge: the dense-9B ceiling is memory bandwidth, not the engine |
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 

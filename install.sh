@@ -36,6 +36,8 @@ QWEN4_REPAIR_LORA_NAME="Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
 QWEN4_REPAIR_LORA_REL="${QWEN4_ATOMIC_HF_REPO}/resolve/main/${QWEN4_REPAIR_LORA_NAME}"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
+BILGE_HF_REPO="DenizDius/Bilge-9B-Talimat-GGUF"
+BILGE_TOKENIZER_KIND="compat"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 INSTALLER_PREF_FILE="${HOME}/.config/qwen4-mac/installer.env"
 
@@ -50,8 +52,9 @@ normalize_model() {
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-standard|qwen4-censored|qwen4-atomic|qwen4-uncensored|qwen4-35b-a3b-uncensored|"") echo "qwen4" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
+    bilge|bilge-9b|bilge-talimat|bilge-9b-talimat) echo "bilge" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, qwen4-atomic, inkling, both" ;;
+    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, qwen4-atomic, inkling, bilge, both" ;;
   esac
 }
 
@@ -254,6 +257,12 @@ else
   _INK_Q="AD-IQ2_M"; _INK_SZ="8.67 GB"
 fi
 
+if [ "$TIER_GB" -ge 32 ]; then
+  _BILGE_Q="Q6_K"; _BILGE_SZ="7.42 GB"
+else
+  _BILGE_Q="Q4_K_M"; _BILGE_SZ="5.53 GB"
+fi
+
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
 Choose what you want to install:"
@@ -261,11 +270,12 @@ Choose what you want to install:"
   local opt2="2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA (${_Q4_Q} + 190 MB LoRA, 5ms censored toggle, ~37-39 tok/s @ 160K)"
   local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   local opt4="4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  local opt5="5) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
-  local opt6="6) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
+  local opt5="5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~16 tok/s)"
+  local opt6="6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  local opt7="7) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
 
   local sel
-  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" 2>/dev/null || echo "__GUI_ERR__")"
+  sel="$(gui_choose "qwen4-mac Installer" "$prompt" "Install" "$opt1" "$opt2" "$opt3" "$opt4" "$opt5" "$opt6" "$opt7" 2>/dev/null || echo "__GUI_ERR__")"
   if [ "$sel" = "__GUI_ERR__" ] || [ -z "$sel" ]; then
     return 1
   fi
@@ -279,15 +289,30 @@ Choose what you want to install:"
     "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off" ;;
     "3)"*) MODEL="inkling"; VISION="off" ;;
     "4)"*) MODEL="inkling"; VISION="on" ;;
-    "5)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
-    "6)"*)
+    "5)"*) MODEL="bilge" ;;
+    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
+    "7)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
         "Qwen4-35B-A3B (Unsloth — censored + optional 190 MB Heretic-v3 LoRA, 37-46 tok/s)" \
         "Qwen4-35B-A3B AtomicChat (optional baked abliterated AD-IQ2_XXS, 196K ctx)" \
-        "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)")"
+        "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)" \
+        "Bilge-9B-Talimat (TÜBİTAK Bilge-9B-base türevi, Türkçe dense chat, 5.53 GB)")"
       [ "$m_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
       case "$m_sel" in
+        Bilge*)
+          MODEL="bilge"
+          q_sel="$(gui_choose "qwen4-mac Installer — Step 2/2" "Choose Bilge quantization for ${MEM_GB} GB RAM (recommended: ${_BILGE_Q}):" "Install" \
+            "IQ4_XS (5.00 GB)" \
+            "Q4_K_S (5.27 GB)" \
+            "Q4_K_M (5.53 GB — recommended)" \
+            "Q5_K_S (6.29 GB)" \
+            "Q5_K_M (6.44 GB)" \
+            "Q6_K (7.42 GB)" \
+            "Q8_0 (9.60 GB)")"
+          [ "$q_sel" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+          QUANT="${q_sel%% *}"
+          ;;
         Inkling*)
           MODEL="inkling"
           q_sel="$(gui_choose "qwen4-mac Installer — Step 2/3" "Choose quantization for ${MEM_GB} GB RAM (recommended: ${_INK_Q}):" "Next" \
@@ -349,8 +374,9 @@ run_tui_picker() {
   echo "  2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA (${_Q4_Q} + 190 MB LoRA, 5ms censored toggle, ~37-39 tok/s @ 160K)"
   echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   echo "  4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  echo "  5) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
-  printf "Select [1-5] (default 1, q to cancel): "
+  echo "  5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~16 tok/s)"
+  echo "  6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
+  printf "Select [1-6] (default 1, q to cancel): "
   local _choice=""
   read -r _choice </dev/tty || _choice="1"
   case "${_choice:-1}" in
@@ -358,7 +384,8 @@ run_tui_picker() {
     2) MODEL="qwen4"; UNCENSORED="on" ;;
     3|inkling|inkling2) MODEL="inkling"; VISION="off" ;;
     4) MODEL="inkling"; VISION="on" ;;
-    5|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
+    5|bilge|bilge-9b) MODEL="bilge" ;;
+    6|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
     *) MODEL="qwen4" ;;
   esac
 }
@@ -458,7 +485,17 @@ PLIST
 fi
 
 # 3. Pick optimal defaults by model & memory/VRAM tier
-if [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "bilge" ]; then
+  HF_REPO="$BILGE_HF_REPO"
+  MODEL_DISPLAY="Bilge-9B-Talimat"
+  if [ -z "${QUANT:-}" ]; then
+    QUANT="$_BILGE_Q"
+  fi
+  case "$QUANT" in
+    IQ4_XS|Q4_K_S|Q4_K_M|Q5_K_S|Q5_K_M|Q6_K|Q8_0) ;;
+    *) die "Unsupported QUANT '${QUANT}' for bilge. Valid: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0" ;;
+  esac
+elif [ "$MODEL" = "inkling" ]; then
   HF_REPO="$INKLING_HF_REPO"
   MODEL_DISPLAY="Inkling-2-Mini-Uncensored"
   if [ -z "${QUANT:-}" ]; then
@@ -595,7 +632,19 @@ if [ "$AUTH" != "off" ] && [ "$AUTH" != "0" ]; then
   fi
 fi
 
-if [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "bilge" ]; then
+  MTP="off"
+  MTP_MAX="0"
+  SPEC_TYPE="draft-mtp"
+  LAZY_MODE="on"
+  UNCENSORED="off"
+  ALIAS="${ALIAS:-bilge-9b}"
+  MODEL_DIR="${MODEL_DIR:-${HOME}/models/Bilge-9B-Talimat-${BILGE_TOKENIZER_KIND}-${QUANT}}"
+  MODEL_FILE_NAME="Bilge-9B-Talimat-${BILGE_TOKENIZER_KIND}-${QUANT}.gguf"
+  MODEL_FILE_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
+  DSPARK_FILE=""
+  ok "Selected model: ${MODEL_DISPLAY} (${QUANT}) | -ngl ${NGL} | -c ${CONTEXT} | -np ${SLOTS} | MTP off | uncensored=off | host ${HOST}"
+elif [ "$MODEL" = "inkling" ]; then
   MTP="on"
   MTP_MAX="3"
   SPEC_TYPE="draft-dspark"
@@ -637,7 +686,24 @@ free_disk_gb() {
   df -Pk "${HOME}" | awk 'NR==2 {print int($4 / 1048576)}'
 }
 
-if [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "bilge" ]; then
+  case "$QUANT" in
+    IQ4_XS) NEED_GB=7 ;;
+    Q4_K_S) NEED_GB=8 ;;
+    Q4_K_M) NEED_GB=8 ;;
+    Q5_K_S|Q5_K_M) NEED_GB=9 ;;
+    Q6_K) NEED_GB=10 ;;
+    Q8_0) NEED_GB=13 ;;
+    *) NEED_GB=9 ;;
+  esac
+  if [ ! -f "$MODEL_FILE_PATH" ]; then
+    FREE_GB="$(free_disk_gb)"
+    if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then
+      die "Not enough free disk space (${FREE_GB} GB free). At least ${NEED_GB} GB is needed for ${MODEL_DISPLAY} ${QUANT}."
+    fi
+    ok "Disk space ok (${FREE_GB} GB available, need ~${NEED_GB} GB)"
+  fi
+elif [ "$MODEL" = "inkling" ]; then
   case "$QUANT" in
     AD-IQ2_M) NEED_GB=10 ;;
     AD-IQ2_XXS) NEED_GB=12 ;;
@@ -922,7 +988,15 @@ download_resumable() {
 }
 
 mkdir -p "$MODEL_DIR"
-if [ "$MODEL" = "inkling" ]; then
+if [ "$MODEL" = "bilge" ]; then
+  HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
+  URL_MODEL="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}"
+  say "Downloading ${MODEL_DISPLAY} (${QUANT}, compat tokenizer) from ${HF_ENDPOINT} (resumable)..."
+  echo "  Destination: ${MODEL_FILE_PATH}"
+  download_resumable "$URL_MODEL" "$MODEL_FILE_PATH" 0 \
+    || die "Download interrupted. Re-run the exact same command to resume from where it stopped."
+  ok "Model ready: $(du -h "$MODEL_FILE_PATH" | cut -f1)"
+elif [ "$MODEL" = "inkling" ]; then
   HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
   URL_MODEL="${HF_ENDPOINT}/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}"
   say "Downloading ${MODEL_DISPLAY} ${QUANT} from ${HF_ENDPOINT} (resumable)..."
@@ -981,7 +1055,19 @@ fi
 
 # 6b. If user chose "Both Fast MoEs", also download the companion fast MoE model (Inkling-2-Mini <-> Qwen4)
 if [ "$INSTALL_BOTH" -eq 1 ]; then
-  if [ "$MODEL" = "qwen4" ]; then
+  if [ "$MODEL" = "bilge" ]; then
+    _BOTH_INK_Q="${QUANT_INKLING:-$_INK_Q}"
+    _BOTH_INK_DIR="${HOME}/models/Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}"
+    _BOTH_INK_NAME="Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}.gguf"
+    _BOTH_INK_PATH="${_BOTH_INK_DIR}/${_BOTH_INK_NAME}"
+    mkdir -p "$_BOTH_INK_DIR"
+    say "Downloading companion model Inkling-2-Mini-Uncensored (${_BOTH_INK_Q}) from ${HF_ENDPOINT}..."
+    download_resumable "${HF_ENDPOINT}/${INKLING_HF_REPO}/resolve/main/${_BOTH_INK_NAME}" "$_BOTH_INK_PATH" 0 \
+      || die "Companion model download interrupted. Re-run to resume."
+    download_resumable "${HF_ENDPOINT}/${INKLING_HF_REPO}/resolve/main/${INKLING_DSPARK_NAME}" "${_BOTH_INK_DIR}/${INKLING_DSPARK_NAME}" 0 \
+      || warn "Companion DSpark MTP draft download skipped."
+    ok "Companion model ready: $(du -h "$_BOTH_INK_PATH" | cut -f1)"
+  elif [ "$MODEL" = "qwen4" ]; then
     _BOTH_INK_Q="${QUANT_INKLING:-$_INK_Q}"
     _BOTH_INK_DIR="${HOME}/models/Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}"
     _BOTH_INK_NAME="Inkling-2-Mini-Uncensored-${_BOTH_INK_Q}.gguf"

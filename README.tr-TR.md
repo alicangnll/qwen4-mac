@@ -2,11 +2,11 @@
 
 [English](README.md) | **Türkçe** | [简体中文](README.zh-CN.md)
 
-**16 GB Apple Silicon Mac, Linux veya Windows** bilgisayarında **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + tek modelde 5 ms canlı sansürlü/sansürsüz geçiş için isteğe bağlı 190 MB **Heretic-v3 LoRA**, ayrıca opsiyonel `qwen4-atomic`) ve **Inkling-2-Mini-Uncensored** modellerini yerel olarak çalıştırın. Varsayılan **TurboQuant+ (`turbo4/turbo3` KV)** motoru sayesinde kutudan çıktığı gibi **160K–256K context penceresi** (**Heretic-v3 LoRA açıkken 160K'da 37.2–38.9 tok/s**, **%73–78 MTP**, **12.6–12.8 GB** RSS, **128K'da %100 birebir needle recall**; 5 dk idle cache + `--cache-reuse 256` ile **<0.4 sn çok turlu prefill**), LAN'a hazır OpenAI `/v1` API, **talebe bağlı uyku (~7 GB boşta RAM)** ve sıfır OOM.
+**16 GB Apple Silicon Mac, Linux veya Windows** bilgisayarında **Qwen4-35B-A3B** (Unsloth `UD-IQ2_XXS` + tek modelde 5 ms canlı sansürlü/sansürsüz geçiş için isteğe bağlı 190 MB **Heretic-v3 LoRA**, ayrıca opsiyonel `qwen4-atomic`), **Inkling-2-Mini-Uncensored** ve **Bilge-9B-Talimat** (Türkçe dense chat) modellerini yerel olarak çalıştırın. Varsayılan **TurboQuant+ (`turbo4/turbo3` KV)** motoru sayesinde kutudan çıktığı gibi **160K–256K context penceresi** (**Heretic-v3 LoRA açıkken 160K'da 37.2–38.9 tok/s**, **%73–78 MTP**, **12.6–12.8 GB** RSS, **128K'da %100 birebir needle recall**; 5 dk idle cache + `--cache-reuse 256` ile **<0.4 sn çok turlu prefill**), LAN'a hazır OpenAI `/v1` API, **talebe bağlı uyku (~7 GB boşta RAM)** ve sıfır OOM.
 
 Tüm veriler temel **Apple M4 Mac mini (10 çekirdek CPU / 10 çekirdek GPU / 16 GB birleşik bellek)** üzerinde hazır derlenmiş [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) (`llama.cpp` `b13494`) motoru + Unsloth `UD-IQ2_XXS` + 190 MB Heretic-v3 LoRA (`0/40` MoE expert ve `0/30` MTP tensörüne dokunulmadan), tam 40 katman Metal GPU yüklemesi (`-ngl 99` + donanımsal `fused top-k mask`) ve 20.5B Engram tablosunun NVMe SSD'den tembel yüklenmesiyle canlı ölçülmüştür.
 
-![Apple M4 16GB Canlı Ölçüm Grafiği](assets/benchmark-en.png)
+![Apple M4 16GB Canlı Ölçüm Grafiği](assets/benchmark-tr.png)
 
 ## Tek Komutla Kurulum & Başlatma (macOS, Linux & Windows)
 
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# Veya modeli doğrudan belirtin (qwen4 | qwen4-atomic | inkling | both):
+# Veya modeli doğrudan belirtin (qwen4 | qwen4-atomic | inkling | bilge | both):
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
 ```
@@ -71,6 +71,7 @@ $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/ma
 | `qwen4` *(varsayılan — sansürlü + 190 MB Heretic-v3 LoRA)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE (3B aktif) + 20.5B Engram + MTP (Heretic-v3 ile **160K'da 37–39 tok/s**, **%73–78 MTP**; 5 ms canlı `qwen4 censored` / `qwen4 uncensored on`) | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
 | `qwen4-atomic` *(isteğe bağlı gömülü abliterated)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B aktif) gömülü sansürsüz (Repair LoRA'sız **196K'da 33.9–41.1 tok/s**) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(gömülü sansürsüz MoE — M4 Pro/Max önerilir)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B aktif, döngülü çekirdek + DSpark MTP, 0.64 GB Vision; 35–40+ tok/s için **M4 Pro / M4 Max önerilir**; temel M4 16GB'ta ~12–19 tok/s) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `bilge` *(Türkçe dense chat — TÜBİTAK Bilge-9B-base türevi, 3. parti)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B dense Qwen3-mimari (36 katman, 144K vocab, ChatML; SFT+DPO+GRPO, `/think` akıl yürütme, tool calling; M4'te **~16 tok/s** — dense, bant genişliğine bağlı). Bilge Community License: "Built with Bilge — https://bilge.gov.tr/license" atfı zorunludur | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
 
 Kurulum sonrası modelleri yeniden kurmadan tek komutla değiştirebilirsiniz:
 
@@ -81,6 +82,7 @@ qwen4 censored                               # 5 ms canlı standart sansürlü Q
 qwen4 model use qwen4-atomic                 # İsteğe bağlı: AtomicChat abliterated AD-IQ2_XXS (196K)
 qwen4 model use inkling                      # Inkling-2-Mini-Uncensored'a geç (16GB'ta 8.67 GB)
 qwen4 model use inkling --vision             # 0.64 GB Vision (görsel) projektörüyle birlikte aç
+qwen4 model use bilge                        # Bilge-9B-Talimat Türkçe chat'e geç (16GB'ta 5.53 GB)
 qwen4 model use qwen4                        # Varsayılan Unsloth Qwen4-35B-A3B'ye dön
 ```
 
@@ -101,6 +103,8 @@ macOS, 16 GB Mac'lerde Metal wired bellek limitini varsayılan olarak **~11.84 G
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth Sansürlü (`KV=turbo4/turbo3`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP %74.6) |
 | **Apple M4 (16 GB) — Opsiyonel `qwen4-atomic` (`AD-IQ2_XXS`, `KV=turbo4/turbo3`)** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`** (`215.6` @ 131.8K needle) | **`33.9–41.1 tok/s`** *(LoRA'sız; TR sohbette Repair LoRA ile `25–29`)* |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` + DSpark MTP (*M4 Pro/Max önerilir*)** | **`204,800` / `262,144`** | **10.78 GB** | **`84.6 tok/s` @ 15.3K** | **`16.7–18.65 tok/s`** (DSpark %58–66) |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` (TurboQuant+ b13494, `KV=turbo4/turbo3`, `-ngl 99`, MTP yok — dense, bant genişliğine bağlı)** | **`32,768`** | **~7.3 GB RSS** | **`116 tok/s` @ kısa prompt** | **`19.1 tok/s` bench (tg128) / `15.5–16.5 tok/s` server** (thread 2/3/4 değişmez; dense 9B tavanı ≈ 22 tok/s @ ~120 GB/s) |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` stok llama.cpp 1.2.0 (b13368) ile, TurboQuant'suz (`-fa on`, varsayılan f16 KV)** | **`—`** | **~7.3 GB RSS** | **`202.9 tok/s` pp512** | **`19.2 tok/s` bench (tg128) / `18.9 tok/s` server** — Bilge'de TurboQuant+ ile birebir aynı: dense 9B tavanı bellek bant genişliği, motor değil |
 | **Apple M4 (16 GB) — LLMTuning CPU sayfalama (`-ngl 0`, `--turbo-async`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **İş İstasyonu (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP 4`)** | **`262,144` / `131,072`** | **Engram RAM'de** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 

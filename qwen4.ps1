@@ -32,6 +32,8 @@ $Qwen4RepairLoraName = "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
 $Qwen4RepairLoraRel  = "$Qwen4AtomicRepo/resolve/main/$Qwen4RepairLoraName"
 $InklingRepo         = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 $InklingDsparkName   = "dspark-Inkling-2-Mini-Q8_0.gguf"
+$BilgeRepo           = "DenizDius/Bilge-9B-Talimat-GGUF"
+$BilgeTokenizerKind  = "compat"
 
 function Load-Config {
   $cfg = @{
@@ -57,7 +59,11 @@ function Load-Config {
   }
   if (-not $cfg.KV_TYPE_K) { $cfg.KV_TYPE_K = $cfg.KV_TYPE }
   if (-not $cfg.KV_TYPE_V) { $cfg.KV_TYPE_V = $cfg.KV_TYPE }
-  if ($cfg.MODEL -eq "inkling") {
+  if ($cfg.MODEL -eq "bilge") {
+    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Bilge-9B-Talimat-$BilgeTokenizerKind-$($cfg.QUANT)" }
+    if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Bilge-9B-Talimat-$BilgeTokenizerKind-$($cfg.QUANT).gguf" }
+    if (-not $cfg.ALIAS) { $cfg.ALIAS = "bilge-9b" }
+  } elseif ($cfg.MODEL -eq "inkling") {
     if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$($cfg.QUANT)" }
     if (-not $cfg.MODEL_FILE) { $cfg.MODEL_FILE = Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf" }
     if (-not $cfg.ALIAS) { $cfg.ALIAS = "inkling-2-mini-uncensored" }
@@ -92,6 +98,9 @@ function Set-ConfigKv([string]$Key, [string]$Val) {
 
 function Get-ModelPath($cfg) {
   if ($cfg.MODEL_FILE) { return $cfg.MODEL_FILE }
+  if ($cfg.MODEL -eq "bilge") {
+    return (Join-Path $cfg.MODEL_DIR "Bilge-9B-Talimat-$BilgeTokenizerKind-$($cfg.QUANT).gguf")
+  }
   if ($cfg.MODEL -eq "inkling") {
     return (Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf")
   }
@@ -392,7 +401,7 @@ function Cmd-Model($subArgs) {
   switch ($sub) {
     { $_ -in @("list", "ls", "status") } {
       $isAtom = ($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*")
-      $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
+      $display = if ($cfg.MODEL -eq "bilge") { "Bilge-9B-Talimat" } elseif ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
       Write-Host "Active model: $($cfg.MODEL) ($display)"
       Write-Host "  Quant:      $($cfg.QUANT)"
       Write-Host "  Alias:      $($cfg.ALIAS)"
@@ -403,13 +412,14 @@ function Cmd-Model($subArgs) {
       Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo — censored + 190 MB Heretic-v3 LoRA)"
       Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo — optional baked abliterated AD-IQ2_XXS)"
       Write-Host "  inkling            Inkling-2-Mini-Uncensored ($InklingRepo)"
+      Write-Host "  bilge              Bilge-9B-Talimat ($BilgeRepo — Türkçe dense chat, 'Built with Bilge' attribution required)"
       Write-Host ""
-      Write-Host "Switch: qwen4 model use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]"
+      Write-Host "Switch: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
-      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-atomic, inkling)" }
+      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^bilge") { "bilge" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-atomic, inkling, bilge)" }
       $targetQ = ""; $wantVision = $false; $wantAtomic = ($rawM -match "atomic|uncensored")
       for ($i = 2; $i -lt $subArgs.Count; $i++) {
         if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
@@ -421,7 +431,32 @@ function Cmd-Model($subArgs) {
         if ($targetQ -like "AD-*" -or $targetQ -eq "Q8_0") { $wantAtomic = $true }
       }
       $ramGb = Get-TotalRamGb
-      if ($targetM -eq "inkling") {
+      if ($targetM -eq "bilge") {
+        if (-not $targetQ) { $targetQ = if ($ramGb -ge 32) { "Q6_K" } else { "Q4_K_M" } }
+        if ($targetQ -notin @("IQ4_XS", "Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M", "Q6_K", "Q8_0")) { throw "Unsupported QUANT '$targetQ' for Bilge-9B-Talimat. Valid: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0" }
+        $newDir = Join-Path $ModelsRoot "Bilge-9B-Talimat-$BilgeTokenizerKind-$targetQ"
+        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        $fn = "Bilge-9B-Talimat-$BilgeTokenizerKind-$targetQ.gguf"
+        $fp = Join-Path $newDir $fn
+        $hf = Select-FastestHfEndpoint "$BilgeRepo/resolve/main/$fn"
+        Write-Host "Ensuring $fn from $hf..."
+        Invoke-FastDownload "$hf/$BilgeRepo/resolve/main/$fn" $fp
+        Set-ConfigKv "MODEL" "bilge"
+        Set-ConfigKv "QUANT" $targetQ
+        Set-ConfigKv "MODEL_DIR" $newDir
+        Set-ConfigKv "MODEL_FILE" $fp
+        Set-ConfigKv "MMPROJ_FILE" ""
+        Set-ConfigKv "DSPARK_FILE" ""
+        Set-ConfigKv "ALIAS" "bilge-9b"
+        Set-ConfigKv "MTP" "off"
+        Set-ConfigKv "MTP_MAX" "0"
+        Set-ConfigKv "LAZY_MODE" "on"
+        Set-ConfigKv "UNCENSORED" "off"
+        if ($ramGb -lt 24) {
+          Set-ConfigKv "BATCH_SIZE" "1024"
+          Set-ConfigKv "UBATCH_SIZE" "256"
+        }
+      } elseif ($targetM -eq "inkling") {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" } }
         $newDir = Join-Path $ModelsRoot "Inkling-2-Mini-Uncensored-$targetQ"
         New-Item -ItemType Directory -Force -Path $newDir | Out-Null
@@ -1122,7 +1157,7 @@ Usage:
   qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]
   qwen4 stop
   qwen4 status
-  qwen4 model [list | use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision]]
+  qwen4 model [list | use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]]
   qwen4 engine [status|default|turboquant [--update]|<path>]  # Switch llama-server engine (auto-downloads TurboQuant+ release)
   qwen4 context [status|<N>|64k|128k|160k|196k|256k|1m]       # Show or change context window (+ sync Pi)
   qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0]     # Show or change KV cache quantization

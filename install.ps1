@@ -30,6 +30,8 @@ $Qwen4RepairLoraName = "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
 $Qwen4RepairLoraRel  = "$Qwen4AtomicRepo/resolve/main/$Qwen4RepairLoraName"
 $InklingRepo         = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 $InklingDspark       = "dspark-Inkling-2-Mini-Q8_0.gguf"
+$BilgeRepo           = "DenizDius/Bilge-9B-Talimat-GGUF"
+$BilgeTokenizerKind  = "compat"
 
 $AppRoot       = Join-Path $env:LOCALAPPDATA "qwen4-mac"
 $BinDir        = Join-Path $AppRoot "bin"
@@ -49,8 +51,9 @@ function Normalize-Model([string]$raw) {
   switch ($r) {
     { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-standard", "qwen4-censored", "qwen4-atomic", "qwen4-uncensored", "qwen4-35b-a3b-uncensored") } { return "qwen4" }
     { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
+    { $_ -in @("bilge", "bilge-9b", "bilge-talimat", "bilge-9b-talimat") } { return "bilge" }
     { $_ -in @("both", "all") } { return "both" }
-    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, inkling, both" }
+    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, inkling, bilge, both" }
   }
 }
 
@@ -109,7 +112,9 @@ $Q4AutoSz  = if ($TierGb -ge 32) { "~31 GB" } elseif ($TierGb -ge 24) { "~26 GB"
 $Q4UAutoQ  = if ($TierGb -ge 36) { "AD-IQ4_XS" } elseif ($TierGb -ge 32) { "AD-IQ3_S" } elseif ($TierGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" }
 $Q4UAutoSz = if ($TierGb -ge 36) { "~35.4 GB" } elseif ($TierGb -ge 32) { "~31.1 GB" } elseif ($TierGb -ge 24) { "~24.2 GB" } else { "~23.1 GB" }
 $InkAutoQ  = if ($TierGb -ge 48) { "AD-Q6_K" } elseif ($TierGb -ge 32) { "AD-Q5_K" } elseif ($TierGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" }
+$BilgeAutoQ = if ($TierGb -ge 32) { "Q6_K" } else { "Q4_K_M" }
 $InkAutoSz = if ($TierGb -ge 48) { "23.9 GB" } elseif ($TierGb -ge 32) { "19.2 GB" } elseif ($TierGb -ge 24) { "15.1 GB" } else { "8.67 GB" }
+$BilgeAutoSz = if ($TierGb -ge 32) { "7.42 GB" } else { "5.53 GB" }
 
 # 2. Remembered installer choice or graphical Windows Forms picker
 $ModelRaw = if ($Both.IsPresent) { "both" } elseif ($Model) { $Model } elseif ($env:MODEL) { $env:MODEL } else { "" }
@@ -217,8 +222,9 @@ if (-not $SkipGui) {
     "2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA ($Q4AutoQ + 190 MB LoRA, 5ms censored toggle, 160K ctx)",
     "3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 256K ctx)",
     "4) Inkling-2-Mini-Uncensored + Vision ($InkAutoQ + 0.64 GB mmproj)",
-    "5) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (install both)",
-    "6) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
+    "5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, $BilgeAutoQ, $BilgeAutoSz)",
+    "6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (install both)",
+    "7) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
   )
 
   Say "Opening graphical model selector..."
@@ -234,7 +240,8 @@ if (-not $SkipGui) {
       "2" { $ModelRaw = "qwen4"; $Uncensored = "on" }
       "3" { $ModelRaw = "inkling"; $Vision = "off" }
       "4" { $ModelRaw = "inkling"; $Vision = "on" }
-      "5" { $ModelRaw = "both"; $Uncensored = "on" }
+      "5" { $ModelRaw = "bilge" }
+      "6" { $ModelRaw = "both"; $Uncensored = "on" }
       default { $ModelRaw = "qwen4" }
     }
   } elseif ($picked -eq "__CANCELLED__") {
@@ -246,15 +253,31 @@ if (-not $SkipGui) {
       "2)*" { $ModelRaw = "qwen4"; $Uncensored = "on"; $Vision = "off" }
       "3)*" { $ModelRaw = "inkling"; $Vision = "off" }
       "4)*" { $ModelRaw = "inkling"; $Vision = "on" }
-      "5)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
-      "6)*" {
+      "5)*" { $ModelRaw = "bilge" }
+      "6)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
+      "7)*" {
         $mPick = Show-WinFormsPicker "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" @(
           "Qwen4-35B-A3B (Unsloth — censored + optional 190 MB Heretic-v3 LoRA)",
           "Qwen4-35B-A3B AtomicChat (optional baked abliterated AD-IQ2_XXS, 196K ctx)",
-          "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)"
+          "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)",
+          "Bilge-9B-Talimat (TÜBİTAK Bilge-9B-base türevi, Türkçe dense chat, 5.53 GB)"
         )
         if ($mPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-        if ($mPick -like "Inkling*") {
+        if ($mPick -like "Bilge*") {
+          $ModelRaw = "bilge"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/2" "Choose Bilge quantization (recommended: $BilgeAutoQ):" "Install" @(
+            "IQ4_XS (5.00 GB)",
+            "Q4_K_S (5.27 GB)",
+            "Q4_K_M (5.53 GB — recommended)",
+            "Q5_K_S (6.29 GB)",
+            "Q5_K_M (6.44 GB)",
+            "Q6_K (7.42 GB)",
+            "Q8_0 (9.60 GB)"
+          )
+          if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+          $Quant = ($qPick -split " ")[0]
+        }
+        elseif ($mPick -like "Inkling*") {
           $ModelRaw = "inkling"
           $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose quantization (recommended: $InkAutoQ):" "Next" @(
             "AD-IQ2_M (8.67 GB — 16 GB recommended)",
@@ -339,7 +362,28 @@ if ($AuthMode -ne "off" -and $AuthMode -ne "0") {
   }
 }
 
-if ($ModelId -eq "inkling") {
+if ($ModelId -eq "bilge") {
+  $ModelDisplay = "Bilge-9B-Talimat"
+  $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $BilgeAutoQ }
+  $ValidBilge = @("IQ4_XS","Q4_K_S","Q4_K_M","Q5_K_S","Q5_K_M","Q6_K","Q8_0")
+  if ($ValidBilge -notcontains $QuantFinal) { Die "Unsupported QUANT '$QuantFinal' for bilge." }
+  $ModelDir   = if ($env:MODEL_DIR) { $env:MODEL_DIR } else { Join-Path $ModelsRoot "Bilge-9B-Talimat-$BilgeTokenizerKind-$QuantFinal" }
+  $ModelFname = "Bilge-9B-Talimat-$BilgeTokenizerKind-$QuantFinal.gguf"
+  $ModelFile  = Join-Path $ModelDir $ModelFname
+  $Alias      = if ($env:ALIAS) { $env:ALIAS } else { "bilge-9b" }
+  $Mtp        = "off"
+  $MtpMax     = "0"
+  $LazyMode   = "on"
+  $Uncensored = "off"
+  $MmprojFile = ""
+  $DsparkFile = ""
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
+  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
+  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
+  $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
+  $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
+  $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } else { $KvType }
+} elseif ($ModelId -eq "inkling") {
   $ModelDisplay = "Inkling-2-Mini-Uncensored"
   $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $InkAutoQ }
   $ValidInk = @("AD-IQ2_M","AD-IQ2_XXS","AD-IQ2_S","AD-IQ3_XXS","AD-IQ3_S","AD-IQ4_XS","AD-Q4_K","AD-Q5_K","AD-Q6_K","Q8_0")
@@ -500,7 +544,11 @@ if ($ModelId -eq "inkling") {
   $HfEndpoint = Select-FastestHfEndpoint "$Qwen4Repo/resolve/main/$QuantFinal/Qwen4-35B-A3B-$QuantFinal-00001-of-00002.gguf"
 }
 
-if ($ModelId -eq "inkling") {
+if ($ModelId -eq "bilge") {
+  Say "Downloading $ModelDisplay $QuantFinal (compat tokenizer, resumable)..."
+  Invoke-ResumableDownload "$HfEndpoint/$BilgeRepo/resolve/main/$ModelFname" $ModelFile
+  Ok "Model ready: $ModelFile"
+} elseif ($ModelId -eq "inkling") {
   $repoUse = $InklingRepo
   Say "Downloading $ModelDisplay $QuantFinal (resumable)..."
   Invoke-ResumableDownload "$HfEndpoint/$repoUse/resolve/main/$ModelFname" $ModelFile

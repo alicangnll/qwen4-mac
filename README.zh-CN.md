@@ -2,7 +2,7 @@
 
 [English](README.md) | [Türkçe](README.tr-TR.md) | **简体中文**
 
-一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（Unsloth `UD-IQ2_XXS` + 可选 190 MB **Heretic-v3 LoRA**，单模型 5ms 在线切换审查/无审查，另可选 `qwen4-atomic`）与 **Inkling-2-Mini-Uncensored**：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **160K–256K 上下文窗口**（Heretic-v3 开启 **160K 实测 37.2–38.9 tok/s**、**73–78% MTP**、仅占 **12.6–12.8 GB** RSS，**128K 大海捞针 100% 召回**；5 分钟空闲缓存 + `--cache-reuse 256` 让多轮对话续写 Prefill 降至 **<0.4 秒**）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
+一条命令在 **16 GB Apple Silicon Mac、Linux 或 Windows** 上本地运行 **Qwen4-35B-A3B**（Unsloth `UD-IQ2_XXS` + 可选 190 MB **Heretic-v3 LoRA**，单模型 5ms 在线切换审查/无审查，另可选 `qwen4-atomic`）、**Inkling-2-Mini-Uncensored** 与 **Bilge-9B-Talimat**（土耳其语稠密聊天模型）：默认内置 **TurboQuant+（`turbo4/turbo3` KV）** 引擎，开箱即享 **160K–256K 上下文窗口**（Heretic-v3 开启 **160K 实测 37.2–38.9 tok/s**、**73–78% MTP**、仅占 **12.6–12.8 GB** RSS，**128K 大海捞针 100% 召回**；5 分钟空闲缓存 + `--cache-reuse 256` 让多轮对话续写 Prefill 降至 **<0.4 秒**）——自带局域网 OpenAI `/v1` API、**按需休眠（空闲 ~7 GB 内存）** 与零 OOM。
 
 实测环境：**Apple M4 Mac mini（10 核 CPU / 10 核 GPU / 16 GB 统一内存）**，使用预编译 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases)（`llama.cpp` `b13494`）+ Unsloth `UD-IQ2_XXS` 与 190 MB Heretic-v3 LoRA（0/40 MoE 专家与 0/30 MTP 头未被改动），全 40 层 Metal GPU 卸载（`-ngl 99` + 硬件 `fused top-k mask`），20.5B Engram 嵌入表放到 NVMe SSD 按需懒加载。
 
@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ./install.sh --change
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | CHANGE=1 bash
 
-# 或直接指定模型（qwen4 | inkling | both）：
+# 或直接指定模型（qwen4 | inkling | bilge | both）：
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=inkling bash
 curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.sh | MODEL=both bash
 ```
@@ -59,7 +59,7 @@ irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | ie
 .\install.ps1 -Change
 $env:CHANGE="1"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
-# 或直接指定安装（qwen4 | inkling | both）：
+# 或直接指定安装（qwen4 | inkling | bilge | both）：
 $env:MODEL="inkling"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 ```
@@ -80,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | `qwen4` *(默认 — 审查版 + 190 MB Heretic-v3 LoRA)* | [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B MoE（激活 3B）+ 20.5B Engram + MTP（Heretic-v3 **160K 实测 37–39 tok/s**，MTP 73–78%，单模型 5ms 切换 `qwen4 censored` / `qwen4 uncensored on`） | 16GB: `UD-IQ2_XXS`, 24GB: `UD-IQ3_XXS`, 32GB+: `UD-IQ4_XS` | `qwen4-35b-a3b` |
 | `qwen4-atomic` *(可选原生去审查)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE（激活 3B）原生去审查（无 LoRA **196K 33.9–41.1 tok/s**） | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(原生无审查 MoE — 推荐 M4 Pro/Max)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心 + DSpark MTP，原生无审查，0.64 GB 视觉；**推荐 M4 Pro / M4 Max** 以获得 35–40+ tok/s，基础版 M4 16GB 实测 ~12–19 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
+| `bilge` *(土耳其语稠密聊天 — TÜBİTAK Bilge-9B-base 衍生，第三方)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B 稠密 Qwen3 架构（36 层，144K 词表，ChatML；SFT+DPO+GRPO，`/think` 推理，工具调用；M4 上 **~16 tok/s** — 稠密模型受内存带宽限制）。Bilge Community License：必须注明 "Built with Bilge — https://bilge.gov.tr/license" | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
 
 安装后随时切换模型，无需重新运行安装脚本：
 
@@ -90,6 +91,7 @@ qwen4 censored                               # 单模型 5ms 在线切回标准�
 qwen4 model use qwen4-atomic                 # 可选：切换至 AtomicChat 原生去审查 AD-IQ2_XXS（196K）
 qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
 qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
+qwen4 model use bilge                        # 自动下载（如需）并切换至 Bilge-9B-Talimat 土耳其语聊天模型
 qwen4 model use qwen4                        # 切回默认 Qwen4-35B-A3B（Unsloth）
 ```
 
@@ -117,6 +119,8 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` 审查版（`KV=turbo4/turbo3`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, 可选 `qwen4-atomic`（`AD-IQ2_XXS`, `KV=turbo4/turbo3`）** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`**（131.8K 召回 `215.6`） | **`33.9–41.1 tok/s`** *(无 LoRA)* |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE + DSpark MTP；*推荐 M4 Pro/Max*）** | **`204,800` / `262,144`** | **10.78 GB（含 DSpark）/ 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`16.7–18.65 tok/s` 代码**（DSpark 58–66%，无 DSpark `12.4–12.8`） |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M`（TurboQuant+ b13494，`KV=turbo4/turbo3`，`-ngl 99`，无 MTP — 稠密模型受内存带宽限制）** | **`32,768`** | **~7.3 GB RSS** | **`116 tok/s` @ 短提示** | **`19.1 tok/s` 基准（tg128）/ 服务器实测 `15.5–16.5 tok/s`**（线程 2/3/4 无差异；稠密 9B 上限 ≈ 22 tok/s @ ~120 GB/s） |
+| **Apple M4 (16 GB) — Bilge-9B-Talimat `compat-Q4_K_M` 于原版 llama.cpp 1.2.0（b13368），不用 TurboQuant（`-fa on`，默认 f16 KV）** | **`—`** | **~7.3 GB RSS** | **`202.9 tok/s` pp512** | **`19.2 tok/s` 基准（tg128）/ 服务器实测 `18.9 tok/s`** — 与 TurboQuant+ 完全相同：稠密 9B 的上限是内存带宽，而非引擎 |
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
