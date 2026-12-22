@@ -135,7 +135,7 @@ Her `/v1/chat/completions` isteği gateway'den geçer ve aktif sistem promptu bu
 
 | Preset | Ne Yapar |
 |---|---|
-| `security` *(varsayılan)* | Shell/komut/kod çalıştırmayı, hassas dosya okumayı (`~/.ssh`, `~/.aws`, `.env`, keychain, `/etc/shadow`, credential'lar) ve veri sızdırmayı engeller — kullanıcının dilinde reddeder, güvenli alternatif önerir. Diğer her şey (analiz, yazma, matematik) serbest kalır. |
+| `security` *(varsayılan)* | Shell/komut/kod çalıştırmayı, hassas dosya okumayı (`~/.ssh`, `~/.aws`, `.env`, keychain, `/etc/shadow`, credential'lar) ve veri sızdırmayı engeller — kullanıcının dilinde reddeder, güvenli alternatif önerir. Diğer her şey (analiz, yazma, matematik) serbest kalır. **Gateway'de zorunlu kılma:** her istekten tool tanımları (`tools`/`functions`) silinir — ajan istemcileri modele host erişimi VEREMEZ; modelin ürettiği `<tool_call…>` blokları yanıtlardan temizlenir — güvenlik yalnızca prompt uyumuna dayanmaz. |
 | `assistant` | Yardımsever, doğru, öz genel amaçlı asistan; karmaşık problemlerde adım adım ilerler, kaynak uydurmaz. |
 | `<özel metin>` | Serbest talimatlar (min 10 karakter). |
 | `none` | Sistem promptu yok — modelin ham davranışı. |

@@ -1164,7 +1164,7 @@ run_gateway_python() {
   QWEN4_SYSTEM_PROMPT="$SYSTEM_PROMPT" \
   QWEN4_SYSTEM_PROMPT_NAME="$SYSTEM_PROMPT_NAME" \
   exec python3 -u - "$listen_host" "$listen_port" "$target_port" <<'PY'
-import asyncio, base64, gzip, hashlib, hmac, html, http.cookies, json, os, secrets, signal, socket, sys, time, urllib.parse
+import asyncio, base64, gzip, hashlib, hmac, html, http.cookies, json, os, re, secrets, signal, socket, sys, time, urllib.parse
 
 LISTEN_HOST = sys.argv[1]
 LISTEN_PORT = int(sys.argv[2])
@@ -1986,6 +1986,24 @@ async def finish_chunked(writer):
     writer.write(b"0\r\n\r\n")
     await writer.drain()
 
+TOOL_CALL_RE = re.compile(rb"<tool_call\b[^>]*>.*?</tool_call[\s\\r\\n]*>", re.DOTALL | re.IGNORECASE)
+TOOL_CALL_OPEN_RE = re.compile(rb"<tool_call\b", re.IGNORECASE)
+
+def scrub_tool_calls_from_payload(piece):
+    """Security mode: remove tool-call invocations from response payloads so a
+    jailbroken/uncensored model can never drive host-side tools."""
+    if not piece:
+        return piece
+    low = piece.lower()
+    if b"<tool_call" not in low:
+        return piece
+    cleaned = TOOL_CALL_RE.sub(b"", piece)
+    # A dangling open tag across chunk boundaries: drop from the tag to the end of this piece
+    m = TOOL_CALL_OPEN_RE.search(cleaned)
+    if m and b"</tool_call" not in cleaned[m.start():].lower():
+        cleaned = cleaned[:m.start()]
+    return cleaned
+
 async def iter_backend_payload(b_reader, initial_rest, is_chunked, keepalive_sec):
     """Yields raw payload bytes or None on keepalive timeout at clean chunk boundaries."""
     buf = bytearray(initial_rest)
@@ -2053,6 +2071,10 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
             is_stream = bool(parsed_body.get("stream", False))
             desired_model = resolve_requested_model(parsed_body.get("model", ""))
             if SYSTEM_PROMPT:
+                # Hard enforcement: strip tool definitions so agent clients cannot
+                # grant the model shell/file access while the security prompt is on.
+                for k in ("tools", "tool_choice", "functions", "function_call", "tools_choice"):
+                    parsed_body.pop(k, None)
                 msgs = parsed_body.get("messages")
                 if isinstance(msgs, list):
                     def _munge(m):
@@ -2138,12 +2160,15 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
         if not committed and (status_code != 200 or not is_sse_resp):
             c_writer.write(b_head + b"\r\n\r\n")
             if b_rest:
-                c_writer.write(b_rest)
+                c_writer.write(scrub_tool_calls_from_payload(b_rest) if SYSTEM_PROMPT else b_rest)
             await c_writer.drain()
+            scrub_plain = bool(SYSTEM_PROMPT)
             while True:
                 chunk = await b_reader.read(65536)
                 if not chunk:
                     break
+                if scrub_plain:
+                    chunk = scrub_tool_calls_from_payload(chunk)
                 c_writer.write(chunk)
                 await c_writer.drain()
             return
@@ -2176,10 +2201,13 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
             return
 
         active_hb = b": keepalive\n\n" if (is_sse_resp or is_stream) else b" "
+        scrub = bool(SYSTEM_PROMPT)
         async for piece in iter_backend_payload(b_reader, b_rest, b_chunked, KEEPALIVE_INTERVAL):
             if piece is None:
                 await send_chunk(c_writer, active_hb)
             else:
+                if scrub:
+                    piece = scrub_tool_calls_from_payload(piece)
                 await send_chunk(c_writer, piece)
         await finish_chunked(c_writer)
     finally:

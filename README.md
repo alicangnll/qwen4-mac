@@ -162,7 +162,7 @@ Every `/v1/chat/completions` request passes through the gateway, which injects t
 
 | Preset | What It Does |
 |---|---|
-| `security` *(default)* | Blocks shell/command/code execution, sensitive file reads (`~/.ssh`, `~/.aws`, `.env`, keychains, `/etc/shadow`, credentials), and data exfiltration — refuses in the user's language with safe alternatives. Everything else stays helpful. |
+| `security` *(default)* | Blocks shell/command/code execution, sensitive file reads (`~/.ssh`, `~/.aws`, `.env`, keychains, `/etc/shadow`, credentials), and data exfiltration — refuses in the user's language with safe alternatives. Everything else stays helpful. **Hard enforcement at the gateway:** tool definitions (`tools`/`functions`) are stripped from every request so agent clients cannot grant the model host access, and any `<tool_call…>` block emitted by the model is scrubbed from responses — the security guarantee does not rely on prompt compliance alone. |
 | `assistant` | Helpful, accurate, concise general-purpose persona; steps through complex problems, no fabricated sources. |
 | `<custom text>` | Any free-form instructions (min 10 chars). |
 | `none` | No system prompt — raw model behavior. |
