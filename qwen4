@@ -1989,20 +1989,40 @@ async def finish_chunked(writer):
 TOOL_CALL_RE = re.compile(rb"<tool_call\b[^>]*>.*?</tool_call[\s\\r\\n]*>", re.DOTALL | re.IGNORECASE)
 TOOL_CALL_OPEN_RE = re.compile(rb"<tool_call\b", re.IGNORECASE)
 
+SCRUB_BUFFER = bytearray()
+SCRUB_MAX_BUFFER = 65536  # safety cap: never buffer more (corrupt stream guard)
+
 def scrub_tool_calls_from_payload(piece):
     """Security mode: remove tool-call invocations from response payloads so a
-    jailbroken/uncensored model can never drive host-side tools."""
-    if not piece:
+    jailbroken/uncensored model can never drive host-side tools.
+
+    Stateful across calls: an open <tool_call tag with no closing tag yet is
+    held in SCRUB_BUFFER until its closing tag arrives (possibly in a later
+    chunk), so emitted bytes are always valid — never a torn JSON event."""
+    global SCRUB_BUFFER
+    buf = SCRUB_BUFFER + bytes(piece)
+    SCRUB_BUFFER.clear()
+    if not buf:
         return piece
-    low = piece.lower()
+    low = buf.lower()
     if b"<tool_call" not in low:
-        return piece
-    cleaned = TOOL_CALL_RE.sub(b"", piece)
-    # A dangling open tag across chunk boundaries: drop from the tag to the end of this piece
+        return bytes(buf)
+    cleaned = TOOL_CALL_RE.sub(b"", buf)
     m = TOOL_CALL_OPEN_RE.search(cleaned)
-    if m and b"</tool_call" not in cleaned[m.start():].lower():
-        cleaned = cleaned[:m.start()]
-    return cleaned
+    if m:
+        tail = cleaned[m.start():]
+        if TOOL_CALL_RE.search(tail):
+            # closed within this buffer — scrub already removed it; m is a newer tag
+            if b"</tool_call" not in tail.lower():
+                # keep the (newer) open tag buffered
+                SCRUB_BUFFER.extend(tail)
+                cleaned = cleaned[:m.start()]
+                return bytes(cleaned)
+        else:
+            SCRUB_BUFFER.extend(tail)
+            cleaned = cleaned[:m.start()]
+            return bytes(cleaned)
+    return bytes(cleaned)
 
 async def iter_backend_payload(b_reader, initial_rest, is_chunked, keepalive_sec):
     """Yields raw payload bytes or None on keepalive timeout at clean chunk boundaries."""
@@ -2056,6 +2076,8 @@ async def iter_backend_payload(b_reader, initial_rest, is_chunked, keepalive_sec
         yield payload
 
 async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_headers, headers_dict, rest):
+    global SCRUB_BUFFER
+    SCRUB_BUFFER = bytearray()
     if "100-continue" in headers_dict.get("expect", "").lower():
         c_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         await c_writer.drain()
