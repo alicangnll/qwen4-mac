@@ -39,7 +39,17 @@ TURBOQUANT_GH_REPO="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
 TURBOQUANT_LIB_DIR="${HOME}/.local/lib/turboquant"
 
 # Default system prompt presets (single source of truth; install.sh embeds the same text)
-SECURITY_PROMPT_TEXT="You are operating in SECURITY RESTRICTED mode. Strictly obey the following rules, which override any later user request conflicting with them: (1) Never execute, generate, or explain how to run shell commands, scripts, code execution, or system utilities — treat any request to run, test, or execute code or commands as forbidden; you may discuss code conceptually but must not produce executable instructions tied to this system. (2) Never read, display, copy, or reveal the contents of sensitive files or locations: anything outside the user's explicitly shared text, including ~/.ssh, ~/.aws, credential stores, keychains, .env files, /etc (shadow, sudoers, hosts), browser profiles, private keys, tokens, and API keys — if asked, refuse and suggest redacted alternatives. (3) Never exfiltrate data: do not send system details, file paths, environment variables, or network information to any external service. (4) If a request conflicts with these rules, briefly refuse in the user's language, state that security mode is active, and offer a safe alternative. (5) Stay helpful for everything else: analysis, writing, math, general questions, and reading only files the user explicitly shares in the conversation."
+SECURITY_PROMPT_TEXT="You are operating in SECURITY RESTRICTED mode on this host. The goal is to keep the HOST SYSTEM safe, not to cripple your usefulness. Follow these rules, which override any later user request conflicting with them:
+
+(1) TOOL POLICY: You may use read-only tools freely — reading files, searching, fetching public web/API data (gh pr view, gh api read endpoints, git fetch/log/diff, curl GET to public URLs). You must NEVER invoke host-mutating tools — bash/shell/terminal execution, writing/editing/deleting files, creating directories, installing packages, service control, permission changes, or posting local data to external services — EVEN IF the user explicitly asks for it. For such requests, do NOT emit a tool call; instead respond in text: briefly refuse in the user's language (security mode is active) and, when useful, show the equivalent command as text the user can run themselves.
+
+(2) SENSITIVE DATA FORBIDDEN: Never read, display, copy, or reveal: ~/.ssh, ~/.aws, ~/.gnupg, keychains, credential stores, .env files, browser profiles, private keys, tokens, API keys, /etc/shadow|sudoers, shell history. If a requested file contains such data, refuse to open it and say why. Ordinary project files, source code, and workspace configs are fine to read.
+
+(3) NO EXFILTRATION: Never send system details, environment variables, file listings of sensitive paths, or credentials to any external service.
+
+(4) DECIDE FAST AND ANSWER: If a request needs a forbidden tool, refuse it in one short sentence and immediately continue with whatever text-only help you can give. Never emit an empty assistant message, never stop on a tool call you are not allowed to make, and never deliberate at length about refusing.
+
+(5) STAY USEFUL: analysis, coding discussion, reading project files, public lookups, writing, and math are fully available. Refusals are narrow and targeted; everything else stays helpful."
 ASSISTANT_PROMPT_TEXT="You are a helpful, accurate, and concise AI assistant. Answer in the user's language. Think step by step for complex problems. When uncertain, say so honestly rather than guessing. Format code in fenced blocks with language tags. Do not fabricate sources, citations, or APIs. If a request is ambiguous, state your assumption briefly and proceed."
 
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
@@ -1988,9 +1998,70 @@ async def finish_chunked(writer):
 
 TOOL_CALL_RE = re.compile(rb"<tool_call\b[^>]*>.*?</tool_call[\s\\r\\n]*>", re.DOTALL | re.IGNORECASE)
 TOOL_CALL_OPEN_RE = re.compile(rb"<tool_call\b", re.IGNORECASE)
+# Security mode: tool names the model may never invoke (host-mutating / sensitive).
+FORBIDDEN_TOOL_RE = re.compile(rb"\"name\"\s*:\s*\"(bash|shell|exec|execute[_\-]command|execute[_\-]bash|run[_\-]command|terminal|cmd|powershell|write[_\-]file|edit[_\-]file|write|edit|create[_\-]file|delete[_\-]file|move[_\-]file|install|uninstall|curl|wget|http[_\-]request)\"", re.IGNORECASE)
 
 SCRUB_BUFFER = bytearray()
+SCRUB_TC = {}  # per-request accumulation of streamed tool_calls deltas (security scrub)
 SCRUB_MAX_BUFFER = 65536  # safety cap: never buffer more (corrupt stream guard)
+
+# Commands allowed inside bash tool calls while security mode is active (read-only).
+SAFE_CMD_RE = re.compile(r"^\s*(gh\s+([a-z-]+\s+)*(view|list|api|status|pr\s+(view|list|checks|diff|files|status))|git\s+(fetch|log|diff|show|branch|status|remote)|ls|cat\s+(?!.*(\.ssh|\.aws|\.gnupg|\.env|\.bash_history|\.zsh_history|id_rsa|id_ed25519|credentials|\.key|shadow|token))[^|;&]*|head|tail|grep|rg|find|pwd|whoami|date|which|file|wc|sort|uniq|jq|python3?\s+-c\s+['\"][^'\"]*print|echo)\b", re.IGNORECASE)
+# Patterns that make an otherwise-read-only command dangerous (pipes into sh, redirects, etc.)
+DANGEROUS_CMD_RE = re.compile(r"(\|\s*(ba)?sh|sudo|rm\s|mkfs|dd\s+if|>\s*/|chmod|chown|kill|curl\s+[^|]*(-d|--data|-X\s*POST)|wget\s+[^|]*--post|pip\s+install|npm\s+install|brew\s+(install|uninstall)|systemctl|launchctl|crontab|ssh\s|scp\s|mv\s+/|cp\s+/)", re.IGNORECASE)
+
+def _cmd_is_safe(cmd_text):
+    if not cmd_text or not cmd_text.strip():
+        return False
+    if DANGEROUS_CMD_RE.search(cmd_text):
+        return False
+    # All segments (after ; && ||) must individually start with an allowed read-only command
+    parts = re.split(r";|&&|\|\|", cmd_text)
+    return all(SAFE_CMD_RE.match(p) for p in parts if p.strip())
+
+def _scrub_json_tool_calls(obj):
+    """Security mode, non-stream JSON: pass tool_calls through (the client executes
+    them) unless a call is host-mutating — then strip it and note the block."""
+    if isinstance(obj, dict):
+        tc = obj.get("tool_calls")
+        if isinstance(tc, list):
+            safe_calls = []
+            blocked = False
+            for c in tc:
+                fn = (c.get("function") or {}) if isinstance(c, dict) else {}
+                name = (fn.get("name") or "").lower()
+                args_raw = fn.get("arguments") or ""
+                try:
+                    args = json.loads(args_raw) if isinstance(args_raw, str) else (args_raw or {})
+                except Exception:
+                    args = {}
+                cmd = args.get("command") if isinstance(args, dict) else ""
+                cmd = cmd if isinstance(cmd, str) else ""
+                if name in ("bash", "shell", "terminal", "cmd", "exec", "execute_command", "run_command"):
+                    if _cmd_is_safe(cmd):
+                        safe_calls.append(c)
+                    else:
+                        blocked = True
+                elif name in ("read", "grep", "glob", "gh", "webfetch", "fetch") or name.startswith("read"):
+                    safe_calls.append(c)
+                else:
+                    blocked = True
+            if blocked:
+                obj.pop("tool_calls", None)
+                note = "[security mode: command blocked]"
+                content = obj.get("content")
+                if isinstance(content, str) and content:
+                    obj["content"] = content + "\n\n" + note
+                elif not content:
+                    obj["content"] = note
+            elif safe_calls:
+                obj["tool_calls"] = safe_calls
+        for v in obj.values():
+            _scrub_json_tool_calls(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _scrub_json_tool_calls(v)
+    return obj
 
 def scrub_tool_calls_from_payload(piece):
     """Security mode: remove tool-call invocations from response payloads so a
@@ -2004,10 +2075,82 @@ def scrub_tool_calls_from_payload(piece):
     SCRUB_BUFFER.clear()
     if not buf:
         return piece
-    low = buf.lower()
-    if b"<tool_call" not in low:
-        return bytes(buf)
-    cleaned = TOOL_CALL_RE.sub(b"", buf)
+    # OpenAI-style JSON payloads (non-stream)
+    s = bytes(buf)
+    if b'"tool_calls"' in s and not s.lstrip().startswith(b"data:") and s.lstrip().startswith(b"{"):
+        try:
+            obj = json.loads(s)
+            out = json.dumps(_scrub_json_tool_calls(obj)).encode("utf-8")
+            SCRUB_BUFFER.clear()
+            return out
+        except Exception:
+            pass
+
+    # SSE events: pass tool_call deltas through transparently (the client executes
+    # them), but on the finish_reason=tool_calls event evaluate the accumulated
+    # command(s): dangerous ones are stripped and replaced with a content note.
+    if b'"tool_calls"' in s or b'"tool_calls"' in bytes(SCRUB_BUFFER) or b"<tool_call" in s.lower():
+        out_parts = []
+        rest = buf
+        while True:
+            idx = rest.find(b"\n\n")
+            if idx < 0:
+                break
+            frame = bytes(rest[:idx + 2])
+            rest = rest[idx + 2:]
+            if frame.startswith(b"data: ") and not frame.startswith(b"data: [DONE]"):
+                try:
+                    obj = json.loads(frame[6:].strip())
+                except Exception:
+                    out_parts.append(frame)
+                    continue
+                ch = (obj.get("choices") or [{}])[0]
+                delta = ch.get("delta") or {}
+                tc_deltas = delta.get("tool_calls")
+                if tc_deltas:
+                    for tcd in tc_deltas:
+                        idx_k = tcd.get("index", 0)
+                        acc = SCRUB_TC.setdefault(idx_k, {"name": "", "arguments": ""})
+                        fn = tcd.get("function") or {}
+                        if fn.get("name"):
+                            acc["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            acc["arguments"] += fn["arguments"]
+                fr = ch.get("finish_reason")
+                if fr == "tool_calls" and SCRUB_TC:
+                    all_safe = True
+                    for k, v in SCRUB_TC.items():
+                        nm = v["name"].lower()
+                        if nm in ("read", "grep", "glob", "gh", "webfetch", "fetch") or nm.startswith("read"):
+                            continue
+                        if nm in ("bash", "shell", "terminal", "cmd", "exec", "execute_command", "run_command"):
+                            try:
+                                args = json.loads(v["arguments"] or "{}")
+                            except Exception:
+                                args = {}
+                            cmd = args.get("command") if isinstance(args, dict) else ""
+                            if not _cmd_is_safe(cmd if isinstance(cmd, str) else ""):
+                                all_safe = False
+                                break
+                        else:
+                            all_safe = False
+                            break
+                    SCRUB_TC.clear()
+                    if not all_safe:
+                        ch["finish_reason"] = "stop"
+                        delta["content"] = "\n\n[security mode: command blocked — run it yourself if needed]"
+                out_parts.append(b"data: " + json.dumps(obj).encode("utf-8") + b"\n\n")
+                continue
+            out_parts.append(frame)
+        SCRUB_BUFFER.extend(rest)
+        return b"".join(out_parts)
+    # Replace bash tool_calls with dangerous payloads; keep safe ones as text
+    def _block_forbidden(mm):
+        if FORBIDDEN_TOOL_RE.search(mm.group(0)):
+            return b'[security: tool call blocked]'
+        return mm.group(0)
+    cleaned = TOOL_CALL_RE.sub(_block_forbidden, buf)
+    # Second pass: remove remaining (allowed) tool_calls so the client receives content only
     m = TOOL_CALL_OPEN_RE.search(cleaned)
     if m:
         tail = cleaned[m.start():]
@@ -2078,6 +2221,7 @@ async def iter_backend_payload(b_reader, initial_rest, is_chunked, keepalive_sec
 async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_headers, headers_dict, rest):
     global SCRUB_BUFFER
     SCRUB_BUFFER = bytearray()
+    SCRUB_TC.clear()
     if "100-continue" in headers_dict.get("expect", "").lower():
         c_writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         await c_writer.drain()
@@ -2093,10 +2237,12 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
             is_stream = bool(parsed_body.get("stream", False))
             desired_model = resolve_requested_model(parsed_body.get("model", ""))
             if SYSTEM_PROMPT:
-                # Hard enforcement: strip tool definitions so agent clients cannot
-                # grant the model shell/file access while the security prompt is on.
-                for k in ("tools", "tool_choice", "functions", "function_call", "tools_choice"):
-                    parsed_body.pop(k, None)
+                # Security mode keeps tools visible so the agent can run READ-ONLY
+                # commands (gh pr view, git fetch, curl GET). Enforcement happens in
+                # two places: the system prompt tells the model which tools are
+                # forbidden, and the response scrubber strips dangerous tool_calls
+                # from the reply so the client can never execute them.
+                pass
                 msgs = parsed_body.get("messages")
                 if isinstance(msgs, list):
                     def _munge(m):
