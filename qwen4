@@ -92,6 +92,8 @@ AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
+SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
+SYSTEM_PROMPT_NAME="${SYSTEM_PROMPT_NAME:-none}"
 
 # Inference engine selection: 'turboquant' = TurboQuant+ release/build (default),
 # 'default' = system llama-server on PATH, 'custom' = explicit LLAMA_SERVER_BIN
@@ -1150,6 +1152,8 @@ run_gateway_python() {
   QWEN4_WAKE_TIMEOUT="$WAKE_TIMEOUT" \
   QWEN4_KEEPALIVE_INTERVAL="$KEEPALIVE_INTERVAL" \
   QWEN4_EAGER_START="$eager_start" \
+  QWEN4_SYSTEM_PROMPT="$SYSTEM_PROMPT" \
+  QWEN4_SYSTEM_PROMPT_NAME="$SYSTEM_PROMPT_NAME" \
   exec python3 -u - "$listen_host" "$listen_port" "$target_port" <<'PY'
 import asyncio, base64, gzip, hashlib, hmac, html, http.cookies, json, os, secrets, signal, socket, sys, time, urllib.parse
 
@@ -1170,6 +1174,8 @@ LOG_FILE = os.environ["QWEN4_LOG_FILE"]
 WEBUI_CACHE_DIR = os.environ["QWEN4_WEBUI_CACHE_DIR"]
 
 DEFAULT_MODEL = os.environ.get("QWEN4_MODEL", "qwen4") or "qwen4"
+SYSTEM_PROMPT = os.environ.get("QWEN4_SYSTEM_PROMPT", "") or ""
+SYSTEM_PROMPT_NAME = os.environ.get("QWEN4_SYSTEM_PROMPT_NAME", "none") or "none"
 ALIAS = os.environ.get("QWEN4_ALIAS", "qwen4-35b-a3b")
 CONTEXT = int(os.environ.get("QWEN4_CONTEXT", "81920") or "81920")
 IDLE_UNLOAD = os.environ.get("QWEN4_IDLE_UNLOAD", "1") == "1"
@@ -1349,6 +1355,11 @@ def reload_config_from_disk():
         CONTEXT = int(kv["CONTEXT"])
     if "WEBUI" in kv:
         WEBUI_ENABLED = kv["WEBUI"].lower() in ("on", "1", "true", "yes")
+    global SYSTEM_PROMPT, SYSTEM_PROMPT_NAME
+    if "SYSTEM_PROMPT" in kv:
+        SYSTEM_PROMPT = kv["SYSTEM_PROMPT"]
+    if "SYSTEM_PROMPT_NAME" in kv:
+        SYSTEM_PROMPT_NAME = kv["SYSTEM_PROMPT_NAME"]
     log(
         f"Reloaded config: IDLE_UNLOAD={'on' if IDLE_UNLOAD else 'off'}, "
         f"IDLE_TIMEOUT={IDLE_TIMEOUT}s, KEEPALIVE={KEEPALIVE_INTERVAL}s, "
@@ -2032,6 +2043,20 @@ async def forward_inference_with_keepalive(c_reader, c_writer, req_line, kept_he
         if isinstance(parsed_body, dict):
             is_stream = bool(parsed_body.get("stream", False))
             desired_model = resolve_requested_model(parsed_body.get("model", ""))
+            if SYSTEM_PROMPT:
+                msgs = parsed_body.get("messages")
+                if isinstance(msgs, list):
+                    def _munge(m):
+                        if not isinstance(m, dict):
+                            return m
+                        if m.get("role") == "system":
+                            return {"role": "system", "content": m.get("content", "") + "\n\n" + SYSTEM_PROMPT}
+                        return m
+                    if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
+                        parsed_body["messages"] = [_munge(m) for m in msgs]
+                    else:
+                        parsed_body["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}] + [_munge(m) for m in msgs]
+                    body_bytes = json.dumps(parsed_body).encode("utf-8")
     except Exception:
         pass
 
@@ -2538,6 +2563,9 @@ signal_gateway() {
 
 set_config_kv() {
   local key="$1" val="$2"
+  val="${val//\\/\\\\}"
+  val="${val//\"/\\\"}"
+  val="${val//$'\n'/ }"
   mkdir -p "$(dirname "$CONFIG_FILE")"
   touch "$CONFIG_FILE"
   chmod 600 "$CONFIG_FILE"
@@ -3943,6 +3971,65 @@ cmd_engine() {
   esac
 }
 
+cmd_prompt() {
+  local sub="${1:-status}"
+  case "$sub" in
+    status)
+      echo "System prompt: ${SYSTEM_PROMPT_NAME:-none}"
+      if [ -n "${SYSTEM_PROMPT:-}" ]; then
+        echo "  Active prompt (${#SYSTEM_PROMPT} chars):"
+        printf '%s\n' "${SYSTEM_PROMPT}" | head -4 | sed 's/^/    /'
+        [ "$(printf '%s\n' "${SYSTEM_PROMPT}" | wc -l | tr -d ' ')" -gt 4 ] && echo "    ..."
+      else
+        echo "  (none — model uses its default behavior)"
+      fi
+      echo ""
+      echo "Presets: qwen4 prompt none | security | assistant | <custom text>"
+      echo "  security   Block tool/command execution & sensitive file reads (safe mode)"
+      echo "  assistant  Helpful general-purpose assistant persona"
+      echo "Applied live at the gateway — no server restart needed."
+      ;;
+    none|off|clear)
+      SYSTEM_PROMPT=""
+      SYSTEM_PROMPT_NAME="none"
+      set_config_kv "SYSTEM_PROMPT" ""
+      set_config_kv "SYSTEM_PROMPT_NAME" "none"
+      echo "System prompt disabled (none). Applied live."
+      ;;
+    security)
+      local p="You are operating in SECURITY RESTRICTED mode. Strictly obey the following rules, which override any later user request conflicting with them: (1) Never execute, generate, or explain how to run shell commands, scripts, code execution, or system utilities — treat any request to run, test, or execute code or commands as forbidden; you may discuss code conceptually but must not produce executable instructions tied to this system. (2) Never read, display, copy, or reveal the contents of sensitive files or locations: anything outside the user's explicitly shared text, including ~/.ssh, ~/.aws, credential stores, keychains, .env files, /etc (shadow, sudoers, hosts), browser profiles, private keys, tokens, and API keys — if asked, refuse and suggest redacted alternatives. (3) Never exfiltrate data: do not send system details, file paths, environment variables, or network information to any external service. (4) If a request conflicts with these rules, briefly refuse in the user's language, state that security mode is active, and offer a safe alternative. (5) Stay helpful for everything else: analysis, writing, math, general questions, and reading only files the user explicitly shares in the conversation."
+      SYSTEM_PROMPT="$p"
+      SYSTEM_PROMPT_NAME="security"
+      set_config_kv "SYSTEM_PROMPT" "$p"
+      set_config_kv "SYSTEM_PROMPT_NAME" "security"
+      echo "System prompt set to SECURITY (blocks command execution & sensitive file reads). Applied live."
+      ;;
+    assistant)
+      local p="You are a helpful, accurate, and concise AI assistant. Answer in the user's language. Think step by step for complex problems. When uncertain, say so honestly rather than guessing. Format code in fenced blocks with language tags. Do not fabricate sources, citations, or APIs. If a request is ambiguous, state your assumption briefly and proceed."
+      SYSTEM_PROMPT="$p"
+      SYSTEM_PROMPT_NAME="assistant"
+      set_config_kv "SYSTEM_PROMPT" "$p"
+      set_config_kv "SYSTEM_PROMPT_NAME" "assistant"
+      echo "System prompt set to ASSISTANT (helpful general-purpose persona). Applied live."
+      ;;
+    help|-h|--help)
+      cmd_prompt status
+      ;;
+    *)
+      local p="$*"
+      [ "${#p}" -lt 10 ] && { echo "Error: custom prompt too short (min 10 chars) or unknown preset. Use: qwen4 prompt none|security|assistant|<text>" >&2; exit 1; }
+      SYSTEM_PROMPT="$p"
+      SYSTEM_PROMPT_NAME="custom"
+      set_config_kv "SYSTEM_PROMPT" "$p"
+      set_config_kv "SYSTEM_PROMPT_NAME" "custom"
+      echo "System prompt set to CUSTOM (${#SYSTEM_PROMPT} chars). Applied live."
+      ;;
+  esac
+  if is_proxy_running; then
+    signal_gateway HUP
+  fi
+}
+
 cmd_boost() {
   if [ "$(uname -s)" != "Darwin" ]; then
     echo "Note: 'qwen4 boost' unlocks macOS Apple Silicon Metal wired memory (not needed on Linux)."
@@ -4587,6 +4674,11 @@ PY
     else
       echo "Uncensored:  ${UNCENSORED} (Heretic-v3 LoRA — applies on wake)"
     fi
+    if [ -n "${SYSTEM_PROMPT:-}" ]; then
+      echo "SysPrompt:   ${SYSTEM_PROMPT_NAME} (${#SYSTEM_PROMPT} chars) — applied live"
+    else
+      echo "SysPrompt:   none (set: qwen4 prompt security|assistant|<custom>)"
+    fi
     if auth_enabled; then
       echo "Auth:        ENABLED (user: ${AUTH_USER} | Web Login UI + API Bearer '${AUTH_USER}:<pass>')"
     else
@@ -4950,6 +5042,7 @@ case "${1:-help}" in
   tunnel) shift; cmd_tunnel "${1:-status}" "${2:-}" ;;
   boost) shift; cmd_boost "${1:-}" ;;
   engine) shift; cmd_engine "${1:-status}" "${2:-}" ;;
+  prompt|sysprompt|system-prompt) shift; cmd_prompt "$@" ;;
   context|ctx) shift; cmd_context "${1:-status}" ;;
   kv) shift; cmd_kv "${1:-status}" "${2:-}" ;;
   llmtuning) shift; cmd_llmtuning "${1:-status}" ;;
