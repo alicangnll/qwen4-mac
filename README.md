@@ -93,6 +93,11 @@ qwen4 model use inkling                      # Download (if needed) & switch to 
 qwen4 model use inkling --vision             # Also download & enable lightweight 0.64 GB vision projector (mmproj)
 qwen4 model use bilge                        # Download (if needed) & switch to Bilge-9B-Talimat Türkçe chat (5.53 GB on 16GB)
 qwen4 model use qwen4                        # Switch back to default Qwen4-35B-A3B (Unsloth)
+qwen4 prompt security                        # (default) Security system prompt: blocks command execution & sensitive file reads — live, no restart
+qwen4 prompt assistant                       # Helpful general-purpose assistant system prompt
+qwen4 prompt "Your custom instructions here" # Any custom system prompt (live, no restart)
+qwen4 prompt none                            # Disable system prompt entirely
+qwen4 prompt status                          # Show active preset & prompt text
 ```
 
 What `install.sh` does:
@@ -150,6 +155,27 @@ qwen4 uncensored status  # Inspect active LoRA adapter state
 ```
 
 Prefer baked abliteration at full 196K? Install the optional AtomicChat variant anytime with `qwen4 model use qwen4-atomic` (and switch back with `qwen4 censored`).
+
+## System Prompt Presets (`qwen4 prompt`)
+
+Every `/v1/chat/completions` request passes through the gateway, which injects the active system prompt — appended after any client-sent system message (or prepended if none). Changes apply **live, no restart**:
+
+| Preset | What It Does |
+|---|---|
+| `security` *(default)* | Blocks shell/command/code execution, sensitive file reads (`~/.ssh`, `~/.aws`, `.env`, keychains, `/etc/shadow`, credentials), and data exfiltration — refuses in the user's language with safe alternatives. Everything else stays helpful. |
+| `assistant` | Helpful, accurate, concise general-purpose persona; steps through complex problems, no fabricated sources. |
+| `<custom text>` | Any free-form instructions (min 10 chars). |
+| `none` | No system prompt — raw model behavior. |
+
+```bash
+qwen4 prompt security        # Default — safe mode
+qwen4 prompt assistant       # General assistant persona
+qwen4 prompt "You are..."    # Custom instructions (live)
+qwen4 prompt none            # Disable
+qwen4 prompt status          # Show active preset
+```
+
+> **Note:** presets are applied by the running gateway process. After updating the `qwen4` script itself, run `qwen4 stop && qwen4 start -d` once so the gateway picks up the new injection code; preset *switches* afterwards are always live.
 
 ## On-Demand Idle Sleep (Auto-Wake Gateway)
 

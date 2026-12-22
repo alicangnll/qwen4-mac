@@ -92,6 +92,11 @@ qwen4 model use qwen4-atomic                 # 可选：切换至 AtomicChat 原
 qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
 qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
 qwen4 model use bilge                        # 自动下载（如需）并切换至 Bilge-9B-Talimat 土耳其语聊天模型
+qwen4 prompt security                        # （默认）安全系统提示：阻止命令执行与敏感文件读取 — 实时生效，无需重启
+qwen4 prompt assistant                       # 乐于助人的通用助手系统提示
+qwen4 prompt "在此输入自定义指令"              # 任意自定义系统提示（实时生效）
+qwen4 prompt none                            # 完全禁用系统提示
+qwen4 prompt status                          # 显示当前预设与文本
 qwen4 model use qwen4                        # 切回默认 Qwen4-35B-A3B（Unsloth）
 ```
 
@@ -152,6 +157,27 @@ qwen4 uncensored on      # 首次自动下载 190 MB Heretic-v3 LoRA 并启用�
 qwen4 censored           # 5ms 内切回标准审查版（scale=0.0，零重启）
 qwen4 uncensored status  # 查看 LoRA 挂载状态
 ```
+
+## 系统提示预设（`qwen4 prompt`）
+
+每个 `/v1/chat/completions` 请求都会经过网关，活跃的系统提示在此注入 — 追加在客户端发送的系统消息之后（若无则前置）。更改**实时生效，无需重启**：
+
+| 预设 | 作用 |
+|---|---|
+| `security` *(默认)* | 阻止 shell/命令/代码执行、敏感文件读取（`~/.ssh`、`~/.aws`、`.env`、钥匙串、`/etc/shadow`、凭据）与数据外泄 — 以用户语言拒绝并提供安全替代。其余内容（分析、写作、数学）保持可用。 |
+| `assistant` | 乐于助人、准确、简洁的通用助手；复杂问题逐步思考，不捏造来源。 |
+| `<自定义文本>` | 任意自由指令（最少 10 字符）。 |
+| `none` | 无系统提示 — 模型原始行为。 |
+
+```bash
+qwen4 prompt security        # 默认 — 安全模式
+qwen4 prompt assistant       # 通用助手
+qwen4 prompt "你是..."       # 自定义指令（实时）
+qwen4 prompt none            # 禁用
+qwen4 prompt status          # 显示当前预设
+```
+
+> **注意：** 预设由运行中的网关进程应用。更新 `qwen4` 脚本本身后，运行一次 `qwen4 stop && qwen4 start -d` 让网关加载新的注入代码；之后的预设切换始终是实时的。
 
 ## 按需休眠（Auto-Wake 网关）与纯 API 模式
 

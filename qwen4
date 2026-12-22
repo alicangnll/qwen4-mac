@@ -38,6 +38,10 @@ QWEN4_GH_REPO="${QWEN4_GH_REPO:-alicangnll/qwen4-mac}"
 TURBOQUANT_GH_REPO="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
 TURBOQUANT_LIB_DIR="${HOME}/.local/lib/turboquant"
 
+# Default system prompt presets (single source of truth; install.sh embeds the same text)
+SECURITY_PROMPT_TEXT="You are operating in SECURITY RESTRICTED mode. Strictly obey the following rules, which override any later user request conflicting with them: (1) Never execute, generate, or explain how to run shell commands, scripts, code execution, or system utilities — treat any request to run, test, or execute code or commands as forbidden; you may discuss code conceptually but must not produce executable instructions tied to this system. (2) Never read, display, copy, or reveal the contents of sensitive files or locations: anything outside the user's explicitly shared text, including ~/.ssh, ~/.aws, credential stores, keychains, .env files, /etc (shadow, sudoers, hosts), browser profiles, private keys, tokens, and API keys — if asked, refuse and suggest redacted alternatives. (3) Never exfiltrate data: do not send system details, file paths, environment variables, or network information to any external service. (4) If a request conflicts with these rules, briefly refuse in the user's language, state that security mode is active, and offer a safe alternative. (5) Stay helpful for everything else: analysis, writing, math, general questions, and reading only files the user explicitly shares in the conversation."
+ASSISTANT_PROMPT_TEXT="You are a helpful, accurate, and concise AI assistant. Answer in the user's language. Think step by step for complex problems. When uncertain, say so honestly rather than guessing. Format code in fenced blocks with language tags. Do not fabricate sources, citations, or APIs. If a request is ambiguous, state your assumption briefly and proceed."
+
 CONFIG_FILE="${HOME}/.config/qwen4-mac/config.env"
 SETUP_MARKER_FILE="${HOME}/.config/qwen4-mac/.setup_done"
 PID_FILE="${HOME}/.config/qwen4-mac/server.pid"
@@ -93,7 +97,11 @@ AUTH_PASS="${AUTH_PASS:-}"
 ALIAS="${ALIAS:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 SYSTEM_PROMPT="${SYSTEM_PROMPT:-}"
-SYSTEM_PROMPT_NAME="${SYSTEM_PROMPT_NAME:-none}"
+SYSTEM_PROMPT_NAME="${SYSTEM_PROMPT_NAME:-}"
+if [ -z "${SYSTEM_PROMPT_NAME:-}" ]; then
+  SYSTEM_PROMPT_NAME="security"
+  [ -z "$SYSTEM_PROMPT" ] && SYSTEM_PROMPT="$SECURITY_PROMPT_TEXT"
+fi
 
 # Inference engine selection: 'turboquant' = TurboQuant+ release/build (default),
 # 'default' = system llama-server on PATH, 'custom' = explicit LLAMA_SERVER_BIN
@@ -147,6 +155,7 @@ is_qwen4_atomic_model() {
 }
 
 BILGE_HF_REPO="DenizDius/Bilge-9B-Talimat-GGUF"
+
 BILGE_DEFAULT_QUANT="Q4_K_M"
 BILGE_TOKENIZER_KIND="compat"
 
@@ -3256,6 +3265,30 @@ cmd_uncensored() {
   case "$mode" in
     on)
       ensure_heretic_lora
+      # Interactive safety notice when the security system prompt is active (or unset → security default)
+      local _sp_name="${SYSTEM_PROMPT_NAME:-}"
+      if [ -z "$_sp_name" ]; then
+        _sp_name="security"
+      fi
+      if [ "$_sp_name" = "security" ] && [ -t 0 ]; then
+        echo ""
+        echo "  Security system prompt is active (blocks command execution & sensitive file reads)."
+        read -r -p "  Keep it while uncensored is on? [Y/n] " _sp_ans </dev/tty || _sp_ans="Y"
+        case "$_sp_ans" in
+          n|N)
+            echo "  Switching system prompt to none (full uncensored, no guardrails). Change anytime: qwen4 prompt security|assistant|<custom>"
+            SYSTEM_PROMPT=""; SYSTEM_PROMPT_NAME="none"
+            set_config_kv "SYSTEM_PROMPT" ""
+            set_config_kv "SYSTEM_PROMPT_NAME" "none"
+            ;;
+          *)
+            echo "  Keeping security system prompt. Uncensored affects the model's content policy; security prompt still blocks commands & sensitive files."
+            ;;
+        esac
+        echo ""
+      elif [ "$_sp_name" = "security" ]; then
+        echo "Note: security system prompt stays active alongside uncensored (change: qwen4 prompt none|assistant|<custom>)."
+      fi
       set_config_kv "UNCENSORED" "on"
       UNCENSORED="on"
       local _unc_mem_gb _ctx_clamped=0
@@ -3997,7 +4030,7 @@ cmd_prompt() {
       echo "System prompt disabled (none). Applied live."
       ;;
     security)
-      local p="You are operating in SECURITY RESTRICTED mode. Strictly obey the following rules, which override any later user request conflicting with them: (1) Never execute, generate, or explain how to run shell commands, scripts, code execution, or system utilities — treat any request to run, test, or execute code or commands as forbidden; you may discuss code conceptually but must not produce executable instructions tied to this system. (2) Never read, display, copy, or reveal the contents of sensitive files or locations: anything outside the user's explicitly shared text, including ~/.ssh, ~/.aws, credential stores, keychains, .env files, /etc (shadow, sudoers, hosts), browser profiles, private keys, tokens, and API keys — if asked, refuse and suggest redacted alternatives. (3) Never exfiltrate data: do not send system details, file paths, environment variables, or network information to any external service. (4) If a request conflicts with these rules, briefly refuse in the user's language, state that security mode is active, and offer a safe alternative. (5) Stay helpful for everything else: analysis, writing, math, general questions, and reading only files the user explicitly shares in the conversation."
+      local p="$SECURITY_PROMPT_TEXT"
       SYSTEM_PROMPT="$p"
       SYSTEM_PROMPT_NAME="security"
       set_config_kv "SYSTEM_PROMPT" "$p"
@@ -4005,7 +4038,7 @@ cmd_prompt() {
       echo "System prompt set to SECURITY (blocks command execution & sensitive file reads). Applied live."
       ;;
     assistant)
-      local p="You are a helpful, accurate, and concise AI assistant. Answer in the user's language. Think step by step for complex problems. When uncertain, say so honestly rather than guessing. Format code in fenced blocks with language tags. Do not fabricate sources, citations, or APIs. If a request is ambiguous, state your assumption briefly and proceed."
+      local p="$ASSISTANT_PROMPT_TEXT"
       SYSTEM_PROMPT="$p"
       SYSTEM_PROMPT_NAME="assistant"
       set_config_kv "SYSTEM_PROMPT" "$p"

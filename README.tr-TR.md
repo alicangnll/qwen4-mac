@@ -83,6 +83,11 @@ qwen4 model use qwen4-atomic                 # İsteğe bağlı: AtomicChat abli
 qwen4 model use inkling                      # Inkling-2-Mini-Uncensored'a geç (16GB'ta 8.67 GB)
 qwen4 model use inkling --vision             # 0.64 GB Vision (görsel) projektörüyle birlikte aç
 qwen4 model use bilge                        # Bilge-9B-Talimat Türkçe chat'e geç (16GB'ta 5.53 GB)
+qwen4 prompt security                        # (varsayılan) Security sistem promptu: komut çalıştırmayı ve hassas dosya okumayı engeller — canlı, restart yok
+qwen4 prompt assistant                       # Yardımsever genel amaçlı asistan sistem promptu
+qwen4 prompt "Kendi özel talimatların buraya" # Herhangi bir özel sistem promptu (canlı, restart yok)
+qwen4 prompt none                            # Sistem promptunu tamamen kapat
+qwen4 prompt status                          # Aktif preset ve metni göster
 qwen4 model use qwen4                        # Varsayılan Unsloth Qwen4-35B-A3B'ye dön
 ```
 
@@ -123,6 +128,27 @@ qwen4 uncensored status  # Aktif LoRA durumunu gösterir
 ```
 
 Tam 196K gömülü abliterated model isteyenler istediği zaman `qwen4 model use qwen4-atomic` ile geçebilir (`qwen4 censored` ile tekrar standart Unsloth'a döner).
+
+## Sistem Promptu Presetleri (`qwen4 prompt`)
+
+Her `/v1/chat/completions` isteği gateway'den geçer ve aktif sistem promptu burada enjekte edilir — istemcinin gönderdiği sistem mesajının sonuna (yoksa başına) eklenir. Değişiklikler **canlı uygulanır, restart gerekmez**:
+
+| Preset | Ne Yapar |
+|---|---|
+| `security` *(varsayılan)* | Shell/komut/kod çalıştırmayı, hassas dosya okumayı (`~/.ssh`, `~/.aws`, `.env`, keychain, `/etc/shadow`, credential'lar) ve veri sızdırmayı engeller — kullanıcının dilinde reddeder, güvenli alternatif önerir. Diğer her şey (analiz, yazma, matematik) serbest kalır. |
+| `assistant` | Yardımsever, doğru, öz genel amaçlı asistan; karmaşık problemlerde adım adım ilerler, kaynak uydurmaz. |
+| `<özel metin>` | Serbest talimatlar (min 10 karakter). |
+| `none` | Sistem promptu yok — modelin ham davranışı. |
+
+```bash
+qwen4 prompt security        # Varsayılan — güvenli mod
+qwen4 prompt assistant       # Genel asistan kişiliği
+qwen4 prompt "Sen..."        # Özel talimatlar (canlı)
+qwen4 prompt none            # Kapat
+qwen4 prompt status          # Aktif preset'i göster
+```
+
+> **Not:** preset'ler çalışan gateway process'i tarafından uygulanır. `qwen4` script'ini güncelledikten sonra bir kez `qwen4 stop && qwen4 start -d` çalıştırın ki gateway yeni enjeksiyon kodunu yüklesin; sonraki preset geçişleri her zaman canlıdır.
 
 ## Talebe Bağlı Uyku (Auto-Wake Gateway) & 5 dk Prompt Önbelleği
 
