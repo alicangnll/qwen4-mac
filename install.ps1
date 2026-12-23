@@ -230,16 +230,6 @@ if (-not $SkipGui) {
   # Two-step flow: pick a model, then pick its quantization (Recommended preselected)
   function Pick-Quant([string]$stepTitle, [string[]]$options, [string]$recommended) {
     if ($QuantRaw) { Say "Quantization: $QuantRaw (from env/argument)"; return $QuantRaw }
-    if (-not $script:EngineStepDone -and -not $env:ENGINE) {
-      $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
-        "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
-        "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
-      )
-      if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-      $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
-      Say "Selected engine: $script:EnginePicked"
-      $script:EngineStepDone = $true
-    }
     $sel = Show-WinFormsPicker "qwen4-mac Installer" $stepTitle "Next" $options
     if ($sel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
     $q = $sel.Split(" ")[0]
@@ -448,6 +438,16 @@ if (-not $SkipGui) {
       }
     }
 
+    # Engine step — independent, applies to every model path (1-7)
+    if (-not $script:EnginePicked -and -not $env:ENGINE) {
+      $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
+        "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
+        "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
+      )
+      if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+      $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
+      Say "Selected engine: $script:EnginePicked"
+    }
   }
 }
 

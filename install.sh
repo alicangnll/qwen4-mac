@@ -263,6 +263,24 @@ else
   _BILGE_Q="Q4_K_M"; _BILGE_SZ="5.53 GB"
 fi
 
+pick_engine() {
+  [ -n "${ENGINE_SET:-}" ] && return 0
+  [ -n "${ENGINE:-}" ] && return 0
+  local e_pick
+  e_pick="$(gui_choose "qwen4-mac Installer -- Inference Engine" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" \
+    "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)" \
+    "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)" \
+    "Custom path (explicit llama-server binary)")"
+  [ "$e_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+  case "$e_pick" in
+    TurboQuant*) ENGINE="turboquant" ;;
+    Default*)    ENGINE="default" ;;
+    Custom*)     ENGINE="custom" ;;
+  esac
+  ENGINE_SET=1
+  say "Selected engine: ${ENGINE}"
+}
+
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
 Choose what you want to install:"
@@ -284,23 +302,6 @@ Choose what you want to install:"
     exit 0
   fi
 
-  pick_engine() {
-    [ -n "${ENGINE_SET:-}" ] && return 0
-    local e_pick
-    e_pick="$(gui_choose "qwen4-mac Installer -- Inference Engine" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" \
-      "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)" \
-      "Default llama.cpp (stock llama-server on PATH, f16 KV, qwen4 engine default ile TurboQuant\'a gecilebilir)" \
-      "Custom path (explicit llama-server binary)")"
-    [ "$e_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-    case "$e_pick" in
-      TurboQuant*) ENGINE="turboquant" ;;
-      Default*)    ENGINE="default" ;;
-      Custom*)     ENGINE="custom" ;;
-    esac
-    ENGINE_SET=1
-    say "Selected engine: ${ENGINE}"
-  }
-
   pick_quant_for_model() {
     [ -n "${QUANT:-}" ] && return 0
     local q_list=() q_rec="" q_pick
@@ -316,12 +317,12 @@ Choose what you want to install:"
   }
 
   case "$sel" in
-    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off"; pick_quant_for_model; pick_engine ;;
-    "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off"; pick_quant_for_model; pick_engine ;;
-    "3)"*) MODEL="inkling"; VISION="off"; pick_quant_for_model; pick_engine ;;
-    "4)"*) MODEL="inkling"; VISION="on"; pick_quant_for_model; pick_engine ;;
-    "5)"*) MODEL="bilge"; pick_quant_for_model; pick_engine ;;
-    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off"; pick_quant_for_model; pick_engine ;;
+    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off"; pick_quant_for_model ;;
+    "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off"; pick_quant_for_model ;;
+    "3)"*) MODEL="inkling"; VISION="off"; pick_quant_for_model ;;
+    "4)"*) MODEL="inkling"; VISION="on"; pick_quant_for_model ;;
+    "5)"*) MODEL="bilge"; pick_quant_for_model ;;
+    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off"; pick_quant_for_model ;;
     "7)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
@@ -395,6 +396,7 @@ Choose what you want to install:"
       esac
       ;;
   esac
+  pick_engine
   return 0
 }
 
