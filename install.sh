@@ -263,23 +263,6 @@ else
   _BILGE_Q="Q4_K_M"; _BILGE_SZ="5.53 GB"
 fi
 
-pick_engine() {
-  [ -n "${ENGINE_SET:-}" ] && return 0
-  [ -n "${ENGINE:-}" ] && return 0
-  local e_pick
-  e_pick="$(gui_choose "qwen4-mac Installer -- Inference Engine" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" \
-    "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)" \
-    "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)" \
-    "Custom path (explicit llama-server binary)")"
-  [ "$e_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-  case "$e_pick" in
-    TurboQuant*) ENGINE="turboquant" ;;
-    Default*)    ENGINE="default" ;;
-    Custom*)     ENGINE="custom" ;;
-  esac
-  ENGINE_SET=1
-  say "Selected engine: ${ENGINE}"
-}
 
 run_gui_picker() {
   local prompt="Detected: ${CHIP} (${MEM_GB} GB RAM)
@@ -396,7 +379,6 @@ Choose what you want to install:"
       esac
       ;;
   esac
-  pick_engine
   return 0
 }
 
@@ -450,21 +432,6 @@ run_tui_picker() {
     fi
     say "Selected quantization: ${QUANT}$( [ "$QUANT" = "$q_rec" ] && echo '  (Recommended)' )"
   fi
-  # Terminal-mode engine step
-  if [ -z "${ENGINE_SET:-}" ] && [ -z "${ENGINE:-}" ]; then
-    echo ""
-    say "Choose inference engine (Recommended: TurboQuant+):"
-    echo "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt)"
-    echo "  2) Default       (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
-    printf "Select engine [1-2] (Enter = Recommended): "
-    local eans=""
-    read -r eans </dev/tty || eans=""
-    case "${eans:-1}" in
-      2) ENGINE="default" ;;
-      *) ENGINE="turboquant" ;;
-    esac
-    say "Selected engine: ${ENGINE}"
-  fi
 }
 
 # Load remembered installer choice unless user explicitly passed --change / --model
@@ -511,6 +478,27 @@ if [ "$INSTALL_MODE" = "both" ]; then
   [ "$MODEL" = "both" ] && MODEL="qwen4"
 else
   MODEL="$INSTALL_MODE"
+fi
+
+# Engine selection — ASKED ON EVERY INSTALL (remembered choice included),
+# because the engine is a machine-level choice the user may want to flip
+# between installs. Skipped only when ENGINE env is set.
+if [ -z "${ENGINE:-}" ]; then
+  if [ -t 0 ] || [ -e /dev/tty ]; then
+    echo ""
+    say "Choose inference engine (Recommended: TurboQuant+):"
+    echo "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt)"
+    echo "  2) Default       (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
+    printf "Select engine [1-2] (Enter = Recommended): "
+    read -r eans </dev/tty || eans=""
+    case "${eans:-1}" in
+      2) ENGINE="default" ;;
+      *) ENGINE="turboquant" ;;
+    esac
+  else
+    ENGINE="turboquant"
+  fi
+  say "Selected engine: ${ENGINE}"
 fi
 
 # Remember choice for future runs (override anytime with --change or --model <name>)

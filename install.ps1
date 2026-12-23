@@ -438,17 +438,29 @@ if (-not $SkipGui) {
       }
     }
 
-    # Engine step — independent, applies to every model path (1-7)
-    if (-not $script:EnginePicked -and -not $env:ENGINE) {
-      $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
-        "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
-        "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
-      )
-      if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-      $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
-      Say "Selected engine: $script:EnginePicked"
-    }
   }
+}
+
+# Engine selection -- ASKED ON EVERY INSTALL (remembered choice included),
+# because the engine is a machine-level choice the user may want to flip
+# between installs. Skipped only when ENGINE env/argument is set.
+if (-not $script:EnginePicked -and -not $env:ENGINE) {
+  if (-not $SkipGui) {
+    $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
+      "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
+      "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
+    )
+    if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+    $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
+  } else {
+    Write-Host ""
+    Say "Choose inference engine (Recommended: TurboQuant+):"
+    Write-Host "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, prebuilt)"
+    Write-Host "  2) Default       (stock llama-server; switch later: qwen4 engine turboquant)"
+    $eans = Read-Host "Select engine [1-2] (Enter = Recommended)"
+    $script:EnginePicked = if ($eans -eq "2") { "default" } else { "turboquant" }
+  }
+  Say "Selected engine: $script:EnginePicked"
 }
 
 $IsQwen4Atomic = ($ModelRaw -match "atomic") -or ($QuantRaw -like "AD-*" -and (Normalize-Model $ModelRaw) -eq "qwen4")
