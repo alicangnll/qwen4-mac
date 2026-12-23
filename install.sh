@@ -617,6 +617,12 @@ _USER_SET_KV=0
 if [ -n "${KV_TYPE:-}" ] || [ -n "${KV_TYPE_K:-}" ] || [ -n "${KV_TYPE_V:-}" ]; then
   _USER_SET_KV=1
 fi
+# TurboQuant's turbo4/turbo3 KV makes 196K affordable; when the TurboQuant
+# engine is selected the full context ships by default (on stock llama.cpp
+# the RAM-tier defaults below apply).
+if [ -z "${CONTEXT:-}" ] && [ "${ENGINE:-turboquant}" = "turboquant" ] && [ "${MODEL:-qwen4}" != "inkling" ]; then
+  CONTEXT="196608"
+fi
 if [ -z "${CONTEXT:-}" ]; then
   if [ "$OS_NAME" = "Darwin" ]; then
     if [ "$MEM_GB" -ge 32 ]; then

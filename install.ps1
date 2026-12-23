@@ -535,9 +535,13 @@ if ($ModelId -eq "bilge") {
   $Uncensored = "off"
   $MmprojFile = ""
   $DsparkFile = ""
-  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
-  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  # Windows has no wired-limit cap. TurboQuant's turbo4/turbo3 KV keeps 196K
+  # affordable, so when the TurboQuant engine is selected the full context
+  # ships by default; with stock llama.cpp (f16 KV) the defaults are
+  # conservative because oversized commit charge can hard-crash the box.
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT }
+                elseif ($EnginePicked -eq "turboquant" -or $env:ENGINE -eq "turboquant") { "196608" }
+                elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
@@ -561,9 +565,13 @@ if ($ModelId -eq "bilge") {
   $DsparkFile = Join-Path $ModelDir $InklingDspark
   $Mtp        = "on"
   $MtpMax     = "3"
-  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
-  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  # Windows has no wired-limit cap. TurboQuant's turbo4/turbo3 KV keeps 196K
+  # affordable, so when the TurboQuant engine is selected the full context
+  # ships by default; with stock llama.cpp (f16 KV) the defaults are
+  # conservative because oversized commit charge can hard-crash the box.
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT }
+                elseif ($EnginePicked -eq "turboquant" -or $env:ENGINE -eq "turboquant") { "196608" }
+                elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
@@ -586,9 +594,13 @@ if ($ModelId -eq "bilge") {
   $Mtp        = if ($env:MTP) { $env:MTP } else { "on" }
   $MtpMax     = if ($env:MTP_MAX) { $env:MTP_MAX } else { "2" }
   $LazyMode   = if ($env:LAZY_MODE) { $env:LAZY_MODE } elseif ($MemGb -ge 48) { "off" } else { "on" }
-  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
-  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  # Windows has no wired-limit cap. TurboQuant's turbo4/turbo3 KV keeps 196K
+  # affordable, so when the TurboQuant engine is selected the full context
+  # ships by default; with stock llama.cpp (f16 KV) the defaults are
+  # conservative because oversized commit charge can hard-crash the box.
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT }
+                elseif ($EnginePicked -eq "turboquant" -or $env:ENGINE -eq "turboquant") { "196608" }
+                elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
