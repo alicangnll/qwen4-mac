@@ -827,6 +827,14 @@ function Cmd-Upgrade($subArgs) {
       Copy-Item -Force $tmp $PSCommandPath
       Remove-Item -Force $tmp -ErrorAction SilentlyContinue
       Write-Host "Upgraded qwen4 CLI -> $ref ($PSCommandPath)" -ForegroundColor Green
+      # The running process still holds the OLD function definitions. Re-exec
+      # the freshly written script for the engine part so fixes in it apply.
+      if ($doEng -and -not $env:QWEN4_UPGRADE_REEXEC) {
+        Write-Host "Handing off to the upgraded CLI for the engine step..."
+        $env:QWEN4_UPGRADE_REEXEC = "1"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath upgrade $subArgs
+        return
+      }
       $changed = $true
     }
   }
