@@ -641,6 +641,53 @@ if (-not (Test-LlamaSupportsLazy $LlamaExe)) {
 }
 Ok "llama-server ready: $LlamaExe"
 
+# 3b. Preinstall TurboQuant+ engine (10 MB) BEFORE the multi-GB model download,
+# so a Ctrl+C during the model download still leaves the chosen engine on disk.
+# Standalone downloader (no qwen4.ps1 dependency yet).
+$TurboQuantDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
+$TurboQuantExe = Join-Path $TurboQuantDir "llama-server.exe"
+$TurboQuantReady = $false
+if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
+  if (-not (Test-Path $TurboQuantExe)) {
+    Say "Preinstalling TurboQuant+ engine (10 MB, before the model download)..."
+    try {
+      $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/alicangnll/turboquant_plus/releases?per_page=10" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+      $asset = $null; $tag = ""
+      foreach ($r in $rels) {
+        foreach ($a in $r.assets) {
+          if ($a.name -eq "turboquant-llama-windows-x64.zip" -and $a.browser_download_url) { $asset = $a.browser_download_url; $tag = $r.tag_name; break }
+        }
+        if ($asset) { break }
+      }
+      if ($asset) {
+        $tmpTq = Join-Path $env:TEMP ("tq-pre-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $tmpTq | Out-Null
+        $zTq = Join-Path $tmpTq "turboquant-llama-windows-x64.zip"
+        & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zTq $asset
+        if ($LASTEXITCODE -eq 0) {
+          Expand-Archive -Path $zTq -DestinationPath $tmpTq -Force
+          $foundTq = Get-ChildItem -Path $tmpTq -Recurse -Filter "llama-server.exe" | Select-Object -First 1
+          if ($foundTq) {
+            New-Item -ItemType Directory -Force -Path $TurboQuantDir | Out-Null
+            Get-ChildItem -Path $foundTq.DirectoryName | Copy-Item -Destination $TurboQuantDir -Recurse -Force
+            "$tag|$(Get-Date -Format o)" | Set-Content -Path (Join-Path $TurboQuantDir ".release_stamp") -Encoding UTF8
+            $TurboQuantReady = $true
+            Ok "TurboQuant+ preinstalled ($tag): $TurboQuantExe"
+          }
+        }
+        Remove-Item -Recurse -Force $tmpTq -ErrorAction SilentlyContinue
+      } else {
+        Warn "TurboQuant+ release not published yet -- will fall back to stock llama-server."
+      }
+    } catch {
+      Warn "TurboQuant+ preinstall failed -- will fall back to stock llama-server."
+    }
+  } else {
+    $TurboQuantReady = $true
+    Ok "TurboQuant+ already installed: $TurboQuantExe"
+  }
+}
+
 # 4. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable curl.exe; set $env:USE_ARIA2="1" for aria2c)
 function Select-FastestHfEndpoint([string]$RelPath) {
   if ($HfEndpoint) { return $HfEndpoint }
@@ -822,42 +869,32 @@ $cfgLines | Set-Content -Path $ConfigFile -Encoding UTF8
 Ok "Installed CLI to $CliCmd"
 Ok "Saved config to $ConfigFile"
 
-if ($TurboQuantPreinstalled) {
-  # Engine already installed pre-download; apply context/KV overrides on the
-  # freshly written config and confirm the active engine.
-  if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
-  if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
-  & $CliPs1 engine turboquant | Out-Null
-  Ok "TurboQuant+ engine active"
-} elseif (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
-  Say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
-  try {
-    & $CliPs1 engine turboquant
-    if ($LASTEXITCODE -ne 0) {
+if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
+  if ($TurboQuantReady) {
+    # Preinstalled before the model download; point the freshly written config
+    # at it via qwen4.ps1's own Set-ConfigKv (idempotent, no re-download).
+    & $CliPs1 engine turboquant | Out-Null
+    if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
+    if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
+    Ok "TurboQuant+ engine active: $TurboQuantExe"
+  } else {
+    Say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
+    try {
+      & $CliPs1 engine turboquant
+      if ($LASTEXITCODE -ne 0) {
+        Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
+        & $CliPs1 engine default | Out-Null
+      }
+    } catch {
       Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
       & $CliPs1 engine default | Out-Null
     }
-  } catch {
-    Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
-    & $CliPs1 engine default | Out-Null
   }
 }
 
 # Engine install happens AFTER model download in section 6b below (context/KV
 # overrides need the final config), but the binary itself is preinstalled here
 # so a cancelled model download doesn't leave the user without TurboQuant.
-$TurboQuantPreinstalled = $false
-if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
-  Say "Preinstalling TurboQuant+ llama-server engine (before the ~GB model download)..."
-  try {
-    & $CliPs1 engine turboquant --update
-    if ($LASTEXITCODE -eq 0) { $TurboQuantPreinstalled = $true } else {
-      Warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
-    }
-  } catch {
-    Warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
-  }
-}
 
 if ($NoStart.IsPresent -or $env:NO_START -eq "1") {
   Write-Host ""
