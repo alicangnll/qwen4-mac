@@ -363,6 +363,19 @@ Choose what you want to install:"
           ;;
       esac
       ;;
+    "1)"|"2)"|"3)"|"4)"|"5)"|"6)")
+      # Quantization step for main-picker choices (1-6): user picks quant themselves
+      local q_list q_rec q_pick
+      case "$MODEL" in
+        bilge)  q_list=("IQ4_XS (5.00 GB)" "Q4_K_S (5.27 GB)" "Q4_K_M (5.53 GB — 16 GB recommended)" "Q5_K_M (6.44 GB)" "Q6_K (7.42 GB — 32 GB+ recommended)" "Q8_0 (9.60 GB — highest fidelity)"); q_rec="$_BILGE_Q" ;;
+        inkling) q_list=("AD-IQ2_M (8.67 GB — 16 GB recommended)" "AD-IQ2_XXS (10.51 GB)" "AD-IQ2_S (11.64 GB)" "AD-IQ3_S (13.34 GB — 24 GB)" "AD-IQ4_XS (15.08 GB — 24 GB recommended)" "AD-Q4_K (16.53 GB)" "AD-Q5_K (19.16 GB — 32 GB recommended)" "AD-Q6_K (23.87 GB)"); q_rec="$_INK_Q" ;;
+        qwen4)  q_list=("UD-IQ2_XXS (~23.4 GB — 16 GB recommended)" "UD-IQ3_XXS (~26 GB — 24 GB recommended)" "UD-IQ4_XS (~31 GB — 32 GB+ recommended)"); q_rec="$_Q4_Q" ;;
+      esac
+      q_pick="$(gui_choose "qwen4-mac Installer — Quantization for ${MEM_GB} GB RAM (Recommended: ${q_rec})" "Choose quantization:" "Next" "${q_list[@]}")"
+      [ "$q_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+      QUANT="${q_pick%% *}"
+      say "Selected quantization: ${QUANT} (Recommended: ${q_rec})"
+      ;;
   esac
   return 0
 }
@@ -388,6 +401,35 @@ run_tui_picker() {
     6|both|all) MODEL="both"; UNCENSORED="${UNCENSORED:-on}" ;;
     *) MODEL="qwen4" ;;
   esac
+  # Terminal-mode quant step (Recommended shown inline)
+  if [ -z "${QUANT:-}" ]; then
+    echo ""
+    say "Choose quantization (Recommended: first-listed for ${MEM_GB} GB RAM):"
+    local q_list=() q_rec=""
+    case "$MODEL" in
+      bilge)  q_list=("IQ4_XS" "Q4_K_S" "Q4_K_M" "Q5_K_M" "Q6_K" "Q8_0"); q_rec="$_BILGE_Q" ;;
+      inkling) q_list=("AD-IQ2_M" "AD-IQ2_XXS" "AD-IQ2_S" "AD-IQ3_S" "AD-IQ4_XS" "AD-Q4_K" "AD-Q5_K" "AD-Q6_K"); q_rec="$_INK_Q" ;;
+      qwen4)  q_list=("UD-IQ2_XXS" "UD-IQ3_XXS" "UD-IQ4_XS"); q_rec="$_Q4_Q" ;;
+    esac
+    local i=1 q qans
+    for q in "${q_list[@]}"; do
+      if [ "$q" = "$q_rec" ]; then
+        echo "  $i) $q   <-- Recommended"
+      else
+        echo "  $i) $q"
+      fi
+      i=$((i+1))
+    done
+    printf "Select quant [1-%d] (Enter = Recommended): " "${#q_list[@]}"
+    read -r qans </dev/tty || qans=""
+    qans="${qans:-0}"
+    if [[ "$qans" =~ ^[0-9]+$ ]] && [ "$qans" -ge 1 ] && [ "$qans" -le "${#q_list[@]}" ]; then
+      QUANT="${q_list[$((qans-1))]}"
+    else
+      QUANT="$q_rec"
+    fi
+    say "Selected quantization: ${QUANT}$( [ "$QUANT" = "$q_rec" ] && echo '  (Recommended)' )"
+  fi
 }
 
 # Load remembered installer choice unless user explicitly passed --change / --model

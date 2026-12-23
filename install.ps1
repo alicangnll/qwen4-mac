@@ -227,6 +227,14 @@ if (-not $SkipGui) {
     "7) Custom -- Pick model, AtomicChat abliterated, or quantization manually..."
   )
 
+  # Two-step flow: pick a model, then pick its quantization (Recommended preselected)
+  function Pick-Quant([string]$stepTitle, [string[]]$options, [string]$recommended) {
+    $sel = Show-WinFormsPicker "qwen4-mac Installer" $stepTitle "Next" $options
+    if ($sel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+    $q = $sel.Split(" ")[0]
+    Say "Selected quantization: $q$(if ($q -eq $recommended) { '  (Recommended for this machine)' })"
+    return $q
+  }
   Say "Opening graphical model selector..."
   $picked = Show-WinFormsPicker "qwen4-mac Installer" $subtitle "Install" $opts
 
@@ -243,6 +251,44 @@ if (-not $SkipGui) {
       "5" { $ModelRaw = "bilge" }
       "6" { $ModelRaw = "both"; $Uncensored = "on" }
       default { $ModelRaw = "qwen4" }
+    }
+    # Terminal-mode quant step (Recommended shown inline)
+    if (-not $QuantRaw) {
+      Write-Host ""
+      Say "Available quantizations (recommended first for ${MemGb} GB RAM):"
+      switch -Wildcard ($ModelRaw) {
+        { Normalize-Model $_ -eq "inkling" } {
+          $quantList = @("AD-IQ2_M", "AD-IQ2_XXS", "AD-IQ2_S", "AD-IQ3_S", "AD-IQ4_XS", "AD-Q4_K", "AD-Q5_K", "AD-Q6_K", "Q8_0")
+          $rec = $InkAutoQ
+        }
+        { Normalize-Model $_ -eq "bilge" } {
+          $quantList = @("IQ4_XS", "Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M", "Q6_K", "Q8_0")
+          $rec = $BilgeAutoQ
+        }
+        { $_ -match "atomic" } {
+          $quantList = @("AD-IQ2_XXS", "AD-IQ2_XS", "AD-IQ3_S", "AD-IQ4_XS", "AD-Q4_K_M", "AD-Q5_K_M", "AD-Q6_K", "Q8_0")
+          $rec = $Q4UAutoQ
+        }
+        default {
+          $quantList = @("UD-IQ2_XXS", "UD-IQ3_XXS", "UD-IQ4_XS")
+          $rec = $Q4AutoQ
+        }
+      }
+      $i = 1
+      foreach ($q in $quantList) {
+        $tag = if ($q -eq $rec) { "  <-- Recommended" } else { "" }
+        Write-Host "  $i) $q$tag"
+        $i++
+      }
+      $qans = Read-Host "Select quant [1-$($quantList.Count)] (Enter = Recommended)"
+      if ($qans -match "^[qQ]$") { Say "Installation cancelled."; exit 0 }
+      $qidx = 0
+      if ([int]::TryParse($qans, [ref]$qidx) -and $qidx -ge 1 -and $qidx -le $quantList.Count) {
+        $QuantRaw = $quantList[$qidx - 1]
+      } else {
+        $QuantRaw = $rec
+      }
+      Say "Selected quantization: $QuantRaw$(if ($QuantRaw -eq $rec) { '  (Recommended)' })"
     }
   } elseif ($picked -eq "__CANCELLED__") {
     Say "Installation cancelled."
@@ -324,6 +370,49 @@ if (-not $SkipGui) {
           )
           if ($uPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $Uncensored = if ($uPick -like "Yes*") { "on" } else { "off" }
+        }
+      }
+    }
+
+    # Quantization step for model choices made in the main picker (1-6):
+    # the user picks the quant themselves; Recommended is labeled.
+    if (-not $QuantRaw -and $picked -notlike "7)*") {
+      switch -Wildcard ($ModelRaw) {
+        { $_ -match "atomic" } {
+          $QuantRaw = Pick-Quant "Choose Qwen4 AtomicChat quantization:" @(
+            "AD-IQ2_XXS (~23.1 GB -- Recommended for 16 GB)",
+            "AD-IQ2_XS (~24.2 GB -- Recommended for 24 GB)",
+            "AD-IQ3_S (~31.1 GB -- Recommended for 32 GB)",
+            "AD-IQ4_XS (~35.4 GB -- Recommended for 36 GB+)"
+          ) $(if ($TierGb -ge 36) { "AD-IQ4_XS" } elseif ($TierGb -ge 32) { "AD-IQ3_S" } elseif ($TierGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" })
+        }
+        { Normalize-Model $_ -eq "inkling" } {
+          $QuantRaw = Pick-Quant "Choose Inkling-2-Mini quantization:" @(
+            "AD-IQ2_M (8.67 GB -- Recommended for 16 GB)",
+            "AD-IQ2_XXS (10.51 GB -- 16 GB)",
+            "AD-IQ3_S (13.34 GB -- 24 GB)",
+            "AD-IQ4_XS (15.08 GB -- 24 GB)",
+            "AD-Q4_K (16.53 GB -- 24 GB+)",
+            "AD-Q5_K (19.16 GB -- Recommended for 32 GB)",
+            "AD-Q6_K (23.87 GB -- 48 GB+)"
+          ) $InkAutoQ
+        }
+        { Normalize-Model $_ -eq "bilge" } {
+          $QuantRaw = Pick-Quant "Choose Bilge-9B-Talimat quantization:" @(
+            "IQ4_XS (5.00 GB)",
+            "Q4_K_S (5.27 GB)",
+            "Q4_K_M (5.53 GB -- Recommended for 16 GB)",
+            "Q5_K_M (6.44 GB)",
+            "Q6_K (7.42 GB -- Recommended for 32 GB+)",
+            "Q8_0 (9.60 GB -- highest fidelity)"
+          ) $BilgeAutoQ
+        }
+        default {
+          $QuantRaw = Pick-Quant "Choose Qwen4-35B-A3B Unsloth quantization:" @(
+            "UD-IQ2_XXS (~23.4 GB -- Recommended for 16 GB)",
+            "UD-IQ3_XXS (~26 GB -- Recommended for 24 GB)",
+            "UD-IQ4_XS (~31 GB -- Recommended for 32 GB+)"
+          ) $Q4AutoQ
         }
       }
     }
