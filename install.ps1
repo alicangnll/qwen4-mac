@@ -535,9 +535,11 @@ if ($ModelId -eq "bilge") {
   $Uncensored = "off"
   $MmprojFile = ""
   $DsparkFile = ""
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
-  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
-  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
+  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
+  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
+  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
   $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
   $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } else { $KvType }
@@ -559,9 +561,11 @@ if ($ModelId -eq "bilge") {
   $DsparkFile = Join-Path $ModelDir $InklingDspark
   $Mtp        = "on"
   $MtpMax     = "3"
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
-  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } elseif ($TierGb -lt 24) { "1024" } else { "" }
-  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } elseif ($TierGb -lt 24) { "256" } else { "" }
+  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
+  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
+  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
   $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
   $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } elseif ($TierGb -lt 24) { "q4_0" } else { $KvType }
@@ -582,9 +586,11 @@ if ($ModelId -eq "bilge") {
   $Mtp        = if ($env:MTP) { $env:MTP } else { "on" }
   $MtpMax     = if ($env:MTP_MAX) { $env:MTP_MAX } else { "2" }
   $LazyMode   = if ($env:LAZY_MODE) { $env:LAZY_MODE } elseif ($MemGb -ge 48) { "off" } else { "on" }
-  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 32) { "131072" } elseif ($TierGb -ge 24) { "98304" } else { "81920" }
-  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "" }
-  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "" }
+  # Windows has no wired-limit cap: oversized commit charge can hard-crash the
+  # box, so default contexts are kept conservative (user can raise with CONTEXT=).
+  $Context    = if ($env:CONTEXT) { $env:CONTEXT } elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+  $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
+  $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
   $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
   $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
   $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } else { $KvType }
@@ -899,6 +905,7 @@ $cfgLines = @(
   "BATCH_SIZE=`"$BatchSize`"",
   "UBATCH_SIZE=`"$UbatchSize`"",
   "CACHE_REUSE=`"256`"",
+  "EXTRA_ARGS=`"$(if ($env:EXTRA_ARGS) { $env:EXTRA_ARGS } elseif ($GpuBackend -eq 'cuda' -and $VramGb -lt 12 -and $ModelId -eq 'qwen4') { '--n-cpu-moe 56' })`"",
   "REASONING_PRESERVE=`"off`"",
   "UNCENSORED=`"$Uncensored`"",
   "ENGINE=`"$(if ($env:ENGINE) { $env:ENGINE } elseif ($script:EnginePicked) { $script:EnginePicked } else { 'turboquant' })`"",
