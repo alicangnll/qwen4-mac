@@ -47,9 +47,15 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ```
 
 ### Windows (PowerShell 5.1 / 7 — Yerel GUI + CUDA / Vulkan / CPU)
+
+**Tek satır kurulum (PowerShell'e kopyala-yapıştır):**
+
+```powershell
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+```
+
 ```powershell
 # İlk çalıştırma: Windows GUI seçici açar ve seçiminizi %USERPROFILE%\.config\qwen4-mac\installer.env içine kaydeder
-irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
 # Seçimi değiştirmek için:
 .\install.ps1 -Change

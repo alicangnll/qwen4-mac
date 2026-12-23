@@ -51,9 +51,15 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 ```
 
 ### Windows (PowerShell 5.1 / 7 — Native GUI + CUDA / Vulkan / CPU)
+
+**One-line install (copy-paste into PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
+```
+
 ```powershell
 # First run: opens native Windows GUI picker and remembers your choice in %USERPROFILE%\.config\qwen4-mac\installer.env
-irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.ps1 | iex
 
 # Change your remembered model choice anytime with -Change (or $env:CHANGE="1"):
 .\install.ps1 -Change
