@@ -810,20 +810,40 @@ $cfgLines | Set-Content -Path $ConfigFile -Encoding UTF8
 Ok "Installed CLI to $CliCmd"
 Ok "Saved config to $ConfigFile"
 
-if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
+if ($TurboQuantPreinstalled) {
+  # Engine already installed pre-download; apply context/KV overrides on the
+  # freshly written config and confirm the active engine.
+  if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
+  if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
+  & $CliPs1 engine turboquant | Out-Null
+  Ok "TurboQuant+ engine active"
+} elseif (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
   Say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
   try {
     & $CliPs1 engine turboquant
     if ($LASTEXITCODE -ne 0) {
       Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
       & $CliPs1 engine default | Out-Null
-    } else {
-      if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
-      if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
     }
   } catch {
     Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
     & $CliPs1 engine default | Out-Null
+  }
+}
+
+# Engine install happens AFTER model download in section 6b below (context/KV
+# overrides need the final config), but the binary itself is preinstalled here
+# so a cancelled model download doesn't leave the user without TurboQuant.
+$TurboQuantPreinstalled = $false
+if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
+  Say "Preinstalling TurboQuant+ llama-server engine (before the ~GB model download)..."
+  try {
+    & $CliPs1 engine turboquant --update
+    if ($LASTEXITCODE -eq 0) { $TurboQuantPreinstalled = $true } else {
+      Warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
+    }
+  } catch {
+    Warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
   }
 }
 

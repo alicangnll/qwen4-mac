@@ -1254,20 +1254,43 @@ export QWEN4_SKIP_SETUP=1
 
 ok "Saved config to ${CONF_DIR}/config.env"
 
-# Default to prebuilt TurboQuant+ llama-server release (falls back cleanly to stock llama-server if unavailable)
+# Preinstall TurboQuant+ BEFORE the (potentially long) model download so a
+# Ctrl+C during download still leaves the user with the chosen engine.
+TURBOQUANT_PREINSTALLED=0
 if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
-  say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
-  if "${QWEN4_CLI_BIN}" engine turboquant; then
-    # Preserve explicit CONTEXT / KV_TYPE overrides passed by the user at install time
+  say "Preinstalling TurboQuant+ llama-server engine (before the model download)..."
+  if "${QWEN4_CLI_BIN}" engine turboquant >/dev/null 2>&1; then
+    TURBOQUANT_PREINSTALLED=1
+    ok "TurboQuant+ engine preinstalled"
+  else
+    warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
+  fi
+fi
+
+# Configure the chosen engine (TurboQuant+ already preinstalled before the
+# model download; here we only apply context/KV overrides or fall back).
+if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+  if [ "$TURBOQUANT_PREINSTALLED" -eq 1 ]; then
     if [ "$_USER_SET_CONTEXT" -eq 1 ]; then
       "${QWEN4_CLI_BIN}" context "${CONTEXT}" >/dev/null 2>&1 || true
     fi
     if [ "$_USER_SET_KV" -eq 1 ]; then
       "${QWEN4_CLI_BIN}" kv "${KV_TYPE_K}" "${KV_TYPE_V}" >/dev/null 2>&1 || true
     fi
+    ok "TurboQuant+ engine active"
   else
-    warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
-    "${QWEN4_CLI_BIN}" engine default >/dev/null 2>&1 || true
+    say "Configuring TurboQuant+ llama-server engine (default; switch anytime with 'qwen4 engine default')..."
+    if "${QWEN4_CLI_BIN}" engine turboquant; then
+      if [ "$_USER_SET_CONTEXT" -eq 1 ]; then
+        "${QWEN4_CLI_BIN}" context "${CONTEXT}" >/dev/null 2>&1 || true
+      fi
+      if [ "$_USER_SET_KV" -eq 1 ]; then
+        "${QWEN4_CLI_BIN}" kv "${KV_TYPE_K}" "${KV_TYPE_V}" >/dev/null 2>&1 || true
+      fi
+    else
+      warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+      "${QWEN4_CLI_BIN}" engine default >/dev/null 2>&1 || true
+    fi
   fi
 fi
 
