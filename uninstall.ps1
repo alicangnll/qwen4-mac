@@ -47,8 +47,8 @@ Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | ForEach-Object 
   Ok "Stopped llama-server (PID $($_.Id))"
 }
 
-# 2. Remove CLI, bundled llama.cpp, config, and PATH entry
-Say "Removing CLI, runtime, and config..."
+# 2. Remove CLI, bundled llama.cpp, TurboQuant, config, and PATH entry
+Say "Removing CLI, runtime, TurboQuant, and config..."
 if (Test-Path $ConfDir) {
   Remove-Item -Recurse -Force $ConfDir
   Ok "Removed $ConfDir"
@@ -57,13 +57,28 @@ if (Test-Path $AppRoot) {
   Remove-Item -Recurse -Force $AppRoot
   Ok "Removed $AppRoot"
 }
+$TurboQuantDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
+if (Test-Path $TurboQuantDir) {
+  Remove-Item -Recurse -Force $TurboQuantDir
+  Ok "Removed $TurboQuantDir"
+}
+$LlamaLibLocal = Join-Path $env:USERPROFILE ".local\lib\llama.cpp"
+if (Test-Path $LlamaLibLocal) {
+  Remove-Item -Recurse -Force $LlamaLibLocal
+  Ok "Removed $LlamaLibLocal"
+}
+$LocalBin = Join-Path $env:USERPROFILE ".local\bin"
+foreach ($cli in @((Join-Path $LocalBin "qwen4.ps1"), (Join-Path $LocalBin "qwen4.cmd"))) {
+  if (Test-Path $cli) { Remove-Item -Force $cli; Ok "Removed $cli" }
+}
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath) {
-  $filtered = ($userPath -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $BinDir.TrimEnd('\') }) -join ';'
+  $removeList = @($BinDir.TrimEnd('\'), (Join-Path $env:USERPROFILE ".local\bin").TrimEnd('\'))
+  $filtered = ($userPath -split ';' | Where-Object { $_ -and $removeList -notcontains $_.TrimEnd('\') }) -join ';'
   if ($filtered -ne $userPath) {
     [Environment]::SetEnvironmentVariable("Path", $filtered, "User")
-    Ok "Removed $BinDir from User PATH"
+    Ok "Cleaned install dirs from User PATH"
   }
 }
 
@@ -72,7 +87,7 @@ $foundModels = @()
 if ($CfgModelDir -and (Test-Path $CfgModelDir)) { $foundModels += $CfgModelDir }
 if (Test-Path $ModelsRoot) {
   Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" } |
+    Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Bilge-9B-Talimat-*" } |
     ForEach-Object { if ($foundModels -notcontains $_.FullName) { $foundModels += $_.FullName } }
 }
 

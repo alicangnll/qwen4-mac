@@ -119,7 +119,7 @@ for pf in "${CONF_DIR}/tunnel.pid" "${CONF_DIR}/proxy.pid" "${CONF_DIR}/server.p
   fi
 done
 
-for pattern in "qwen4 _gateway-run" "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini)"; do
+for pattern in "qwen4 _gateway-run" "llama-server.*(Qwen4-35B-A3B|Inkling-2-Mini|Bilge-9B)"; do
   pids="$(pgrep -f "$pattern" 2>/dev/null || true)"
   if [ -n "$pids" ]; then
     echo "$pids" | xargs kill 2>/dev/null || true
@@ -193,7 +193,7 @@ fi
 # 4. Optional: remove downloaded model weights
 MODEL_DIRS=()
 SEEN=":"
-for d in "$CFG_MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-*; do
+for d in "$CFG_MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-*; do
   [ -n "$d" ] && [ -d "$d" ] || continue
   case "$SEEN" in *":${d}:"*) continue ;; esac
   SEEN="${SEEN}${d}:"
