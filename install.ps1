@@ -229,6 +229,7 @@ if (-not $SkipGui) {
 
   # Two-step flow: pick a model, then pick its quantization (Recommended preselected)
   function Pick-Quant([string]$stepTitle, [string[]]$options, [string]$recommended) {
+    if ($QuantRaw) { Say "Quantization: $QuantRaw (from env/argument)"; return $QuantRaw }
     $sel = Show-WinFormsPicker "qwen4-mac Installer" $stepTitle "Next" $options
     if ($sel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
     $q = $sel.Split(" ")[0]
@@ -295,12 +296,65 @@ if (-not $SkipGui) {
     exit 0
   } else {
     switch -Wildcard ($picked) {
-      "1)*" { $ModelRaw = "qwen4"; $Uncensored = "off"; $Vision = "off" }
-      "2)*" { $ModelRaw = "qwen4"; $Uncensored = "on"; $Vision = "off" }
-      "3)*" { $ModelRaw = "inkling"; $Vision = "off" }
-      "4)*" { $ModelRaw = "inkling"; $Vision = "on" }
-      "5)*" { $ModelRaw = "bilge" }
-      "6)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
+      "1)*" {
+        $ModelRaw = "qwen4"; $Uncensored = "off"; $Vision = "off"
+        $QuantRaw = Pick-Quant "Choose Qwen4-35B-A3B Unsloth quantization:" @(
+          "UD-IQ2_XXS (~23.4 GB -- Recommended for 16 GB)",
+          "UD-IQ3_XXS (~26 GB -- Recommended for 24 GB)",
+          "UD-IQ4_XS (~31 GB -- Recommended for 32 GB+)"
+        ) $Q4AutoQ
+      }
+      "2)*" {
+        $ModelRaw = "qwen4"; $Uncensored = "on"; $Vision = "off"
+        $QuantRaw = Pick-Quant "Choose Qwen4-35B-A3B Unsloth quantization:" @(
+          "UD-IQ2_XXS (~23.4 GB -- Recommended for 16 GB)",
+          "UD-IQ3_XXS (~26 GB -- Recommended for 24 GB)",
+          "UD-IQ4_XS (~31 GB -- Recommended for 32 GB+)"
+        ) $Q4AutoQ
+      }
+      "3)*" {
+        $ModelRaw = "inkling"; $Vision = "off"
+        $QuantRaw = Pick-Quant "Choose Inkling-2-Mini quantization:" @(
+          "AD-IQ2_M (8.67 GB -- Recommended for 16 GB)",
+          "AD-IQ2_XXS (10.51 GB)",
+          "AD-IQ3_S (13.34 GB -- 24 GB)",
+          "AD-IQ4_XS (15.08 GB -- 24 GB recommended)",
+          "AD-Q4_K (16.53 GB)",
+          "AD-Q5_K (19.16 GB -- Recommended for 32 GB)",
+          "AD-Q6_K (23.87 GB -- 48 GB+)"
+        ) $InkAutoQ
+      }
+      "4)*" {
+        $ModelRaw = "inkling"; $Vision = "on"
+        $QuantRaw = Pick-Quant "Choose Inkling-2-Mini quantization:" @(
+          "AD-IQ2_M (8.67 GB -- Recommended for 16 GB)",
+          "AD-IQ2_XXS (10.51 GB)",
+          "AD-IQ3_S (13.34 GB -- 24 GB)",
+          "AD-IQ4_XS (15.08 GB -- 24 GB recommended)",
+          "AD-Q4_K (16.53 GB)",
+          "AD-Q5_K (19.16 GB -- Recommended for 32 GB)",
+          "AD-Q6_K (23.87 GB -- 48 GB+)"
+        ) $InkAutoQ
+      }
+      "5)*" {
+        $ModelRaw = "bilge"
+        $QuantRaw = Pick-Quant "Choose Bilge-9B-Talimat quantization:" @(
+          "IQ4_XS (5.00 GB)",
+          "Q4_K_S (5.27 GB)",
+          "Q4_K_M (5.53 GB -- Recommended for 16 GB)",
+          "Q5_K_M (6.44 GB)",
+          "Q6_K (7.42 GB -- Recommended for 32 GB+)",
+          "Q8_0 (9.60 GB -- highest fidelity)"
+        ) $BilgeAutoQ
+      }
+      "6)*" {
+        $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off"
+        $QuantRaw = Pick-Quant "Choose Qwen4-35B-A3B Unsloth quantization (Inkling gets its own recommended):" @(
+          "UD-IQ2_XXS (~23.4 GB -- Recommended for 16 GB)",
+          "UD-IQ3_XXS (~26 GB -- Recommended for 24 GB)",
+          "UD-IQ4_XS (~31 GB -- Recommended for 32 GB+)"
+        ) $Q4AutoQ
+      }
       "7)*" {
         $mPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 1/3" "Choose base model:" "Next" @(
           "Qwen4-35B-A3B (Unsloth -- censored + optional 190 MB Heretic-v3 LoRA)",
@@ -374,48 +428,6 @@ if (-not $SkipGui) {
       }
     }
 
-    # Quantization step for model choices made in the main picker (1-6):
-    # the user picks the quant themselves; Recommended is labeled.
-    if (-not $QuantRaw -and $picked -notlike "7)*") {
-      switch -Wildcard ($ModelRaw) {
-        { $_ -match "atomic" } {
-          $QuantRaw = Pick-Quant "Choose Qwen4 AtomicChat quantization:" @(
-            "AD-IQ2_XXS (~23.1 GB -- Recommended for 16 GB)",
-            "AD-IQ2_XS (~24.2 GB -- Recommended for 24 GB)",
-            "AD-IQ3_S (~31.1 GB -- Recommended for 32 GB)",
-            "AD-IQ4_XS (~35.4 GB -- Recommended for 36 GB+)"
-          ) $(if ($TierGb -ge 36) { "AD-IQ4_XS" } elseif ($TierGb -ge 32) { "AD-IQ3_S" } elseif ($TierGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" })
-        }
-        { Normalize-Model $_ -eq "inkling" } {
-          $QuantRaw = Pick-Quant "Choose Inkling-2-Mini quantization:" @(
-            "AD-IQ2_M (8.67 GB -- Recommended for 16 GB)",
-            "AD-IQ2_XXS (10.51 GB -- 16 GB)",
-            "AD-IQ3_S (13.34 GB -- 24 GB)",
-            "AD-IQ4_XS (15.08 GB -- 24 GB)",
-            "AD-Q4_K (16.53 GB -- 24 GB+)",
-            "AD-Q5_K (19.16 GB -- Recommended for 32 GB)",
-            "AD-Q6_K (23.87 GB -- 48 GB+)"
-          ) $InkAutoQ
-        }
-        { Normalize-Model $_ -eq "bilge" } {
-          $QuantRaw = Pick-Quant "Choose Bilge-9B-Talimat quantization:" @(
-            "IQ4_XS (5.00 GB)",
-            "Q4_K_S (5.27 GB)",
-            "Q4_K_M (5.53 GB -- Recommended for 16 GB)",
-            "Q5_K_M (6.44 GB)",
-            "Q6_K (7.42 GB -- Recommended for 32 GB+)",
-            "Q8_0 (9.60 GB -- highest fidelity)"
-          ) $BilgeAutoQ
-        }
-        default {
-          $QuantRaw = Pick-Quant "Choose Qwen4-35B-A3B Unsloth quantization:" @(
-            "UD-IQ2_XXS (~23.4 GB -- Recommended for 16 GB)",
-            "UD-IQ3_XXS (~26 GB -- Recommended for 24 GB)",
-            "UD-IQ4_XS (~31 GB -- Recommended for 32 GB+)"
-          ) $Q4AutoQ
-        }
-      }
-    }
   }
 }
 

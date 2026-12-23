@@ -284,13 +284,27 @@ Choose what you want to install:"
     exit 0
   fi
 
+  pick_quant_for_model() {
+    [ -n "${QUANT:-}" ] && return 0
+    local q_list=() q_rec="" q_pick
+    case "$MODEL" in
+      bilge)  q_list=("IQ4_XS (5.00 GB)" "Q4_K_S (5.27 GB)" "Q4_K_M (5.53 GB -- 16 GB recommended)" "Q5_K_M (6.44 GB)" "Q6_K (7.42 GB -- 32 GB+ recommended)" "Q8_0 (9.60 GB -- highest fidelity)"); q_rec="$_BILGE_Q" ;;
+      inkling) q_list=("AD-IQ2_M (8.67 GB -- 16 GB recommended)" "AD-IQ2_XXS (10.51 GB)" "AD-IQ2_S (11.64 GB)" "AD-IQ3_S (13.34 GB -- 24 GB)" "AD-IQ4_XS (15.08 GB -- 24 GB recommended)" "AD-Q4_K (16.53 GB)" "AD-Q5_K (19.16 GB -- 32 GB recommended)" "AD-Q6_K (23.87 GB -- 48 GB+)"); q_rec="$_INK_Q" ;;
+      qwen4)  q_list=("UD-IQ2_XXS (~23.4 GB -- 16 GB recommended)" "UD-IQ3_XXS (~26 GB -- 24 GB recommended)" "UD-IQ4_XS (~31 GB -- 32 GB+ recommended)"); q_rec="$_Q4_Q" ;;
+    esac
+    q_pick="$(gui_choose "qwen4-mac Installer -- Quantization for ${MEM_GB} GB RAM (Recommended: ${q_rec})" "Choose quantization:" "Next" "${q_list[@]}")"
+    [ "$q_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
+    QUANT="${q_pick%% *}"
+    say "Selected quantization: ${QUANT} (Recommended: ${q_rec})"
+  }
+
   case "$sel" in
-    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off" ;;
-    "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off" ;;
-    "3)"*) MODEL="inkling"; VISION="off" ;;
-    "4)"*) MODEL="inkling"; VISION="on" ;;
-    "5)"*) MODEL="bilge" ;;
-    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off" ;;
+    "1)"*) MODEL="qwen4"; UNCENSORED="${UNCENSORED:-off}"; VISION="off"; pick_quant_for_model ;;
+    "2)"*) MODEL="qwen4"; UNCENSORED="on"; VISION="off"; pick_quant_for_model ;;
+    "3)"*) MODEL="inkling"; VISION="off"; pick_quant_for_model ;;
+    "4)"*) MODEL="inkling"; VISION="on"; pick_quant_for_model ;;
+    "5)"*) MODEL="bilge"; pick_quant_for_model ;;
+    "6)"*) MODEL="both"; UNCENSORED="${UNCENSORED:-on}"; VISION="off"; pick_quant_for_model ;;
     "7)"*)
       local m_sel q_sel ex_sel
       m_sel="$(gui_choose "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" \
@@ -362,19 +376,6 @@ Choose what you want to install:"
           case "$ex_sel" in Yes*) UNCENSORED="on" ;; *) UNCENSORED="off" ;; esac
           ;;
       esac
-      ;;
-    "1)"|"2)"|"3)"|"4)"|"5)"|"6)")
-      # Quantization step for main-picker choices (1-6): user picks quant themselves
-      local q_list q_rec q_pick
-      case "$MODEL" in
-        bilge)  q_list=("IQ4_XS (5.00 GB)" "Q4_K_S (5.27 GB)" "Q4_K_M (5.53 GB — 16 GB recommended)" "Q5_K_M (6.44 GB)" "Q6_K (7.42 GB — 32 GB+ recommended)" "Q8_0 (9.60 GB — highest fidelity)"); q_rec="$_BILGE_Q" ;;
-        inkling) q_list=("AD-IQ2_M (8.67 GB — 16 GB recommended)" "AD-IQ2_XXS (10.51 GB)" "AD-IQ2_S (11.64 GB)" "AD-IQ3_S (13.34 GB — 24 GB)" "AD-IQ4_XS (15.08 GB — 24 GB recommended)" "AD-Q4_K (16.53 GB)" "AD-Q5_K (19.16 GB — 32 GB recommended)" "AD-Q6_K (23.87 GB)"); q_rec="$_INK_Q" ;;
-        qwen4)  q_list=("UD-IQ2_XXS (~23.4 GB — 16 GB recommended)" "UD-IQ3_XXS (~26 GB — 24 GB recommended)" "UD-IQ4_XS (~31 GB — 32 GB+ recommended)"); q_rec="$_Q4_Q" ;;
-      esac
-      q_pick="$(gui_choose "qwen4-mac Installer — Quantization for ${MEM_GB} GB RAM (Recommended: ${q_rec})" "Choose quantization:" "Next" "${q_list[@]}")"
-      [ "$q_pick" = "__CANCELLED__" ] && { say "Installation cancelled."; exit 0; }
-      QUANT="${q_pick%% *}"
-      say "Selected quantization: ${QUANT} (Recommended: ${q_rec})"
       ;;
   esac
   return 0
