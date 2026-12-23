@@ -18,6 +18,59 @@ param(
   [switch]$NoStart
 )
 
+# Engine selection -- ASKED ON EVERY INSTALL, FIRST THING (before any
+# remembered-choice shortcut), because the engine is a machine-level choice
+# the user may want to flip between installs. Skipped only when ENGINE
+# env/argument is set. $env:ENGINE is set so every later stage sees it.
+if (-not $env:ENGINE -and -not ($Model -and $Model -ne "choose")) {
+  $eSel = "__GUI_ERR__"
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "qwen4-mac Installer"
+    $form.Size = New-Object System.Drawing.Size(560, 220)
+    $form.StartPosition = "CenterScreen"
+    $form.Topmost = $true
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = "Choose the llama-server engine (Recommended: TurboQuant+):"
+    $lbl.Location = New-Object System.Drawing.Point(15, 12)
+    $lbl.Size = New-Object System.Drawing.Size(520, 24)
+    $form.Controls.Add($lbl)
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Location = New-Object System.Drawing.Point(15, 40)
+    $list.Size = New-Object System.Drawing.Size(520, 96)
+    [void]$list.Items.Add("TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)")
+    [void]$list.Items.Add("Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)")
+    $list.SelectedIndex = 0
+    $form.Controls.Add($list)
+    $btn = New-Object System.Windows.Forms.Button
+    $btn.Text = "Next"
+    $btn.Location = New-Object System.Drawing.Point(440, 148)
+    $btn.Size = New-Object System.Drawing.Size(95, 30)
+    $btn.Add_Click({ $form.Tag = "OK"; $form.Close() })
+    $form.Controls.Add($btn)
+    $form.CancelButton = $btn
+    [void]$form.ShowDialog()
+    if ($form.Tag -eq "OK" -and $list.SelectedIndex -ge 0) {
+      $eSel = $list.Items[$list.SelectedIndex]
+    }
+  } catch { $eSel = "__GUI_ERR__" }
+
+  if ($eSel -eq "__GUI_ERR__" -or $eSel -eq "__CANCELLED__") {
+    # Terminal fallback (SSH, server core, or WinForms unavailable)
+    if ($eSel -eq "__CANCELLED__") { Write-Host "Installation cancelled."; exit 0 }
+    Write-Host ""
+    Write-Host "==> Choose inference engine (Recommended: TurboQuant+):"
+    Write-Host "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, prebuilt)"
+    Write-Host "  2) Default       (stock llama-server; switch later: qwen4 engine turboquant)"
+    $eans = Read-Host "Select engine [1-2] (Enter = Recommended)"
+    $eSel = if ($eans -eq "2") { "Default llama.cpp (stock llama-server)" } else { "TurboQuant+ (prebuilt)" }
+  }
+  $env:ENGINE = if ($eSel -like "Default*") { "default" } else { "turboquant" }
+  Write-Host "==> Selected engine: $env:ENGINE"
+}
+
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -293,13 +346,6 @@ if (-not $SkipGui) {
     }
     # Terminal-mode engine step
     if (-not $env:ENGINE) {
-      Write-Host ""
-      Say "Choose inference engine (Recommended: TurboQuant+):"
-      Write-Host "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, prebuilt)"
-      Write-Host "  2) Default       (stock llama-server; switch later: qwen4 engine turboquant)"
-      $eans = Read-Host "Select engine [1-2] (Enter = Recommended)"
-      $script:EnginePicked = if ($eans -eq "2") { "default" } else { "turboquant" }
-      Say "Selected engine: $script:EnginePicked"
     }
   } elseif ($picked -eq "__CANCELLED__") {
     Say "Installation cancelled."
@@ -441,27 +487,6 @@ if (-not $SkipGui) {
   }
 }
 
-# Engine selection -- ASKED ON EVERY INSTALL (remembered choice included),
-# because the engine is a machine-level choice the user may want to flip
-# between installs. Skipped only when ENGINE env/argument is set.
-if (-not $script:EnginePicked -and -not $env:ENGINE) {
-  if (-not $SkipGui) {
-    $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
-      "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
-      "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
-    )
-    if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
-    $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
-  } else {
-    Write-Host ""
-    Say "Choose inference engine (Recommended: TurboQuant+):"
-    Write-Host "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, prebuilt)"
-    Write-Host "  2) Default       (stock llama-server; switch later: qwen4 engine turboquant)"
-    $eans = Read-Host "Select engine [1-2] (Enter = Recommended)"
-    $script:EnginePicked = if ($eans -eq "2") { "default" } else { "turboquant" }
-  }
-  Say "Selected engine: $script:EnginePicked"
-}
 
 $IsQwen4Atomic = ($ModelRaw -match "atomic") -or ($QuantRaw -like "AD-*" -and (Normalize-Model $ModelRaw) -eq "qwen4")
 if ($IsQwen4Atomic) { $Uncensored = "baked-atomic" }
