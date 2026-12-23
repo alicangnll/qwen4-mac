@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   Native Windows CLI launcher & manager for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored
@@ -409,10 +409,10 @@ function Cmd-Model($subArgs) {
       Write-Host "  Uncensored: $($cfg.UNCENSORED) (toggle: qwen4 uncensored on | qwen4 censored)"
       Write-Host ""
       Write-Host "Available models:"
-      Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo — censored + 190 MB Heretic-v3 LoRA)"
-      Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo — optional baked abliterated AD-IQ2_XXS)"
+      Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo -- censored + 190 MB Heretic-v3 LoRA)"
+      Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo -- optional baked abliterated AD-IQ2_XXS)"
       Write-Host "  inkling            Inkling-2-Mini-Uncensored ($InklingRepo)"
-      Write-Host "  bilge              Bilge-9B-Talimat ($BilgeRepo — Türkçe dense chat, 'Built with Bilge' attribution required)"
+      Write-Host "  bilge              Bilge-9B-Talimat ($BilgeRepo -- Turkce dense chat, 'Built with Bilge' attribution required)"
       Write-Host ""
       Write-Host "Switch: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"
     }
@@ -783,7 +783,7 @@ function Cmd-Upgrade($subArgs) {
 
   if ($doEng) {
     if ($cfg.ENGINE -ne "turboquant" -and -not $force) {
-      Write-Host "Engine is '$($cfg.ENGINE)' (not turboquant) — skipping TurboQuant+ download (use --engine --force to install)."
+      Write-Host "Engine is '$($cfg.ENGINE)' (not turboquant) -- skipping TurboQuant+ download (use --engine --force to install)."
     } elseif (-not $tqInfo) {
       Write-Host "Warning: no Windows TurboQuant+ release asset found." -ForegroundColor Yellow
     } else {
@@ -1076,7 +1076,7 @@ function Cmd-Uncensored($subArgs) {
       Write-Host "Censored mode saved (UNCENSORED=off, standard Unsloth weights)."
       if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
     }
-    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) (Heretic-v3 LoRA — toggle: qwen4 uncensored on | qwen4 censored)" }
+    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) (Heretic-v3 LoRA -- toggle: qwen4 uncensored on | qwen4 censored)" }
   }
 }
 
@@ -1151,7 +1151,7 @@ function Cmd-Uninstall($subArgs) {
 
 function Show-Usage {
   @"
-qwen4 (Windows) — Run Qwen4-35B-A3B or Inkling-2-Mini-Uncensored locally via llama.cpp
+qwen4 (Windows) -- Run Qwen4-35B-A3B or Inkling-2-Mini-Uncensored locally via llama.cpp
 
 Usage:
   qwen4 start [-d] [--ngl N] [--context N] [--port N] [--no-thinking]

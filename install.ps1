@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   One-line Windows installer for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored (llama.cpp)
@@ -218,13 +218,13 @@ if (-not $SkipGui) {
   $gpuSummary = if ($VramGb -gt 0) { "$GpuName (${VramGb} GB VRAM)" } else { "$GpuName" }
   $subtitle = "Detected: $CpuName | ${MemGb} GB RAM | $gpuSummary`nChoose what you want to install:"
   $opts = @(
-    "1) Qwen4-35B-A3B — Standard / Censored ($Q4AutoQ, $Q4AutoSz, 196K ctx)",
+    "1) Qwen4-35B-A3B -- Standard / Censored ($Q4AutoQ, $Q4AutoSz, 196K ctx)",
     "2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA ($Q4AutoQ + 190 MB LoRA, 5ms censored toggle, 160K ctx)",
-    "3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 256K ctx)",
+    "3) Inkling-2-Mini-Uncensored -- Best Cybersec/Code MoE ($InkAutoQ, $InkAutoSz, 256K ctx)",
     "4) Inkling-2-Mini-Uncensored + Vision ($InkAutoQ + 0.64 GB mmproj)",
-    "5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, $BilgeAutoQ, $BilgeAutoSz)",
-    "6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (install both)",
-    "7) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
+    "5) Bilge-9B-Talimat -- Turkce dense chat (TUBITAK Bilge-9B-base turevi, $BilgeAutoQ, $BilgeAutoSz)",
+    "6) Both Fast MoEs -- Qwen4 + Heretic-v3 + Inkling-2-Mini (install both)",
+    "7) Custom -- Pick model, AtomicChat abliterated, or quantization manually..."
   )
 
   Say "Opening graphical model selector..."
@@ -256,19 +256,19 @@ if (-not $SkipGui) {
       "5)*" { $ModelRaw = "bilge" }
       "6)*" { $ModelRaw = "both"; $Uncensored = "on"; $Vision = "off" }
       "7)*" {
-        $mPick = Show-WinFormsPicker "qwen4-mac Installer — Step 1/3" "Choose base model:" "Next" @(
-          "Qwen4-35B-A3B (Unsloth — censored + optional 190 MB Heretic-v3 LoRA)",
+        $mPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 1/3" "Choose base model:" "Next" @(
+          "Qwen4-35B-A3B (Unsloth -- censored + optional 190 MB Heretic-v3 LoRA)",
           "Qwen4-35B-A3B AtomicChat (optional baked abliterated AD-IQ2_XXS, 196K ctx)",
           "Inkling-2-Mini-Uncensored (26B MoE / 3.4B active, best cybersec/coding, 8.67 GB)",
-          "Bilge-9B-Talimat (TÜBİTAK Bilge-9B-base türevi, Türkçe dense chat, 5.53 GB)"
+          "Bilge-9B-Talimat (TUBITAK Bilge-9B-base turevi, Turkce dense chat, 5.53 GB)"
         )
         if ($mPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
         if ($mPick -like "Bilge*") {
           $ModelRaw = "bilge"
-          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/2" "Choose Bilge quantization (recommended: $BilgeAutoQ):" "Install" @(
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 2/2" "Choose Bilge quantization (recommended: $BilgeAutoQ):" "Install" @(
             "IQ4_XS (5.00 GB)",
             "Q4_K_S (5.27 GB)",
-            "Q4_K_M (5.53 GB — recommended)",
+            "Q4_K_M (5.53 GB -- recommended)",
             "Q5_K_S (6.29 GB)",
             "Q5_K_M (6.44 GB)",
             "Q6_K (7.42 GB)",
@@ -279,48 +279,48 @@ if (-not $SkipGui) {
         }
         elseif ($mPick -like "Inkling*") {
           $ModelRaw = "inkling"
-          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose quantization (recommended: $InkAutoQ):" "Next" @(
-            "AD-IQ2_M (8.67 GB — 16 GB recommended)",
-            "AD-IQ2_XXS (10.51 GB — 16 GB)",
-            "AD-IQ2_S (11.64 GB — 16 GB tight)",
-            "AD-IQ3_S (13.34 GB — 24 GB)",
-            "AD-IQ4_XS (15.08 GB — 24 GB recommended)",
-            "AD-Q4_K (16.53 GB — 24 GB+)",
-            "AD-Q5_K (19.16 GB — 32 GB recommended)",
-            "AD-Q6_K (23.87 GB — 48 GB+)",
-            "Q8_0 (27.82 GB — 64 GB+)"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 2/3" "Choose quantization (recommended: $InkAutoQ):" "Next" @(
+            "AD-IQ2_M (8.67 GB -- 16 GB recommended)",
+            "AD-IQ2_XXS (10.51 GB -- 16 GB)",
+            "AD-IQ2_S (11.64 GB -- 16 GB tight)",
+            "AD-IQ3_S (13.34 GB -- 24 GB)",
+            "AD-IQ4_XS (15.08 GB -- 24 GB recommended)",
+            "AD-Q4_K (16.53 GB -- 24 GB+)",
+            "AD-Q5_K (19.16 GB -- 32 GB recommended)",
+            "AD-Q6_K (23.87 GB -- 48 GB+)",
+            "Q8_0 (27.82 GB -- 64 GB+)"
           )
           if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $QuantRaw = $qPick.Split(" ")[0]
-          $vPick = Show-WinFormsPicker "qwen4-mac Installer — Step 3/3" "Include Vision projector (+0.64 GB mmproj)?" "Install" @(
-            "Yes — Add Vision Projector (+0.64 GB mmproj)",
-            "No — Text Only"
+          $vPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 3/3" "Include Vision projector (+0.64 GB mmproj)?" "Install" @(
+            "Yes -- Add Vision Projector (+0.64 GB mmproj)",
+            "No -- Text Only"
           )
           if ($vPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $Vision = if ($vPick -like "Yes*") { "on" } else { "off" }
         } elseif ($mPick -like "*AtomicChat*") {
           $ModelRaw = "qwen4-atomic"
           $Uncensored = "baked-atomic"
-          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/2" "Choose AtomicChat quantization (recommended: $Q4UAutoQ):" "Install" @(
-            "AD-IQ2_XXS (~23.1 GB — 16 GB recommended)",
-            "AD-IQ2_XS (~24.2 GB — 24 GB recommended)",
-            "AD-IQ3_S (~31.1 GB — 32 GB recommended)",
-            "AD-IQ4_XS (~35.4 GB — 36 GB+ recommended)"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 2/2" "Choose AtomicChat quantization (recommended: $Q4UAutoQ):" "Install" @(
+            "AD-IQ2_XXS (~23.1 GB -- 16 GB recommended)",
+            "AD-IQ2_XS (~24.2 GB -- 24 GB recommended)",
+            "AD-IQ3_S (~31.1 GB -- 32 GB recommended)",
+            "AD-IQ4_XS (~35.4 GB -- 36 GB+ recommended)"
           )
           if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $QuantRaw = $qPick.Split(" ")[0]
         } else {
           $ModelRaw = "qwen4"
-          $qPick = Show-WinFormsPicker "qwen4-mac Installer — Step 2/3" "Choose Unsloth quantization (recommended: $Q4AutoQ):" "Next" @(
-            "UD-IQ2_XXS (~23.4 GB — 16 GB recommended)",
-            "UD-IQ3_XXS (~26 GB — 24 GB recommended)",
-            "UD-IQ4_XS (~31 GB — 32 GB+ recommended)"
+          $qPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 2/3" "Choose Unsloth quantization (recommended: $Q4AutoQ):" "Next" @(
+            "UD-IQ2_XXS (~23.4 GB -- 16 GB recommended)",
+            "UD-IQ3_XXS (~26 GB -- 24 GB recommended)",
+            "UD-IQ4_XS (~31 GB -- 32 GB+ recommended)"
           )
           if ($qPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $QuantRaw = $qPick.Split(" ")[0]
-          $uPick = Show-WinFormsPicker "qwen4-mac Installer — Step 3/3" "Enable 190 MB Heretic-v3 Uncensored LoRA?" "Install" @(
-            "Yes — Enable Heretic-v3 Uncensored LoRA (+190 MB)",
-            "No — Standard Censored Qwen4-35B-A3B"
+          $uPick = Show-WinFormsPicker "qwen4-mac Installer -- Step 3/3" "Enable 190 MB Heretic-v3 Uncensored LoRA?" "Install" @(
+            "Yes -- Enable Heretic-v3 Uncensored LoRA (+190 MB)",
+            "No -- Standard Censored Qwen4-35B-A3B"
           )
           if ($uPick -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
           $Uncensored = if ($uPick -like "Yes*") { "on" } else { "off" }
@@ -694,14 +694,14 @@ if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
   try {
     & $CliPs1 engine turboquant
     if ($LASTEXITCODE -ne 0) {
-      Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+      Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
       & $CliPs1 engine default | Out-Null
     } else {
       if ($env:CONTEXT) { & $CliPs1 context $env:CONTEXT | Out-Null }
       if ($env:KV_TYPE -or $env:KV_TYPE_K -or $env:KV_TYPE_V) { & $CliPs1 kv $KvTypeK $KvTypeV | Out-Null }
     }
   } catch {
-    Warn "Prebuilt TurboQuant+ release unavailable right now — falling back to stock llama-server."
+    Warn "Prebuilt TurboQuant+ release unavailable right now -- falling back to stock llama-server."
     & $CliPs1 engine default | Out-Null
   }
 }
