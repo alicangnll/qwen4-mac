@@ -1052,6 +1052,36 @@ download_resumable() {
   fi
 }
 
+# 5c. Preinstall TurboQuant+ BEFORE the (potentially long) model download so a
+# Ctrl+C during download still leaves the user with the chosen engine.
+# Standalone: direct GitHub release download, no qwen4 CLI dependency.
+TURBOQUANT_PREINSTALLED=0
+if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+  say "Preinstalling TurboQuant+ llama-server engine (10 MB, before the model download)..."
+  _tq_asset=""
+  case "$OS_NAME:$ARCH_NAME" in
+    Darwin:arm64|Darwin:aarch64) _tq_asset="turboquant-llama-macos-arm64.tar.gz" ;;
+    Linux:x86_64|Linux:amd64)    _tq_asset="turboquant-llama-linux-x64.tar.gz" ;;
+    Linux:aarch64|Linux:arm64)   _tq_asset="turboquant-llama-linux-arm64.tar.gz" ;;
+  esac
+  _tq_url="https://github.com/alicangnll/turboquant_plus/releases/latest/download/${_tq_asset}"
+  _tq_tmp="$(mktemp -d)"
+  if [ -n "$_tq_asset" ] && curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${_tq_tmp}/${_tq_asset}" "$_tq_url" 2>/dev/null; then
+    mkdir -p "$HOME/.local/lib/turboquant"
+    tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" 2>/dev/null || tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" --strip-components=1 2>/dev/null
+    chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null
+    if [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
+      TURBOQUANT_PREINSTALLED=1
+      ok "TurboQuant+ engine preinstalled: $HOME/.local/lib/turboquant/llama-server"
+    else
+      warn "TurboQuant+ archive extracted but llama-server not found -- will retry after model download."
+    fi
+  else
+    warn "TurboQuant+ release download failed (GitHub unreachable?) -- will retry after model download."
+  fi
+  rm -rf "$_tq_tmp"
+fi
+
 mkdir -p "$MODEL_DIR"
 if [ "$MODEL" = "bilge" ]; then
   HF_ENDPOINT="$(select_fastest_hf_endpoint "${HF_REPO}/resolve/main/${MODEL_FILE_NAME}")"
@@ -1196,6 +1226,7 @@ else
   ok "Installed CLI to ${BIN_DIR}/qwen4"
 fi
 
+
 cat > "${CONF_DIR}/config.env" <<EOF
 MODEL="${MODEL}"
 QUANT="${QUANT}"
@@ -1244,23 +1275,16 @@ export QWEN4_SKIP_SETUP=1
 
 ok "Saved config to ${CONF_DIR}/config.env"
 
-# Preinstall TurboQuant+ BEFORE the (potentially long) model download so a
-# Ctrl+C during download still leaves the user with the chosen engine.
-TURBOQUANT_PREINSTALLED=0
-if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
-  say "Preinstalling TurboQuant+ llama-server engine (before the model download)..."
-  if "${QWEN4_CLI_BIN}" engine turboquant >/dev/null 2>&1; then
-    TURBOQUANT_PREINSTALLED=1
-    ok "TurboQuant+ engine preinstalled"
-  else
-    warn "Prebuilt TurboQuant+ release unavailable right now -- will fall back to stock llama-server after download."
-  fi
-fi
+
 
 # Configure the chosen engine (TurboQuant+ already preinstalled before the
 # model download; here we only apply context/KV overrides or fall back).
 if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
   if [ "$TURBOQUANT_PREINSTALLED" -eq 1 ]; then
+    # Preinstalled before the model download; engine turboquant is idempotent
+    # here (candidates check finds the binary, no re-download) and writes
+    # ENGINE/LLAMA_SERVER_BIN into config.env.
+    "${QWEN4_CLI_BIN}" engine turboquant >/dev/null 2>&1 || true
     if [ "$_USER_SET_CONTEXT" -eq 1 ]; then
       "${QWEN4_CLI_BIN}" context "${CONTEXT}" >/dev/null 2>&1 || true
     fi
