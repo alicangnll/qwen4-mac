@@ -729,7 +729,34 @@ if (-not (Test-LlamaSupportsLazy $LlamaExe) -and -not ($env:ENGINE -eq "turboqua
 }
 Ok "llama-server ready: $LlamaExe"
 
-# 4. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable curl.exe; set $env:USE_ARIA2="1" for aria2c)
+# 4. Install qwen4.ps1 + qwen4.cmd CLI shim & add to User PATH
+$CliPs1 = Join-Path $BinDir "qwen4.ps1"
+$CliCmd = Join-Path $BinDir "qwen4.cmd"
+
+$LocalCli = if ($PSScriptRoot) { Join-Path $PSScriptRoot "qwen4.ps1" } else { "" }
+if ($LocalCli -and (Test-Path $LocalCli)) {
+  Copy-Item -Path $LocalCli -Destination $CliPs1 -Force
+} else {
+  & curl.exe -fsSL "$RepoRaw/qwen4.ps1" -o $CliPs1
+  if ($LASTEXITCODE -ne 0) { Die "Failed to download qwen4.ps1 from $RepoRaw/qwen4.ps1" }
+}
+
+@"
+@echo off
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0qwen4.ps1" %*
+"@ | Set-Content -Path $CliCmd -Encoding ASCII
+
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if (-not $userPath) { $userPath = "" }
+if (($userPath -split ';') -notcontains $BinDir) {
+  $newPath = if ($userPath) { "$userPath;$BinDir" } else { $BinDir }
+  [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+  $env:Path = "$BinDir;$env:Path"
+  Ok "Added $BinDir to User PATH"
+}
+
+
+# 5. Auto-select fastest HuggingFace mirror & download GGUF model files (resumable curl.exe; set $env:USE_ARIA2="1" for aria2c)
 function Select-FastestHfEndpoint([string]$RelPath) {
   if ($HfEndpoint) { return $HfEndpoint }
   $cands = @("https://huggingface.co", "https://hf-mirror.com")
@@ -847,32 +874,6 @@ if ($InstallBoth) {
     Ok "Companion model ready: $bothQ4Dir"
   }
   Ok "Both models installed! Switch anytime with: qwen4 model use qwen4 | qwen4 model use inkling"
-}
-
-# 5. Install qwen4.ps1 + qwen4.cmd CLI shim & add to User PATH
-$CliPs1 = Join-Path $BinDir "qwen4.ps1"
-$CliCmd = Join-Path $BinDir "qwen4.cmd"
-
-$LocalCli = if ($PSScriptRoot) { Join-Path $PSScriptRoot "qwen4.ps1" } else { "" }
-if ($LocalCli -and (Test-Path $LocalCli)) {
-  Copy-Item -Path $LocalCli -Destination $CliPs1 -Force
-} else {
-  & curl.exe -fsSL "$RepoRaw/qwen4.ps1" -o $CliPs1
-  if ($LASTEXITCODE -ne 0) { Die "Failed to download qwen4.ps1 from $RepoRaw/qwen4.ps1" }
-}
-
-@"
-@echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0qwen4.ps1" %*
-"@ | Set-Content -Path $CliCmd -Encoding ASCII
-
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not $userPath) { $userPath = "" }
-if (($userPath -split ';') -notcontains $BinDir) {
-  $newPath = if ($userPath) { "$userPath;$BinDir" } else { $BinDir }
-  [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-  $env:Path = "$BinDir;$env:Path"
-  Ok "Added $BinDir to User PATH"
 }
 
 # 6. Write config.env

@@ -1006,6 +1006,71 @@ else
   ok "cloudflared already installed ($(cloudflared --version 2>&1 | head -n 1))"
 fi
 
+# 7. Install qwen4 helper CLI and save config
+BIN_DIR="${HOME}/.local/bin"
+CONF_DIR="${HOME}/.config/qwen4-mac"
+mkdir -p "$BIN_DIR" "$CONF_DIR"
+
+PKG_MANAGED="${QWEN4_MANAGED_BY_PKG:-0}"
+if [ "$PKG_MANAGED" != "1" ]; then
+  _existing_q4="$(command -v qwen4 2>/dev/null || true)"
+  case "$_existing_q4" in
+    /opt/homebrew/bin/qwen4|/home/linuxbrew/*/bin/qwen4|/usr/bin/qwen4)
+      if [ "$_existing_q4" = "/usr/bin/qwen4" ] || [ "$(readlink "$_existing_q4" 2>/dev/null || true)" != "${BIN_DIR}/qwen4" ]; then
+        PKG_MANAGED=1
+      fi
+      ;;
+  esac
+fi
+
+QWEN4_CLI_BIN="${BIN_DIR}/qwen4"
+if [ "$PKG_MANAGED" = "1" ] && [ -n "${QWEN4_PKG_BIN:-}" ] && [ -x "${QWEN4_PKG_BIN}" ]; then
+  QWEN4_CLI_BIN="${QWEN4_PKG_BIN}"
+  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
+elif [ "$PKG_MANAGED" = "1" ] && command -v qwen4 >/dev/null 2>&1; then
+  QWEN4_CLI_BIN="$(command -v qwen4)"
+  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
+else
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+  if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/qwen4" ]; then
+    cp "${SCRIPT_DIR}/qwen4" "${BIN_DIR}/qwen4"
+  else
+    curl -fsSL "${REPO_RAW}/qwen4" -o "${BIN_DIR}/qwen4"
+  fi
+  chmod +x "${BIN_DIR}/qwen4"
+  ok "Installed CLI to ${BIN_DIR}/qwen4"
+fi
+
+
+# Also symlink into /opt/homebrew/bin (or /usr/local/bin) when NOT managed by Homebrew/APT
+if [ "$PKG_MANAGED" != "1" ]; then
+  for _sys_bin in /opt/homebrew/bin /usr/local/bin; do
+    if [ -d "$_sys_bin" ] && [ -w "$_sys_bin" ]; then
+      ln -sf "${BIN_DIR}/qwen4" "${_sys_bin}/qwen4"
+      ok "Symlinked ${_sys_bin}/qwen4 -> ${BIN_DIR}/qwen4"
+      break
+    fi
+  done
+fi
+
+# Ensure ~/.local/bin is persisted in the user's shell rc file so future shells always find qwen4
+_add_path_rc() {
+  local rc="$1"
+  if [ -f "$rc" ] || [ "$2" = "create" ]; then
+    if ! grep -qs '\.local/bin' "$rc" 2>/dev/null; then
+      printf '\n# qwen4-mac\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+      ok "Added ~/.local/bin to ${rc}"
+    fi
+  fi
+}
+if [ "$OS_NAME" = "Darwin" ]; then
+  _add_path_rc "${HOME}/.zshrc" "create"
+else
+  _add_path_rc "${HOME}/.bashrc" "create"
+  _add_path_rc "${HOME}/.zshrc" "existing"
+fi
+
+
 # 6. Auto-select fastest HuggingFace mirror & download GGUF model file(s) (resumable curl; set USE_ARIA2=1 for aria2c)
 select_fastest_hf_endpoint() {
   local rel_path="$1"
@@ -1194,41 +1259,6 @@ if [ "$INSTALL_BOTH" -eq 1 ]; then
   ok "Both models installed! Gateway exposes both in /v1/models and auto-switches on demand (1 in RAM at a time)."
 fi
 
-# 7. Install qwen4 helper CLI and save config
-BIN_DIR="${HOME}/.local/bin"
-CONF_DIR="${HOME}/.config/qwen4-mac"
-mkdir -p "$BIN_DIR" "$CONF_DIR"
-
-PKG_MANAGED="${QWEN4_MANAGED_BY_PKG:-0}"
-if [ "$PKG_MANAGED" != "1" ]; then
-  _existing_q4="$(command -v qwen4 2>/dev/null || true)"
-  case "$_existing_q4" in
-    /opt/homebrew/bin/qwen4|/home/linuxbrew/*/bin/qwen4|/usr/bin/qwen4)
-      if [ "$_existing_q4" = "/usr/bin/qwen4" ] || [ "$(readlink "$_existing_q4" 2>/dev/null || true)" != "${BIN_DIR}/qwen4" ]; then
-        PKG_MANAGED=1
-      fi
-      ;;
-  esac
-fi
-
-QWEN4_CLI_BIN="${BIN_DIR}/qwen4"
-if [ "$PKG_MANAGED" = "1" ] && [ -n "${QWEN4_PKG_BIN:-}" ] && [ -x "${QWEN4_PKG_BIN}" ]; then
-  QWEN4_CLI_BIN="${QWEN4_PKG_BIN}"
-  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
-elif [ "$PKG_MANAGED" = "1" ] && command -v qwen4 >/dev/null 2>&1; then
-  QWEN4_CLI_BIN="$(command -v qwen4)"
-  ok "Using package-managed CLI: ${QWEN4_CLI_BIN}"
-else
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-  if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/qwen4" ]; then
-    cp "${SCRIPT_DIR}/qwen4" "${BIN_DIR}/qwen4"
-  else
-    curl -fsSL "${REPO_RAW}/qwen4" -o "${BIN_DIR}/qwen4"
-  fi
-  chmod +x "${BIN_DIR}/qwen4"
-  ok "Installed CLI to ${BIN_DIR}/qwen4"
-fi
-
 
 cat > "${CONF_DIR}/config.env" <<EOF
 MODEL="${MODEL}"
@@ -1309,34 +1339,6 @@ if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
       "${QWEN4_CLI_BIN}" engine default >/dev/null 2>&1 || true
     fi
   fi
-fi
-
-# Also symlink into /opt/homebrew/bin (or /usr/local/bin) when NOT managed by Homebrew/APT
-if [ "$PKG_MANAGED" != "1" ]; then
-  for _sys_bin in /opt/homebrew/bin /usr/local/bin; do
-    if [ -d "$_sys_bin" ] && [ -w "$_sys_bin" ]; then
-      ln -sf "${BIN_DIR}/qwen4" "${_sys_bin}/qwen4"
-      ok "Symlinked ${_sys_bin}/qwen4 -> ${BIN_DIR}/qwen4"
-      break
-    fi
-  done
-fi
-
-# Ensure ~/.local/bin is persisted in the user's shell rc file so future shells always find qwen4
-_add_path_rc() {
-  local rc="$1"
-  if [ -f "$rc" ] || [ "$2" = "create" ]; then
-    if ! grep -qs '\.local/bin' "$rc" 2>/dev/null; then
-      printf '\n# qwen4-mac\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
-      ok "Added ~/.local/bin to ${rc}"
-    fi
-  fi
-}
-if [ "$OS_NAME" = "Darwin" ]; then
-  _add_path_rc "${HOME}/.zshrc" "create"
-else
-  _add_path_rc "${HOME}/.bashrc" "create"
-  _add_path_rc "${HOME}/.zshrc" "existing"
 fi
 
 case ":${PATH}:" in
