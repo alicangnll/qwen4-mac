@@ -651,6 +651,9 @@ if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
 
 
 
+if ($TurboQuantReady) { $LlamaExe = $TurboQuantExe; $LlamaServerReady = $TurboQuantExe }
+
+
 # 3. Install or update llama.cpp official Windows binaries
 New-Item -ItemType Directory -Force -Path $BinDir, $ConfDir, $ModelDir | Out-Null
 
@@ -674,7 +677,9 @@ function Test-LlamaSupportsLazy([string]$exe) {
 }
 
 $LlamaExe = Find-LlamaServer
-if (-not (Test-LlamaSupportsLazy $LlamaExe)) {
+# ENGINE=turboquant + preinstalled TurboQuant: skip the ~400 MB stock
+# llama.cpp download entirely — TurboQuant llama-server is the active engine.
+if (-not (Test-LlamaSupportsLazy $LlamaExe) -and -not ($env:ENGINE -eq "turboquant" -and $TurboQuantReady)) {
   Say "Installing latest official llama.cpp Windows ($GpuBackend/$Arch) binaries..."
   $wantPat = if ($Arch -eq "arm64") {
     if ($GpuBackend -eq "vulkan") { "bin-win-vulkan-arm64.zip" } else { "bin-win-cpu-arm64.zip" }

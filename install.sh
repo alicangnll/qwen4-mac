@@ -811,6 +811,36 @@ else
   fi
 fi
 
+# 5c. Preinstall TurboQuant+ BEFORE the (potentially long) model download so a
+# Ctrl+C during download still leaves the user with the chosen engine.
+# Standalone: direct GitHub release download, no qwen4 CLI dependency.
+TURBOQUANT_PREINSTALLED=0
+if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+  say "Preinstalling TurboQuant+ llama-server engine (10 MB, before the model download)..."
+  _tq_asset=""
+  case "$OS_NAME:$ARCH_NAME" in
+    Darwin:arm64|Darwin:aarch64) _tq_asset="turboquant-llama-macos-arm64.tar.gz" ;;
+    Linux:x86_64|Linux:amd64)    _tq_asset="turboquant-llama-linux-x64.tar.gz" ;;
+    Linux:aarch64|Linux:arm64)   _tq_asset="turboquant-llama-linux-arm64.tar.gz" ;;
+  esac
+  _tq_url="https://github.com/alicangnll/turboquant_plus/releases/latest/download/${_tq_asset}"
+  _tq_tmp="$(mktemp -d)"
+  if [ -n "$_tq_asset" ] && curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${_tq_tmp}/${_tq_asset}" "$_tq_url" 2>/dev/null; then
+    mkdir -p "$HOME/.local/lib/turboquant"
+    tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" 2>/dev/null || tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" --strip-components=1 2>/dev/null
+    chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null
+    if [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
+      TURBOQUANT_PREINSTALLED=1
+      ok "TurboQuant+ engine preinstalled: $HOME/.local/lib/turboquant/llama-server"
+    else
+      warn "TurboQuant+ archive extracted but llama-server not found -- will retry after model download."
+    fi
+  else
+    warn "TurboQuant+ release download failed (GitHub unreachable?) -- will retry after model download."
+  fi
+  rm -rf "$_tq_tmp"
+fi
+
 # 5. Install or upgrade llama.cpp (Homebrew on macOS; official prebuilt binaries or Linuxbrew on Linux)
 BIN_DIR="${HOME}/.local/bin"
 LLAMA_LIB_DIR="${HOME}/.local/lib/llama.cpp"
@@ -922,7 +952,9 @@ sys.exit(1)
 }
 
 say "Checking llama.cpp..."
-if [ "$OS_NAME" = "Darwin" ]; then
+if [ "${ENGINE:-turboquant}" = "turboquant" ] && [ "$TURBOQUANT_PREINSTALLED" -eq 1 ] && [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
+  ok "Skipping stock llama.cpp install (TurboQuant+ engine active)"
+elif [ "$OS_NAME" = "Darwin" ]; then
   if ! command -v brew >/dev/null 2>&1; then
     die "Homebrew is required on macOS. Install it from https://brew.sh and re-run."
   fi
@@ -1052,35 +1084,6 @@ download_resumable() {
   fi
 }
 
-# 5c. Preinstall TurboQuant+ BEFORE the (potentially long) model download so a
-# Ctrl+C during download still leaves the user with the chosen engine.
-# Standalone: direct GitHub release download, no qwen4 CLI dependency.
-TURBOQUANT_PREINSTALLED=0
-if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
-  say "Preinstalling TurboQuant+ llama-server engine (10 MB, before the model download)..."
-  _tq_asset=""
-  case "$OS_NAME:$ARCH_NAME" in
-    Darwin:arm64|Darwin:aarch64) _tq_asset="turboquant-llama-macos-arm64.tar.gz" ;;
-    Linux:x86_64|Linux:amd64)    _tq_asset="turboquant-llama-linux-x64.tar.gz" ;;
-    Linux:aarch64|Linux:arm64)   _tq_asset="turboquant-llama-linux-arm64.tar.gz" ;;
-  esac
-  _tq_url="https://github.com/alicangnll/turboquant_plus/releases/latest/download/${_tq_asset}"
-  _tq_tmp="$(mktemp -d)"
-  if [ -n "$_tq_asset" ] && curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${_tq_tmp}/${_tq_asset}" "$_tq_url" 2>/dev/null; then
-    mkdir -p "$HOME/.local/lib/turboquant"
-    tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" 2>/dev/null || tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" --strip-components=1 2>/dev/null
-    chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null
-    if [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
-      TURBOQUANT_PREINSTALLED=1
-      ok "TurboQuant+ engine preinstalled: $HOME/.local/lib/turboquant/llama-server"
-    else
-      warn "TurboQuant+ archive extracted but llama-server not found -- will retry after model download."
-    fi
-  else
-    warn "TurboQuant+ release download failed (GitHub unreachable?) -- will retry after model download."
-  fi
-  rm -rf "$_tq_tmp"
-fi
 
 mkdir -p "$MODEL_DIR"
 if [ "$MODEL" = "bilge" ]; then
