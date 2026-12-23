@@ -723,6 +723,10 @@ function Install-TurboQuantRelease {
   if (-not $info) { return $null }
   Write-Host "Downloading $($info.Asset) ($($info.Tag))..."
   try {
+    # A running llama-server locks its .exe on Windows -- stop it before overwrite.
+    Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | ForEach-Object {
+      try { Stop-Process -Id $_.Id -Force -ErrorAction Stop; Write-Host "Stopped running llama-server (PID $($_.Id))" } catch {}
+    }
     $tmp = Join-Path $env:TEMP ("tq-rel-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $zipPath = Join-Path $tmp $info.Asset
@@ -732,7 +736,15 @@ function Install-TurboQuantRelease {
     $foundExe = Get-ChildItem -Path $tmp -Recurse -Filter "llama-server.exe" | Select-Object -First 1
     if (-not $foundExe) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-    Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force
+    try {
+      Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force -ErrorAction Stop
+    } catch {
+      # Locked exe: move the old one aside and retry
+      $oldExe = Join-Path $targetDir "llama-server.exe.old"
+      try { Move-Item -Force (Join-Path $targetDir "llama-server.exe") $oldExe -ErrorAction Stop } catch {}
+      Remove-Item -Force $oldExe -ErrorAction SilentlyContinue
+      Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force
+    }
     "$($info.Tag)|$($info.Updated)" | Set-Content -Path (Join-Path $targetDir ".release_stamp") -Encoding UTF8
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     $exeOut = Join-Path $targetDir "llama-server.exe"
