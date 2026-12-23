@@ -230,6 +230,16 @@ if (-not $SkipGui) {
   # Two-step flow: pick a model, then pick its quantization (Recommended preselected)
   function Pick-Quant([string]$stepTitle, [string[]]$options, [string]$recommended) {
     if ($QuantRaw) { Say "Quantization: $QuantRaw (from env/argument)"; return $QuantRaw }
+    if (-not $script:EngineStepDone -and -not $env:ENGINE) {
+      $eSel = Show-WinFormsPicker "qwen4-mac Installer" "Choose the llama-server engine (Recommended: TurboQuant+):" "Next" @(
+        "TurboQuant+ (Recommended -- turbo4/turbo3 KV, LLMTuning, 160-256K ctx, prebuilt release)",
+        "Default llama.cpp (stock llama-server on PATH; switch later: qwen4 engine turboquant)"
+      )
+      if ($eSel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
+      $script:EnginePicked = if ($eSel -like "Default*") { "default" } else { "turboquant" }
+      Say "Selected engine: $script:EnginePicked"
+      $script:EngineStepDone = $true
+    }
     $sel = Show-WinFormsPicker "qwen4-mac Installer" $stepTitle "Next" $options
     if ($sel -eq "__CANCELLED__") { Say "Installation cancelled."; exit 0 }
     $q = $sel.Split(" ")[0]
@@ -290,6 +300,16 @@ if (-not $SkipGui) {
         $QuantRaw = $rec
       }
       Say "Selected quantization: $QuantRaw$(if ($QuantRaw -eq $rec) { '  (Recommended)' })"
+    }
+    # Terminal-mode engine step
+    if (-not $env:ENGINE) {
+      Write-Host ""
+      Say "Choose inference engine (Recommended: TurboQuant+):"
+      Write-Host "  1) TurboQuant+   <-- Recommended (turbo4/turbo3 KV, LLMTuning, prebuilt)"
+      Write-Host "  2) Default       (stock llama-server; switch later: qwen4 engine turboquant)"
+      $eans = Read-Host "Select engine [1-2] (Enter = Recommended)"
+      $script:EnginePicked = if ($eans -eq "2") { "default" } else { "turboquant" }
+      Say "Selected engine: $script:EnginePicked"
     }
   } elseif ($picked -eq "__CANCELLED__") {
     Say "Installation cancelled."
@@ -780,7 +800,7 @@ $cfgLines = @(
   "CACHE_REUSE=`"256`"",
   "REASONING_PRESERVE=`"off`"",
   "UNCENSORED=`"$Uncensored`"",
-  "ENGINE=`"$(if ($env:ENGINE) { $env:ENGINE } else { 'turboquant' })`"",
+  "ENGINE=`"$(if ($env:ENGINE) { $env:ENGINE } elseif ($script:EnginePicked) { $script:EnginePicked } else { 'turboquant' })`"",
   "LLMTUNING=`"$(if ($env:LLMTUNING) { $env:LLMTUNING } else { 'off' })`"",
   "AUTH_USER=`"$AuthUser`"",
   "AUTH_PASS=`"$AuthPass`"",
