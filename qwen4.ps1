@@ -278,6 +278,44 @@ function Cmd-Start($subArgs) {
     return
   }
   New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+
+  # OOM guard (Windows): model + KV must fit in physically available RAM or the
+  # system can commit-charge past RAM+pagefile and hard-crash the machine.
+  # Measures free RAM before launch and auto-shrinks context / disables MTP /
+  # falls back from n-cpu-moe if the budget is tight.
+  if ($cfg.MODEL -ne "inkling") {
+    try {
+      $osMem = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+      $freeMb = [int]($osMem.FreePhysicalMemory / 1024)
+      $totalMb = [int]($osMem.TotalVisibleMemorySize / 1024)
+      $modelSizeMb = 0
+      try { $modelSizeMb = [int]((Get-Item $mpath -ErrorAction Stop).Length / 1MB) } catch {}
+      $kvBudgetMb = [int]($cfg.CONTEXT * 2 / 1024)  # turbo4/turbo3: ~2 bytes/token KV
+      $headroomMb = $freeMb - $modelSizeMb - $kvBudgetMb - 4096  # 4 GB OS headroom
+      if ($headroomMb -lt 0) {
+        Write-Host "  [!] OOM guard: only ${freeMb} MB free RAM; model ~${modelSizeMb} MB + KV ~${kvBudgetMb} MB exceeds budget." -ForegroundColor Yellow
+        # Step 1: shrink context until KV fits
+        while ($headroomMb -lt 0 -and [int]$cfg.CONTEXT -gt 16384) {
+          $cfg.CONTEXT = [string]([int]$cfg.CONTEXT - 16384)
+          if ([int]$cfg.CONTEXT -lt 16384) { $cfg.CONTEXT = "16384" }
+          $kvBudgetMb = [int]($cfg.CONTEXT * 2 / 1024)
+          $headroomMb = $freeMb - $modelSizeMb - $kvBudgetMb - 4096
+        }
+        Write-Host "  [!] OOM guard: CONTEXT reduced to $($cfg.CONTEXT) tokens." -ForegroundColor Yellow
+        # Step 2: still tight? drop MTP (draft head RAM)
+        if ($headroomMb -lt 0 -and $cfg.MTP -eq "on") {
+          $cfg.MTP = "off"; $cfg.MTP_MAX = "0"
+          Write-Host "  [!] OOM guard: MTP disabled." -ForegroundColor Yellow
+        }
+        # Step 3: still tight? drop n-cpu-moe overcommit (CPU-side experts live in RAM)
+        if ($headroomMb -lt 0 -and $cfg.EXTRA_ARGS -match "n-cpu-moe") {
+          $cfg.EXTRA_ARGS = ($cfg.EXTRA_ARGS -replace "--n-cpu-moe\s+\d+", "")
+          Write-Host "  [!] OOM guard: --n-cpu-moe removed (experts mmap-streamed instead)." -ForegroundColor Yellow
+        }
+      }
+    } catch { # WMI unavailable: skip the guard silently
+    }
+  }
   $argsList = Build-LlamaArgs $cfg
   $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
 
