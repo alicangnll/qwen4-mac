@@ -324,6 +324,42 @@ ensure_llama_server() {
   LLAMA_BIN_CMD="$(command -v llama-server)"
 }
 
+# Flag handshake: the launcher passes turbo-specific flags when ENGINE=turboquant, but the
+# binary the gateway actually wakes must accept them. Probe the resolved binary's --help and
+# downgrade to stock mode when the engine binary is missing or lacks turbo KV support, so a
+# stale/stock llama-server never receives turbo-only flags (prevents "invalid argument" aborts
+# during idle-wake, which surface as 502s behind the gateway).
+verify_engine_flag_handshake() {
+  if [ "${ENGINE:-turboquant}" != "turboquant" ]; then
+    return 0
+  fi
+  local _bin="${LLAMA_BIN_CMD:-}"
+  if [ -z "$_bin" ] || [ ! -x "$_bin" ]; then
+    echo "Warning: TurboQuant engine binary not executable (${_bin:-unset}); falling back to stock llama-server." >&2
+    ENGINE="default"
+    LLAMA_BIN_CMD="$(command -v llama-server)"
+    return 0
+  fi
+  if ! llama_supports_turbo_kv_bin "$_bin"; then
+    echo "Warning: ${_bin} does not support turbo KV flags; falling back to stock llama-server (KV q8_0)." >&2
+    ENGINE="default"
+    LLAMA_SERVER_BIN=""
+    resolve_llama_bin || true
+    if [ "${KV_TYPE_K:-}" = turbo* ] || [ "${KV_TYPE_V:-}" = turbo* ]; then
+      KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
+    fi
+  fi
+}
+
+# --help probe against an explicit binary (no LLAMA_HELP_CACHE reuse: the cache may belong
+# to a different binary than the one being validated).
+llama_supports_turbo_kv_bin() {
+  local _bin="$1" _help
+  _help="$(run_llama_bin "$_bin" --help 2>&1 || true)"
+  grep -Fq -- "--cache-type-k" <<<"$_help" || return 1
+  grep -Eq "turbo4|turbo3" <<<"$_help"
+}
+
 # Resolve the active llama-server binary (custom path > PATH) into LLAMA_BIN_CMD.
 # Non-fatal: returns 1 when nothing usable is found (callers decide whether to exit).
 resolve_llama_bin() {
@@ -1124,6 +1160,7 @@ apply_start_overrides() {
 cmd_backend_exec() {
   apply_start_overrides
   ensure_llama_server
+  verify_engine_flag_handshake
   check_16gb_metal_guard
   build_cmd
   if [ "$(uname -s)" = "Linux" ]; then
@@ -4578,6 +4615,7 @@ cmd_start() {
   done
 
   ensure_llama_server
+  verify_engine_flag_handshake
   if [ ! -f "$MODEL_PATH" ]; then
     echo "Model file not found: $MODEL_PATH" >&2
     echo "Download or switch model with: qwen4 model use ${MODEL} ${QUANT}" >&2
