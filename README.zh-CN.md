@@ -138,7 +138,7 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 
 ## TurboQuant+ 引擎、KV 压缩与 LLMTuning（默认预编译包）
 
-默认配置（`ENGINE=turboquant`）会自动从 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) 下载匹配操作系统的预编译 `llama-server`（基于 `llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV 缓存 + 可选 3 阶段 **LLMTuning** 权重虚拟化）至 `~/.local/lib/turboquant/`：
+默认配置（`ENGINE=turboquant`）会自动从 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) 下载匹配操作系统与 GPU 的预编译 `llama-server`（`macos-arm64` Metal、`linux-x64` CUDA / Vulkan / CPU、`linux-arm64` 及 `windows-x64` NVIDIA 独立打包 CUDA 12.8 / CPU 回退，可通过 `TURBOQUANT_BACKEND=cuda|vulkan|cpu` 覆盖；基于 `llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV 缓存 + 可选 3 阶段 **LLMTuning** 权重虚拟化）至 `~/.local/lib/turboquant/`：
 
 ```bash
 qwen4 engine status                # 查看当前引擎、二进制路径、版本、turbo KV 与 LLMTuning 状态

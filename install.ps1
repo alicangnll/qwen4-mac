@@ -611,47 +611,81 @@ if ($ModelId -eq "bilge") {
 $Ngl = if ($env:NGL) { $env:NGL } elseif ($GpuBackend -eq "cpu") { "0" } elseif ($VramGb -ge 12) { "99" } elseif ($VramGb -ge 8) { "35" } else { "20" }
 Ok "Selected: $ModelDisplay ($QuantFinal) | -ngl $Ngl | -c $Context | KV $KvTypeK/$KvTypeV | host $HostAddr"
 
-# 3b. Preinstall TurboQuant+ engine (10 MB) BEFORE the multi-GB model download,
+# 3b. Preinstall TurboQuant+ engine BEFORE the multi-GB model download,
 # so a Ctrl+C during the model download still leaves the chosen engine on disk.
 # Standalone downloader (no qwen4.ps1 dependency yet).
 $TurboQuantDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
 $TurboQuantExe = Join-Path $TurboQuantDir "llama-server.exe"
 $TurboQuantReady = $false
+$TqBackend = if ($env:TURBOQUANT_BACKEND) { $env:TURBOQUANT_BACKEND.Trim().ToLowerInvariant() } elseif ($GpuBackend -eq "cuda") { "cuda" } else { "cpu" }
+$TqPreferredAsset = if ($TqBackend -eq "cuda") { "turboquant-llama-windows-x64-cuda.zip" } else { "turboquant-llama-windows-x64.zip" }
+$TqFallbackAsset  = "turboquant-llama-windows-x64.zip"
+$NeedsCudaUpgrade = ($TqBackend -eq "cuda") -and (Test-Path $TurboQuantExe) -and -not (Test-Path (Join-Path $TurboQuantDir "ggml-cuda.dll"))
 if (-not $env:ENGINE -or $env:ENGINE -eq "turboquant") {
-  if (-not (Test-Path $TurboQuantExe)) {
-    Say "Preinstalling TurboQuant+ engine (10 MB, before the model download)..."
+  if (-not (Test-Path $TurboQuantExe) -or $NeedsCudaUpgrade) {
+    if ($NeedsCudaUpgrade) {
+      Say "Upgrading TurboQuant+ engine from CPU to CUDA ($TqPreferredAsset)..."
+    } else {
+      Say "Preinstalling TurboQuant+ engine ($TqPreferredAsset, before the model download)..."
+    }
     try {
-      $asset = $null; $tag = ""
+      $asset = $null; $tag = ""; $pickedAsset = $TqPreferredAsset; $assetUpdated = ""
       try {
         $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/alicangnll/turboquant_plus/releases?per_page=10" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
-        foreach ($r in $rels) {
-          foreach ($a in $r.assets) {
-            if ($a.name -eq "turboquant-llama-windows-x64.zip" -and $a.browser_download_url) { $asset = $a.browser_download_url; $tag = $r.tag_name; break }
+        $wantList = if ($TqPreferredAsset -ne $TqFallbackAsset) { @($TqPreferredAsset, $TqFallbackAsset) } else { @($TqPreferredAsset) }
+        foreach ($want in $wantList) {
+          foreach ($r in $rels) {
+            foreach ($a in $r.assets) {
+              if ($a.name -eq $want -and $a.browser_download_url) {
+                $asset = $a.browser_download_url
+                $tag = [string]$r.tag_name
+                $pickedAsset = $want
+                $assetUpdated = [string]$a.updated_at
+                break
+              }
+            }
+            if ($asset) { break }
           }
           if ($asset) { break }
+        }
+        if ($asset -and $TqBackend -eq "cuda" -and $pickedAsset -ne $TqPreferredAsset) {
+          Warn "$TqPreferredAsset not published yet -- falling back to $pickedAsset."
         }
       } catch {
         Write-Host "  [!] GitHub API unreachable -- trying direct download URL..."
       }
       if (-not $asset) {
-        # API failed/blocked: try the known-latest tag's direct URL
-        $tag = "v1.2.0-b13494"
-        $asset = "https://github.com/alicangnll/turboquant_plus/releases/download/$tag/turboquant-llama-windows-x64.zip"
+        # API failed/blocked: try the latest release direct URL
+        $tag = "latest"
+        $pickedAsset = $TqPreferredAsset
+        $asset = "https://github.com/alicangnll/turboquant_plus/releases/latest/download/$pickedAsset"
       }
       if ($asset) {
         $tmpTq = Join-Path $env:TEMP ("tq-pre-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Force -Path $tmpTq | Out-Null
-        $zTq = Join-Path $tmpTq "turboquant-llama-windows-x64.zip"
+        $zTq = Join-Path $tmpTq $pickedAsset
         & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zTq $asset
+        if ($LASTEXITCODE -ne 0 -and $pickedAsset -ne $TqFallbackAsset) {
+          Warn "Download of $pickedAsset failed -- retrying CPU package ($TqFallbackAsset)..."
+          $pickedAsset = $TqFallbackAsset
+          $zTq = Join-Path $tmpTq $pickedAsset
+          $asset = "https://github.com/alicangnll/turboquant_plus/releases/latest/download/$pickedAsset"
+          & curl.exe -fL --retry 4 --retry-delay 2 --progress-bar -o $zTq $asset
+        }
         if ($LASTEXITCODE -eq 0) {
           Expand-Archive -Path $zTq -DestinationPath $tmpTq -Force
           $foundTq = Get-ChildItem -Path $tmpTq -Recurse -Filter "llama-server.exe" | Select-Object -First 1
           if ($foundTq) {
+            Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | ForEach-Object {
+              try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch {}
+            }
             New-Item -ItemType Directory -Force -Path $TurboQuantDir | Out-Null
+            Get-ChildItem -Path $TurboQuantDir -Filter "*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
             Get-ChildItem -Path $foundTq.DirectoryName | Copy-Item -Destination $TurboQuantDir -Recurse -Force
-            "$tag|$(Get-Date -Format o)" | Set-Content -Path (Join-Path $TurboQuantDir ".release_stamp") -Encoding UTF8
+            if (-not $assetUpdated) { $assetUpdated = (Get-Date -Format o) }
+            "$tag|$assetUpdated|$pickedAsset" | Set-Content -Path (Join-Path $TurboQuantDir ".release_stamp") -Encoding UTF8
             $TurboQuantReady = $true
-            Ok "TurboQuant+ preinstalled ($tag): $TurboQuantExe"
+            Ok "TurboQuant+ preinstalled ($tag, $pickedAsset): $TurboQuantExe"
           }
         }
         Remove-Item -Recurse -Force $tmpTq -ErrorAction SilentlyContinue

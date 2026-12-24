@@ -172,7 +172,7 @@ qwen4 webui off|on      # Web arayüzünü kapat (sadece /v1 API) veya aç
 
 ## TurboQuant+ Motoru, KV Sıkıştırma & LLMTuning
 
-Varsayılan (`ENGINE=turboquant`) olarak [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) üzerinden işletim sistemine özel derlenmiş `llama-server` (`turbo4`/`turbo3`/`turbo2` KV + isteğe bağlı 3 aşamalı **LLMTuning** SSD sayfalama) `~/.local/lib/turboquant/` altına kurulur:
+Varsayılan (`ENGINE=turboquant`) olarak [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) üzerinden işletim sistemi ve GPU'ya özel derlenmiş `llama-server` (`macos-arm64` Metal, `linux-x64` CUDA / Vulkan / CPU, `linux-arm64` ve `windows-x64` NVIDIA GPU'larda yerleşik CUDA 12.8 veya CPU yedeği — `TURBOQUANT_BACKEND=cuda|vulkan|cpu` ile geçersiz kılınabilir; `turbo4`/`turbo3`/`turbo2` KV + isteğe bağlı 3 aşamalı **LLMTuning** SSD sayfalama) `~/.local/lib/turboquant/` altına kurulur:
 
 ```bash
 qwen4 engine status                # Aktif motor, sürüm, turbo KV ve LLMTuning durumu

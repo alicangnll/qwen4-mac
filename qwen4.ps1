@@ -705,15 +705,52 @@ function Get-EngineTurboFlags($bin) {
   return "none"
 }
 
+function Get-WindowsTurboQuantBackend {
+  if ($env:TURBOQUANT_BACKEND) {
+    $ov = $env:TURBOQUANT_BACKEND.Trim().ToLowerInvariant()
+    if ($ov -in @("cuda", "cpu")) { return $ov }
+  }
+  $nvSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+  if ($nvSmi) {
+    try {
+      $nvOut = (& nvidia-smi -L 2>$null)
+      if ($LASTEXITCODE -eq 0 -and $nvOut) { return "cuda" }
+    } catch {}
+  }
+  return "cpu"
+}
+
+function Get-WindowsTurboQuantAssetName {
+  if ((Get-WindowsTurboQuantBackend) -eq "cuda") {
+    return "turboquant-llama-windows-x64-cuda.zip"
+  }
+  return "turboquant-llama-windows-x64.zip"
+}
+
 function Get-LatestTurboQuantReleaseInfo {
   $repo = if ($env:TURBOQUANT_GH_REPO) { $env:TURBOQUANT_GH_REPO } else { "alicangnll/turboquant_plus" }
-  $assetName = "turboquant-llama-windows-x64.zip"
+  $backend = Get-WindowsTurboQuantBackend
+  $preferredAsset = Get-WindowsTurboQuantAssetName
+  $fallbackAsset = "turboquant-llama-windows-x64.zip"
   try {
     $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=10" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
-    foreach ($r in $rels) {
-      foreach ($a in $r.assets) {
-        if ($a.name -eq $assetName -and $a.browser_download_url) {
-          return @{ Tag = [string]$r.tag_name; Updated = [string]$a.updated_at; Url = [string]$a.browser_download_url; Asset = $assetName; Repo = $repo }
+    $candidates = if ($preferredAsset -ne $fallbackAsset) { @($preferredAsset, $fallbackAsset) } else { @($preferredAsset) }
+    foreach ($want in $candidates) {
+      foreach ($r in $rels) {
+        foreach ($a in $r.assets) {
+          if ($a.name -eq $want -and $a.browser_download_url) {
+            $matchedBackend = if ($want -eq "turboquant-llama-windows-x64-cuda.zip") { "cuda" } else { "cpu" }
+            $isFallback = ($backend -eq "cuda" -and $want -ne $preferredAsset)
+            return @{
+              Tag = [string]$r.tag_name
+              Updated = [string]$a.updated_at
+              Url = [string]$a.browser_download_url
+              Asset = $want
+              Repo = $repo
+              Backend = $matchedBackend
+              FallbackFromCuda = $isFallback
+            }
+          }
         }
       }
     }
@@ -725,7 +762,10 @@ function Install-TurboQuantRelease {
   $targetDir = Join-Path $env:USERPROFILE ".local\lib\turboquant"
   $info = Get-LatestTurboQuantReleaseInfo
   if (-not $info) { return $null }
-  Write-Host "Downloading $($info.Asset) ($($info.Tag))..."
+  if ($info.FallbackFromCuda) {
+    Write-Host "Note: turboquant-llama-windows-x64-cuda.zip not yet published; falling back to $($info.Asset)." -ForegroundColor Yellow
+  }
+  Write-Host "Downloading $($info.Asset) ($($info.Tag), $($info.Backend))..."
   try {
     # A running llama-server locks its .exe on Windows -- stop it before overwrite.
     Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | ForEach-Object {
@@ -740,6 +780,8 @@ function Install-TurboQuantRelease {
     $foundExe = Get-ChildItem -Path $tmp -Recurse -Filter "llama-server.exe" | Select-Object -First 1
     if (-not $foundExe) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return $null }
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    # Remove stale backend DLLs (e.g., ggml-cuda.dll when switching CUDA <-> CPU) before copy
+    Get-ChildItem -Path $targetDir -Filter "*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     try {
       Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force -ErrorAction Stop
     } catch {
@@ -749,11 +791,11 @@ function Install-TurboQuantRelease {
       Remove-Item -Force $oldExe -ErrorAction SilentlyContinue
       Get-ChildItem -Path $foundExe.DirectoryName | Copy-Item -Destination $targetDir -Recurse -Force
     }
-    "$($info.Tag)|$($info.Updated)" | Set-Content -Path (Join-Path $targetDir ".release_stamp") -Encoding UTF8
+    "$($info.Tag)|$($info.Updated)|$($info.Asset)" | Set-Content -Path (Join-Path $targetDir ".release_stamp") -Encoding UTF8
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     $exeOut = Join-Path $targetDir "llama-server.exe"
     if (Test-Path $exeOut) {
-      Write-Host "Installed TurboQuant+ release ($($info.Tag)) to $exeOut" -ForegroundColor Green
+      Write-Host "Installed TurboQuant+ release ($($info.Tag), $($info.Backend)) to $exeOut" -ForegroundColor Green
       return $exeOut
     }
   } catch {}
@@ -802,7 +844,7 @@ function Cmd-Upgrade($subArgs) {
 
   if ($checkOnly) {
     Write-Host "qwen4 CLI:        installed=$Qwen4Version | latest=$(if($latestTag){$latestTag}else{'unknown'}) ($PSCommandPath)"
-    Write-Host "TurboQuant+ eng:  installed=$(if($curStamp){$curStamp}else{'untracked'}) | latest=$(if($tqInfo){"$($tqInfo.Tag) ($($tqInfo.Updated))"}else{'unknown'})"
+    Write-Host "TurboQuant+ eng:  installed=$(if($curStamp){$curStamp}else{'untracked'}) | latest=$(if($tqInfo){"$($tqInfo.Tag) [$($tqInfo.Asset)] ($($tqInfo.Updated))"}else{'unknown'})"
     return
   }
 
@@ -849,10 +891,10 @@ function Cmd-Upgrade($subArgs) {
     } elseif (-not $tqInfo) {
       Write-Host "Warning: no Windows TurboQuant+ release asset found." -ForegroundColor Yellow
     } else {
-      $latestStamp = "$($tqInfo.Tag)|$($tqInfo.Updated)"
+      $latestStamp = "$($tqInfo.Tag)|$($tqInfo.Updated)|$($tqInfo.Asset)"
       $exePath = Join-Path $env:USERPROFILE ".local\lib\turboquant\llama-server.exe"
       if (-not $force -and (Test-Path $exePath) -and $curStamp -eq $latestStamp) {
-        Write-Host "TurboQuant+ engine is already up to date ($($tqInfo.Tag), $($tqInfo.Updated))."
+        Write-Host "TurboQuant+ engine is already up to date ($($tqInfo.Tag), $($tqInfo.Asset), $($tqInfo.Updated))."
       } else {
         $installed = Install-TurboQuantRelease
         if ($installed) {
@@ -1016,8 +1058,11 @@ function Cmd-Engine($subArgs) {
   switch ($mode) {
     "status" {
       $bin = Get-LlamaBin $cfg
+      $binDir = Split-Path -Parent $bin
+      $winBackend = if (Test-Path (Join-Path $binDir "ggml-cuda.dll")) { "cuda" } else { "cpu" }
       Write-Host "Engine:      $($cfg.ENGINE)"
       Write-Host "Binary:      $bin"
+      Write-Host "Backend:     $winBackend (detected: $(Get-WindowsTurboQuantBackend))"
       $ver = (& $bin --version 2>$null | Select-Object -First 1)
       if (-not $ver) { $ver = "?" }
       Write-Host "Version:     $ver"

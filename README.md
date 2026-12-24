@@ -284,7 +284,7 @@ Additionally, `qwen4 start` now measures **live free RAM** before launching and 
 
 ### TurboQuant+ Engine, KV Compression & LLMTuning (Default, Prebuilt OS Releases)
 
-By default (`ENGINE=turboquant`), the installer automatically downloads the OS-appropriate prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) `llama-server` (`llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV cache + optional 3-stage **LLMTuning** weight paging) into `~/.local/lib/turboquant/`. You can switch engines or toggle LLMTuning anytime:
+By default (`ENGINE=turboquant`), the installer automatically downloads the OS- and GPU-appropriate prebuilt [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) `llama-server` (`macos-arm64` Metal, `linux-x64` CUDA / Vulkan / CPU, `linux-arm64`, and `windows-x64` self-contained CUDA 12.8 on NVIDIA GPUs or CPU fallback — override with `TURBOQUANT_BACKEND=cuda|vulkan|cpu`) built on `llama.cpp` `b13494` with Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV cache + optional 3-stage **LLMTuning** weight paging into `~/.local/lib/turboquant/`. You can switch engines or toggle LLMTuning anytime:
 
 ```bash
 qwen4 engine status                # Active engine, binary path, version, turbo KV support, and LLMTuning state
