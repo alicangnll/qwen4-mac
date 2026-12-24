@@ -825,22 +825,43 @@ fi
 # Standalone: direct GitHub release download, no qwen4 CLI dependency.
 TURBOQUANT_PREINSTALLED=0
 if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
-  say "Preinstalling TurboQuant+ llama-server engine (10 MB, before the model download)..."
+  _tq_repo="${TURBOQUANT_GH_REPO:-alicangnll/turboquant_plus}"
   _tq_asset=""
+  _tq_fallback=""
   case "$OS_NAME:$ARCH_NAME" in
     Darwin:arm64|Darwin:aarch64) _tq_asset="turboquant-llama-macos-arm64.tar.gz" ;;
-    Linux:x86_64|Linux:amd64)    _tq_asset="turboquant-llama-linux-x64.tar.gz" ;;
+    Linux:x86_64|Linux:amd64)
+      _tq_backend="${TURBOQUANT_BACKEND:-${GPU_BACKEND:-cpu}}"
+      case "$_tq_backend" in
+        cuda)   _tq_asset="turboquant-llama-linux-x64-cuda.tar.gz"; _tq_fallback="turboquant-llama-linux-x64.tar.gz" ;;
+        vulkan) _tq_asset="turboquant-llama-linux-x64-vulkan.tar.gz"; _tq_fallback="turboquant-llama-linux-x64.tar.gz" ;;
+        *)      _tq_asset="turboquant-llama-linux-x64.tar.gz" ;;
+      esac
+      ;;
     Linux:aarch64|Linux:arm64)   _tq_asset="turboquant-llama-linux-arm64.tar.gz" ;;
   esac
-  _tq_url="https://github.com/alicangnll/turboquant_plus/releases/latest/download/${_tq_asset}"
+  say "Preinstalling TurboQuant+ llama-server engine (${_tq_asset:-auto}, before the model download)..."
+  _tq_url="https://github.com/${_tq_repo}/releases/latest/download/${_tq_asset}"
   _tq_tmp="$(mktemp -d)"
+  _tq_ok=0
   if [ -n "$_tq_asset" ] && curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${_tq_tmp}/${_tq_asset}" "$_tq_url" 2>/dev/null; then
+    _tq_ok=1
+  elif [ -n "$_tq_fallback" ]; then
+    warn "Download of ${_tq_asset} failed -- retrying CPU package (${_tq_fallback})..."
+    _tq_asset="$_tq_fallback"
+    _tq_url="https://github.com/${_tq_repo}/releases/latest/download/${_tq_asset}"
+    if curl -fL --retry 4 --retry-delay 2 --progress-bar -o "${_tq_tmp}/${_tq_asset}" "$_tq_url" 2>/dev/null; then
+      _tq_ok=1
+    fi
+  fi
+  if [ "$_tq_ok" -eq 1 ]; then
     mkdir -p "$HOME/.local/lib/turboquant"
+    rm -f "$HOME/.local/lib/turboquant"/lib*.so* "$HOME/.local/lib/turboquant"/lib*.dylib 2>/dev/null || true
     tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" 2>/dev/null || tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" --strip-components=1 2>/dev/null
     chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null
     if [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
       TURBOQUANT_PREINSTALLED=1
-      ok "TurboQuant+ engine preinstalled: $HOME/.local/lib/turboquant/llama-server"
+      ok "TurboQuant+ engine preinstalled (${_tq_asset}): $HOME/.local/lib/turboquant/llama-server"
     else
       warn "TurboQuant+ archive extracted but llama-server not found -- will retry after model download."
     fi
