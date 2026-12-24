@@ -290,15 +290,19 @@ function Cmd-Start($subArgs) {
       $totalMb = [int]($osMem.TotalVisibleMemorySize / 1024)
       $modelSizeMb = 0
       try { $modelSizeMb = [int]((Get-Item $mpath -ErrorAction Stop).Length / 1MB) } catch {}
-      $kvBudgetMb = [int]($cfg.CONTEXT * 2 / 1024)  # turbo4/turbo3: ~2 bytes/token KV
+      # $cfg.CONTEXT is a string: PowerShell's * on string x int repeats the string, so
+      # "196608" * 2 / 1024 evaluated to 192000192 MB. Cast to int first.
+      $ctxTokens = [int]$cfg.CONTEXT
+      $kvBudgetMb = [int]($ctxTokens * 2 / 1024)  # turbo4/turbo3: ~2 bytes/token KV
       $headroomMb = $freeMb - $modelSizeMb - $kvBudgetMb - 4096  # 4 GB OS headroom
       if ($headroomMb -lt 0) {
         Write-Host "  [!] OOM guard: only ${freeMb} MB free RAM; model ~${modelSizeMb} MB + KV ~${kvBudgetMb} MB exceeds budget." -ForegroundColor Yellow
         # Step 1: shrink context until KV fits
-        while ($headroomMb -lt 0 -and [int]$cfg.CONTEXT -gt 16384) {
-          $cfg.CONTEXT = [string]([int]$cfg.CONTEXT - 16384)
-          if ([int]$cfg.CONTEXT -lt 16384) { $cfg.CONTEXT = "16384" }
-          $kvBudgetMb = [int]($cfg.CONTEXT * 2 / 1024)
+        while ($headroomMb -lt 0 -and $ctxTokens -gt 16384) {
+          $ctxTokens = $ctxTokens - 16384
+          if ($ctxTokens -lt 16384) { $ctxTokens = 16384 }
+          $cfg.CONTEXT = [string]$ctxTokens
+          $kvBudgetMb = [int]($ctxTokens * 2 / 1024)
           $headroomMb = $freeMb - $modelSizeMb - $kvBudgetMb - 4096
         }
         Write-Host "  [!] OOM guard: CONTEXT reduced to $($cfg.CONTEXT) tokens." -ForegroundColor Yellow
