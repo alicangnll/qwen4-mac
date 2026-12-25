@@ -4,7 +4,7 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-QWEN4_VERSION="1.2.6"
+QWEN4_VERSION="1.2.7"
 
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
@@ -905,15 +905,19 @@ check_16gb_metal_guard() {
     fi
   fi
 
-  local fr ram_budget kv_bytes kv_head_dim=256
-  if is_inkling_model; then
-    kv_head_dim=220
+  local fr ram_budget kv_bytes kv_per_tok_elems
+  if is_bilge_model; then
+    # Bilge-9B (Qwen3 dense): 36 layers * 8 KV heads * 128 head_dim = 36864 elems/token (per K or V)
+    kv_per_tok_elems=$(( 36 * 1024 ))
+  elif is_inkling_model; then
+    kv_per_tok_elems=$(( 13 * 2 * 220 ))
+  else
+    kv_per_tok_elems=$(( 13 * 2 * 256 ))
   fi
   fr=$(free_ram_mb)
   if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ] && [ "${fr:-0}" -gt 0 ]; then
     ram_budget=$(( fr - 1200 ))
-    # Quarter-byte units (q4_0 = 0.5 B/elem = 2 units) so fractional types stay accurate:
-    # f16/bf16=16, q8_0=8, q4_0/q4_1=2, iq4_nl/turbo4=~2.24, turbo3=~1.64, turbo2=~1.24
+    # Eighth-byte units (f16=16 -> 2 B/elem, q8_0=8 -> 1 B/elem, turbo4/q4_0~2-4)
     local k_units=8 v_units=8 kv_units
     case "${KV_TYPE_K:-$KV_TYPE}" in
       q4_0|q4_1) k_units=2 ;;
@@ -932,10 +936,10 @@ check_16gb_metal_guard() {
       f16|bf16) v_units=16 ;;
     esac
     kv_units=$(( k_units + v_units ))
-    kv_bytes=$(( CONTEXT * 13 * 2 * kv_head_dim * kv_units / 8 ))
+    kv_bytes=$(( CONTEXT * kv_per_tok_elems * kv_units / 8 ))
     local kv_mb=$(( kv_bytes / 1048576 ))
     if [ "$ram_budget" -lt "$kv_mb" ] && [ "$ram_budget" -gt 0 ]; then
-      local new_ctx=$(( ( ram_budget * 1048576 * 8 ) / ( 13 * 2 * kv_head_dim * kv_units ) ))
+      local new_ctx=$(( ( ram_budget * 1048576 * 8 ) / ( kv_per_tok_elems * kv_units ) ))
       new_ctx=$(( ( new_ctx / 1024 ) * 1024 ))
       [ "$new_ctx" -lt 8192 ] && new_ctx=8192
       if [ "$new_ctx" -lt "$CONTEXT" ]; then
@@ -1089,6 +1093,14 @@ apply_start_overrides() {
         SPEC_TYPE="draft-mtp"
         LAZY_MODE="on"
         UNCENSORED="off"
+        BATCH_SIZE="1024"
+        UBATCH_SIZE="256"
+        [ "${CONTEXT:-40960}" -gt 40960 ] 2>/dev/null && CONTEXT="40960"
+        if [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* || "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]]; then
+          KV_TYPE="f16"
+          KV_TYPE_K="f16"
+          KV_TYPE_V="turbo4"
+        fi
         for _d in "${HOME}/models"/Bilge-9B-Talimat-*; do
           if [ -d "$_d" ]; then
             local _dq="${_d##*/Bilge-9B-Talimat-}"
@@ -2860,7 +2872,9 @@ recommended_turbo_ctx() {
   if [ "$(uname -s)" = "Darwin" ]; then
     wired=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
   fi
-  if is_single_file_baked_model; then
+  if is_bilge_model; then
+    echo 40960
+  elif is_single_file_baked_model; then
     echo 262144
   elif [ "${1:-0}" = "check_wired" ] && [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "$(uname -s)" = "Darwin" ] && [ "${wired:-0}" -lt 13500 ]; then
     echo 16384
@@ -3403,20 +3417,40 @@ cmd_model() {
       # Auto-tune 16 GB RAM footprint when switching models (preserve TurboQuant+ KV when active)
       local _sw_mem_gb
       _sw_mem_gb=$(total_ram_gb)
+      MODEL="$target_model"
+      UNCENSORED="$new_unc"
       if [ "${ENGINE:-turboquant}" = "turboquant" ] && llama_supports_turbo_kv; then
-        if [ "$target_model" = "bilge" ] || [ "$target_model" = "inkling" ]; then
+        if [ "$target_model" = "bilge" ]; then
           BATCH_SIZE="1024"
           UBATCH_SIZE="256"
+          KV_TYPE="f16"
+          KV_TYPE_K="f16"
+          KV_TYPE_V="turbo4"
+          if [ "${CONTEXT:-40960}" -gt 40960 ] 2>/dev/null; then
+            CONTEXT="40960"
+            set_config_kv "CONTEXT" "$CONTEXT"
+            sync_pi_models_context "$CONTEXT"
+          fi
         else
-          BATCH_SIZE="2048"
-          UBATCH_SIZE="512"
-        fi
-        [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]] || KV_TYPE_K="turbo4"
-        [[ "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]] || KV_TYPE_V="turbo3"
-        KV_TYPE="$KV_TYPE_K"
-        if [ "$target_model" = "qwen4" ] && [ "${MTP_MAX:-2}" -gt 2 ]; then
-          new_mtp_max="2"
-          set_config_kv "MTP_MAX" "$new_mtp_max"
+          if [ "$target_model" = "inkling" ]; then
+            BATCH_SIZE="1024"
+            UBATCH_SIZE="256"
+          else
+            BATCH_SIZE="2048"
+            UBATCH_SIZE="512"
+          fi
+          [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]] || KV_TYPE_K="turbo4"
+          [[ "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]] || KV_TYPE_V="turbo3"
+          KV_TYPE="$KV_TYPE_K"
+          if [ "${CONTEXT:-0}" -le 40960 ] 2>/dev/null; then
+            CONTEXT="$(recommended_turbo_ctx check_wired)"
+            set_config_kv "CONTEXT" "$CONTEXT"
+            sync_pi_models_context "$CONTEXT"
+          fi
+          if [ "$target_model" = "qwen4" ] && [ "${MTP_MAX:-2}" -gt 2 ]; then
+            new_mtp_max="2"
+            set_config_kv "MTP_MAX" "$new_mtp_max"
+          fi
         fi
         set_config_kvs \
           "BATCH_SIZE" "$BATCH_SIZE" \
@@ -3425,6 +3459,17 @@ cmd_model() {
           "KV_TYPE" "$KV_TYPE" \
           "KV_TYPE_K" "$KV_TYPE_K" \
           "KV_TYPE_V" "$KV_TYPE_V"
+      elif [ "$target_model" = "bilge" ]; then
+        BATCH_SIZE="1024"; UBATCH_SIZE="256"
+        KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
+        if [ "${CONTEXT:-40960}" -gt 40960 ] 2>/dev/null; then
+          CONTEXT="40960"
+          set_config_kv "CONTEXT" "$CONTEXT"
+          sync_pi_models_context "$CONTEXT"
+        fi
+        set_config_kvs \
+          "BATCH_SIZE" "$BATCH_SIZE" "UBATCH_SIZE" "$UBATCH_SIZE" \
+          "KV_TYPE" "$KV_TYPE" "KV_TYPE_K" "$KV_TYPE_K" "KV_TYPE_V" "$KV_TYPE_V"
       elif [ "$target_model" = "inkling" ] && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
         BATCH_SIZE="1024"; UBATCH_SIZE="256"
         KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q4_0"
@@ -4173,7 +4218,22 @@ cmd_engine() {
         if [[ "$_tq_flags" == *turbo4* ]]; then
           local _tq_ctx
           _tq_ctx="$(recommended_turbo_ctx check_wired)"
-          if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
+          if is_bilge_model; then
+            if [ "${CONTEXT:-0}" -gt 40960 ] || [[ "${KV_TYPE_V:-$KV_TYPE}" != turbo* ]]; then
+              set_config_kvs \
+                "CONTEXT" "$_tq_ctx" \
+                "KV_TYPE" "f16" \
+                "KV_TYPE_K" "f16" \
+                "KV_TYPE_V" "turbo4" \
+                "BATCH_SIZE" "1024" \
+                "UBATCH_SIZE" "256" \
+                "CACHE_REUSE" "${CACHE_REUSE:-256}"
+              CONTEXT="$_tq_ctx"
+              KV_TYPE="f16"; KV_TYPE_K="f16"; KV_TYPE_V="turbo4"
+              BATCH_SIZE="1024"; UBATCH_SIZE="256"
+              echo "TurboQuant+ context & KV configured (Bilge-9B dense): -c ${CONTEXT}, KV=f16/turbo4, batch=${BATCH_SIZE}/${UBATCH_SIZE}, cache-reuse=${CACHE_REUSE:-256}"
+            fi
+          elif [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
             local _tq_b="2048" _tq_ub="512"
             if is_single_file_baked_model; then _tq_b="1024"; _tq_ub="256"; fi
             set_config_kvs \
@@ -4403,17 +4463,26 @@ apply_profile() {
       WIRED_TARGET=9216 ;;
     max16)
       # 16 GB machines: maximize safe context without OOM or page-cache thrashing.
-      # TurboQuant+ KV (turbo4/turbo3) unlocks 262K on inkling, 196K on Qwen4 standard/AtomicChat
-      # (160K with Heretic-v3 LoRA ON so wired memory stays below the 16 GB Engram cliff).
+      # TurboQuant+ KV unlocks 262K on inkling, 196K on Qwen4 standard/AtomicChat
+      # (160K with Heretic-v3 LoRA ON), and native 40K (f16/turbo4) on Bilge-9B dense.
       if llama_supports_turbo_kv; then
-        KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+        if is_bilge_model; then
+          KV_TYPE_K="f16"; KV_TYPE_V="turbo4"
+        else
+          KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
+        fi
         CONTEXT="$(recommended_turbo_ctx)"
       else
-        KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
-        case "$MODEL" in
-          inkling) CONTEXT=196608 ;;
-          *) CONTEXT=131072 ;;
-        esac
+        if is_bilge_model; then
+          KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
+          CONTEXT=40960
+        else
+          KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
+          case "$MODEL" in
+            inkling) CONTEXT=196608 ;;
+            *) CONTEXT=131072 ;;
+          esac
+        fi
       fi
       KV_TYPE="$KV_TYPE_K"
       NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
@@ -4458,7 +4527,13 @@ apply_profile() {
       echo "  eco      ~6-7 GB active RSS, 8K ctx, no MTP" >&2
       return 1 ;;
   esac
-  if is_single_file_baked_model; then
+  if is_bilge_model; then
+    MTP=off
+    MTP_MAX=0
+    BATCH_SIZE=1024
+    UBATCH_SIZE=256
+    [ "${CONTEXT:-40960}" -gt 40960 ] 2>/dev/null && CONTEXT=40960
+  elif is_single_file_baked_model; then
     if [ "$name" = "eco" ]; then
       MTP=off
       MTP_MAX=0
@@ -4539,7 +4614,7 @@ check_profile() {
   fi
   echo "  KV cache:    K=${KV_TYPE_K} / V=${KV_TYPE_V}"
   echo "  Prefill:     -b ${BATCH_SIZE:-2048 (default)} -ub ${UBATCH_SIZE:-512 (default)}"
-  if ! is_single_file_baked_model; then
+  if ! is_single_file_baked_model && ! is_bilge_model; then
     echo "  Engram:      --load-mode ${LOAD_MODE} --lazy-mode ${LAZY_MODE} ($([ "$LAZY_MODE" = "off" ] && echo "RAM-resident" || echo "SSD stream"))"
   fi
   echo "  Slot cache:  ${SLOT_SAVE_PATH:-off} | --cache-reuse ${CACHE_REUSE}"
@@ -4907,7 +4982,9 @@ PY
     fi
     echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --cache-reuse ${CACHE_REUSE} | batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default} | slot-save=${SLOT_SAVE_PATH:-off} | threads=${THREADS}"
     echo "Free RAM:    $(free_ram_mb) MB"
-    if is_single_file_baked_model; then
+    if is_bilge_model; then
+      echo "Uncensored:  N/A (Bilge-9B-Talimat dense Turkish chat)"
+    elif is_single_file_baked_model; then
       echo "Uncensored:  ON (baked-in ablation)"
     elif is_qwen4_atomic_model; then
       echo "Uncensored:  ON (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off} — switch to censored: qwen4 censored)"

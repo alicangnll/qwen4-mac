@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.6"
+$Qwen4Version = "1.2.7"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -40,6 +40,7 @@ function Test-Qwen4AtomicModel($cfg) {
 }
 
 function Get-RecommendedTurboContext($cfg) {
+  if ($cfg.MODEL -eq "bilge") { return 40960 }
   $isBaked = ($cfg.MODEL -eq "inkling")
   if ($isBaked) { return 262144 }
   $ramGb = Get-TotalRamGb
@@ -211,9 +212,10 @@ function Build-LlamaArgs($cfg) {
   $argsList = @("-m", $mpath)
   $ramGb = Get-TotalRamGb
   $isBaked = ($cfg.MODEL -eq "inkling")
-  if ($isBaked) {
+  $isBilge = ($cfg.MODEL -eq "bilge")
+  if ($isBaked -or $isBilge) {
     $argsList += "--jinja"
-    if ($cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
+    if ($isBaked -and $cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
       $argsList += @("--mmproj", $cfg.MMPROJ_FILE, "--image-max-tokens", "4096")
     }
   } else {
@@ -231,20 +233,27 @@ function Build-LlamaArgs($cfg) {
     "--port", $cfg.PORT,
     "--no-warmup"
   )
+  if ($cfg.LLMTUNING -ne "on") {
+    $helpTxt = (Get-LlamaHelpText (Get-LlamaBin $cfg)) -join "`n"
+    if ($helpTxt -match "--no-turbo-async") { $argsList += "--no-turbo-async" }
+  }
   if ($cfg.BATCH_SIZE)  { $argsList += @("-b", $cfg.BATCH_SIZE) }
   if ($cfg.UBATCH_SIZE) { $argsList += @("-ub", $cfg.UBATCH_SIZE) }
   if ($cfg.CACHE_REUSE -and [int]$cfg.CACHE_REUSE -gt 0) { $argsList += @("--cache-reuse", $cfg.CACHE_REUSE) }
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
-  if (-not $isBaked -and $cfg.MTP -eq "on") {
+  if (-not $isBaked -and -not $isBilge -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
-  } elseif ($cfg.MODEL -eq "inkling" -and $cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
+  } elseif ($isBaked -and $cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
     $dn = if ($cfg.MTP_MAX -and [int]$cfg.MTP_MAX -gt 0) { $cfg.MTP_MAX } else { "3" }
     $argsList += @("--spec-type", "draft-dspark", "-md", $cfg.DSPARK_FILE, "-ngld", $cfg.NGL, "--spec-draft-n-max", $dn)
   }
   if ($cfg.REASONING_PRESERVE -eq "off") {
     $argsList += "--no-reasoning-preserve"
+  }
+  if ($isBilge) {
+    $argsList += @("--reasoning-format", "deepseek-legacy")
   }
   $isQ4Atomic = Test-Qwen4AtomicModel $cfg
   if ($isQ4Atomic) {
@@ -258,7 +267,7 @@ function Build-LlamaArgs($cfg) {
       }
       $argsList += @("--lora", $loraPath)
     }
-  } elseif (-not $isBaked -and $cfg.UNCENSORED -eq "on") {
+  } elseif (-not $isBaked -and -not $isBilge -and $cfg.UNCENSORED -eq "on") {
     $loraPath = Join-Path $cfg.MODEL_DIR "lora\Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
     if (-not (Test-Path $loraPath)) {
       New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
@@ -345,7 +354,7 @@ function Cmd-Start($subArgs) {
     }
   }
   $argsList = Build-LlamaArgs $cfg
-  $display = if ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
+  $display = if ($cfg.MODEL -eq "bilge") { "Bilge-9B-Talimat" } elseif ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } else { "Qwen4-35B-A3B" }
 
   if ($daemon) {
     Write-Host "Starting $display ($($cfg.QUANT), -ngl $($cfg.NGL), -c $($cfg.CONTEXT))..."
@@ -518,9 +527,21 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MTP_MAX" "0"
         Set-ConfigKv "LAZY_MODE" "on"
         Set-ConfigKv "UNCENSORED" "off"
-        if ($ramGb -lt 24) {
-          Set-ConfigKv "BATCH_SIZE" "1024"
-          Set-ConfigKv "UBATCH_SIZE" "256"
+        Set-ConfigKv "BATCH_SIZE" "1024"
+        Set-ConfigKv "UBATCH_SIZE" "256"
+        $curBilgeCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curBilgeCtx)
+        if ($curBilgeCtx -gt 40960 -or $curBilgeCtx -le 0) {
+          Set-ConfigKv "CONTEXT" "40960"
+          Sync-PiModelsContext 40960
+        }
+        if ($cfg.ENGINE -eq "turboquant" -or (Test-TurboKv $cfg)) {
+          Set-ConfigKv "KV_TYPE" "f16"
+          Set-ConfigKv "KV_TYPE_K" "f16"
+          Set-ConfigKv "KV_TYPE_V" "turbo4"
+        } else {
+          Set-ConfigKv "KV_TYPE" "q8_0"
+          Set-ConfigKv "KV_TYPE_K" "q8_0"
+          Set-ConfigKv "KV_TYPE_V" "q8_0"
         }
       } elseif ($targetM -eq "inkling") {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" } }
@@ -635,15 +656,21 @@ function Cmd-Profile($subArgs) {
     "desktop"  { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="3"; $kvk="q8_0"; $kvv="q8_0"; $bs="4096"; $ubs="4096"; $lazy="off" }
     "ultra"    { $ctx="262144"; $ngl="99"; $mtp="on";  $mmax="4"; $kvk="q8_0"; $kvv="q8_0"; $bs="";     $ubs="";     $lazy="off" }
     "max16" {
-      if ($turboKv) {
-        $kvk = "turbo4"; $kvv = "turbo3"
-        $ctx = [string](Get-RecommendedTurboContext $cfg)
+      if ($cfg.MODEL -eq "bilge") {
+        if ($turboKv) { $kvk = "f16"; $kvv = "turbo4" } else { $kvk = "q8_0"; $kvv = "q8_0" }
+        $ctx = "40960"
+        $ngl="99"; $mtp="off"; $mmax="0"; $bs="1024"; $ubs="256"; $lazy="on"
       } else {
-        $kvk = "q4_0"; $kvv = "q4_0"
-        if ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
-        else { $ctx = "131072" }
+        if ($turboKv) {
+          $kvk = "turbo4"; $kvv = "turbo3"
+          $ctx = [string](Get-RecommendedTurboContext $cfg)
+        } else {
+          $kvk = "q4_0"; $kvv = "q4_0"
+          if ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
+          else { $ctx = "131072" }
+        }
+        $ngl="99"; $mtp="on"; $mmax="2"; $bs=$(if ($isBaked) { "1024" } else { "2048" }); $ubs=$(if ($isBaked) { "256" } else { "512" }); $lazy="on"
       }
-      $ngl="99"; $mtp="on"; $mmax="2"; $bs=$(if ($isBaked) { "1024" } else { "2048" }); $ubs=$(if ($isBaked) { "256" } else { "512" }); $lazy="on"
     }
     "1m" {
       if ($turboKv) { $kvk = "turbo4"; $kvv = "turbo3" } else { $kvk = "q4_0"; $kvv = "q4_0" }
@@ -1103,9 +1130,19 @@ function Cmd-Engine($subArgs) {
         Write-Host "Turbo KV flags: $tqFlags"
         if ($tqFlags -match "turbo4") {
           $isBaked = ($cfg.MODEL -eq "inkling")
+          $isBilge = ($cfg.MODEL -eq "bilge")
           $tqCtx = Get-RecommendedTurboContext $cfg
           $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
-          if ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*") -or ($tqCtx -eq 163840 -and $curCtx -gt 163840)) {
+          if ($isBilge) {
+            if ($curCtx -gt 40960 -or ($cfg.KV_TYPE_V -notlike "turbo*")) {
+              Set-ConfigKvs ([ordered]@{
+                CONTEXT = [string]$tqCtx; KV_TYPE = "f16"; KV_TYPE_K = "f16"; KV_TYPE_V = "turbo4"
+                BATCH_SIZE = "1024"; UBATCH_SIZE = "256"; CACHE_REUSE = "256"
+              })
+              Sync-PiModelsContext $tqCtx
+              Write-Host "TurboQuant+ context & KV configured (Bilge-9B dense): -c $tqCtx, KV=f16/turbo4, batch=1024/256, cache-reuse=256"
+            }
+          } elseif ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*") -or ($tqCtx -eq 163840 -and $curCtx -gt 163840)) {
             $tqB = if ($isBaked) { "1024" } else { "2048" }
             $tqUb = if ($isBaked) { "256" } else { "512" }
             Set-ConfigKvs ([ordered]@{

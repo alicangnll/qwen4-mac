@@ -269,7 +269,7 @@ Choose what you want to install:"
   local opt2="2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA (${_Q4_Q} + 190 MB LoRA, 5ms censored toggle, ~37-39 tok/s @ 160K)"
   local opt3="3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   local opt4="4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  local opt5="5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~16 tok/s)"
+  local opt5="5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~19 tok/s)"
   local opt6="6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
   local opt7="7) Custom — Pick model, AtomicChat abliterated, or quantization manually..."
 
@@ -387,7 +387,7 @@ run_tui_picker() {
   echo "  2) Qwen4-35B-A3B + Heretic-v3 Uncensored LoRA (${_Q4_Q} + 190 MB LoRA, 5ms censored toggle, ~37-39 tok/s @ 160K)"
   echo "  3) Inkling-2-Mini-Uncensored — Best Cybersec/Code MoE (${_INK_Q}, ${_INK_SZ}, M4 Pro/Max recommended)"
   echo "  4) Inkling-2-Mini-Uncensored + Vision (${_INK_Q} + 0.64 GB mmproj, M4 Pro/Max recommended)"
-  echo "  5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~16 tok/s)"
+  echo "  5) Bilge-9B-Talimat — Türkçe dense chat (TÜBİTAK Bilge-9B-base türevi, ${_BILGE_Q}, ${_BILGE_SZ}, ~19 tok/s)"
   echo "  6) Both Fast MoEs — Qwen4 + Heretic-v3 + Inkling-2-Mini (auto-switch via /v1 API, 1 in RAM)"
   printf "Select [1-6] (default 1, q to cancel): "
   local _choice=""
@@ -625,10 +625,11 @@ _USER_SET_KV=0
 if [ -n "${KV_TYPE:-}" ] || [ -n "${KV_TYPE_K:-}" ] || [ -n "${KV_TYPE_V:-}" ]; then
   _USER_SET_KV=1
 fi
-# TurboQuant's turbo4/turbo3 KV makes 196K affordable; when the TurboQuant
-# engine is selected the full context ships by default (on stock llama.cpp
-# the RAM-tier defaults below apply).
-if [ -z "${CONTEXT:-}" ] && [ "${ENGINE:-turboquant}" = "turboquant" ] && [ "${MODEL:-qwen4}" != "inkling" ]; then
+# TurboQuant's turbo4/turbo3 KV makes 196K affordable for MoE models; Bilge-9B
+# is a dense 9B model with native 40K (40960) context (f16 K / turbo4 V).
+if [ -z "${CONTEXT:-}" ] && [ "${MODEL:-qwen4}" = "bilge" ]; then
+  CONTEXT="40960"
+elif [ -z "${CONTEXT:-}" ] && [ "${ENGINE:-turboquant}" = "turboquant" ] && [ "${MODEL:-qwen4}" != "inkling" ]; then
   CONTEXT="196608"
 fi
 if [ -z "${CONTEXT:-}" ]; then
@@ -659,17 +660,31 @@ fi
 
 BATCH_SIZE="${BATCH_SIZE:-}"
 UBATCH_SIZE="${UBATCH_SIZE:-}"
-KV_TYPE="${KV_TYPE:-q8_0}"
-KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
-KV_TYPE_V="${KV_TYPE_V:-}"
-if [ "$MODEL" = "inkling" ] && [ "$MEM_GB" -lt 24 ]; then
-  # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on ~200K vocab)
-  # + asymmetric k8v4 KV at 80K context -> ~9.4-10.1 GiB total RSS.
+if [ "$MODEL" = "bilge" ]; then
   BATCH_SIZE="${BATCH_SIZE:-1024}"
   UBATCH_SIZE="${UBATCH_SIZE:-256}"
-  KV_TYPE_V="${KV_TYPE_V:-q4_0}"
+  if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
+    KV_TYPE="${KV_TYPE:-f16}"
+    KV_TYPE_K="${KV_TYPE_K:-f16}"
+    KV_TYPE_V="${KV_TYPE_V:-turbo4}"
+  else
+    KV_TYPE="${KV_TYPE:-q8_0}"
+    KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
+    KV_TYPE_V="${KV_TYPE_V:-$KV_TYPE}"
+  fi
 else
-  KV_TYPE_V="${KV_TYPE_V:-$KV_TYPE}"
+  KV_TYPE="${KV_TYPE:-q8_0}"
+  KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
+  KV_TYPE_V="${KV_TYPE_V:-}"
+  if [ "$MODEL" = "inkling" ] && [ "$MEM_GB" -lt 24 ]; then
+    # 16 GB tuning: compact compute/logits scratch (-b 1024 -ub 256, ~500 MB saved on ~200K vocab)
+    # + asymmetric k8v4 KV at 80K context -> ~9.4-10.1 GiB total RSS.
+    BATCH_SIZE="${BATCH_SIZE:-1024}"
+    UBATCH_SIZE="${UBATCH_SIZE:-256}"
+    KV_TYPE_V="${KV_TYPE_V:-q4_0}"
+  else
+    KV_TYPE_V="${KV_TYPE_V:-$KV_TYPE}"
+  fi
 fi
 if [ "$GPU_BACKEND" = "cuda" ] && [ "${VRAM_GB:-0}" -lt 12 ] && [ -z "${BATCH_SIZE:-}" ]; then
   BATCH_SIZE="1024"; UBATCH_SIZE="256"

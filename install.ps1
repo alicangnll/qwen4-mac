@@ -533,18 +533,16 @@ if ($ModelId -eq "bilge") {
   $Uncensored = "off"
   $MmprojFile = ""
   $DsparkFile = ""
-  # Windows has no wired-limit cap. TurboQuant's turbo4/turbo3 KV keeps 196K
-  # affordable, so when the TurboQuant engine is selected the full context
-  # ships by default; with stock llama.cpp (f16 KV) the defaults are
-  # conservative because oversized commit charge can hard-crash the box.
+  # Bilge-9B-Talimat has a native 40K (40960) context window; with TurboQuant+,
+  # dense f16 K / turbo4 V delivers ~99% of f16/f16 decode speed with half the KV.
+  $isTurboBilge = ($EnginePicked -eq "turboquant" -or $env:ENGINE -eq "turboquant" -or (-not $env:ENGINE -and -not $EnginePicked))
   $Context    = if ($env:CONTEXT) { $env:CONTEXT }
-                elseif ($EnginePicked -eq "turboquant" -or $env:ENGINE -eq "turboquant") { "196608" }
-                elseif ($TierGb -ge 48) { "131072" } elseif ($TierGb -ge 32) { "81920" } elseif ($TierGb -ge 24) { "65536" } else { "32768" }
+                elseif ($isTurboBilge -or $TierGb -ge 24) { "40960" } else { "32768" }
   $BatchSize  = if ($env:BATCH_SIZE) { $env:BATCH_SIZE } else { "1024" }
   $UbatchSize = if ($env:UBATCH_SIZE) { $env:UBATCH_SIZE } else { "256" }
-  $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } else { "q8_0" }
-  $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } else { $KvType }
-  $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } else { $KvType }
+  $KvType     = if ($env:KV_TYPE) { $env:KV_TYPE } elseif ($isTurboBilge) { "f16" } else { "q8_0" }
+  $KvTypeK    = if ($env:KV_TYPE_K) { $env:KV_TYPE_K } elseif ($isTurboBilge) { "f16" } else { $KvType }
+  $KvTypeV    = if ($env:KV_TYPE_V) { $env:KV_TYPE_V } elseif ($isTurboBilge) { "turbo4" } else { $KvType }
 } elseif ($ModelId -eq "inkling") {
   $ModelDisplay = "Inkling-2-Mini-Uncensored"
   $QuantFinal   = if ($QuantRaw) { $QuantRaw } else { $InkAutoQ }
