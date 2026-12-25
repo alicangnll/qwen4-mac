@@ -175,10 +175,16 @@ if [ "$(uname -s)" = "Darwin" ] && [ -f "$LAUNCH_DAEMON" ]; then
 
   if [ "$DO_WIRED" -eq 1 ]; then
     say "Removing Metal wired memory LaunchDaemon..."
-    if sudo launchctl bootout system "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true; then :; fi
-    if sudo rm -f "$LAUNCH_DAEMON" </dev/tty 2>/dev/null && sudo sysctl -w iogpu.wired_limit_mb=0 </dev/tty 2>/dev/null; then
-      ok "Removed ${LAUNCH_DAEMON} and reset iogpu.wired_limit_mb=0"
-    elif sudo rm -f "$LAUNCH_DAEMON" 2>/dev/null && sudo sysctl -w iogpu.wired_limit_mb=0 2>/dev/null; then
+    _sudo_tty() {
+      if [ -e /dev/tty ]; then
+        # shellcheck disable=SC2024
+        sudo "$@" </dev/tty
+      else
+        sudo "$@"
+      fi
+    }
+    _sudo_tty launchctl bootout system "$LAUNCH_DAEMON" 2>/dev/null || true
+    if _sudo_tty rm -f "$LAUNCH_DAEMON" 2>/dev/null && _sudo_tty sysctl -w iogpu.wired_limit_mb=0 2>/dev/null; then
       ok "Removed ${LAUNCH_DAEMON} and reset iogpu.wired_limit_mb=0"
     else
       warn "Could not remove LaunchDaemon automatically. Run manually:"

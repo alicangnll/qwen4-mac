@@ -221,7 +221,6 @@ refresh_model_vars() {
     fi
     DEFAULT_LORA="${MODEL_DIR}/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
   fi
-  SHARD1="$MODEL_PATH"
   LORA_PATH="${LORA_FILE:-$DEFAULT_LORA}"
 }
 
@@ -345,7 +344,7 @@ verify_engine_flag_handshake() {
     ENGINE="default"
     LLAMA_SERVER_BIN=""
     resolve_llama_bin || true
-    if [ "${KV_TYPE_K:-}" = turbo* ] || [ "${KV_TYPE_V:-}" = turbo* ]; then
+    if [[ "${KV_TYPE_K:-}" == turbo* || "${KV_TYPE_V:-}" == turbo* ]]; then
       KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
     fi
   fi
@@ -480,7 +479,7 @@ select_fastest_hf_endpoint() {
   done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
 
-  local best_ep="https://huggingface.co" best_spd=-1 summary="" line spd_val ep_val mbps
+  local best_ep="https://huggingface.co" best_spd=-1 summary="" spd_val ep_val mbps
   for f in "${tmpdir}"/*.out; do
     [ -f "$f" ] || continue
     read -r spd_val ep_val < "$f" || continue
@@ -2807,19 +2806,68 @@ signal_gateway() {
 }
 
 set_config_kv() {
-  local key="$1" val="$2"
-  val="${val//\\/\\\\}"
-  val="${val//\"/\\\"}"
-  val="${val//$'\n'/ }"
+  set_config_kvs "$1" "$2"
+}
+
+# Atomically update one or more KEY VAL pairs in CONFIG_FILE in a single temp-file swap.
+set_config_kvs() {
   mkdir -p "$(dirname "$CONFIG_FILE")"
   touch "$CONFIG_FILE"
   chmod 600 "$CONFIG_FILE"
-  if grep -q "^${key}=" "$CONFIG_FILE"; then
-    awk -v k="$key" -v v="$val" 'BEGIN{FS=OFS="="} $1==k {$0=k"=\""v"\""} {print}' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
-    mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
-    chmod 600 "$CONFIG_FILE"
+  local tmp_cfg="${CONFIG_FILE}.tmp.$$"
+  cp "$CONFIG_FILE" "$tmp_cfg"
+  local key val
+  while [ $# -ge 2 ]; do
+    key="$1"; val="$2"; shift 2
+    val="${val//\\/\\\\}"
+    val="${val//\"/\\\"}"
+    val="${val//$'\n'/ }"
+    if grep -q "^${key}=" "$tmp_cfg"; then
+      awk -v k="$key" -v v="$val" 'BEGIN{FS=OFS="="} $1==k {$0=k"=\""v"\""} {print}' "$tmp_cfg" > "${tmp_cfg}.next"
+      mv "${tmp_cfg}.next" "$tmp_cfg"
+    else
+      printf '%s="%s"\n' "$key" "$val" >> "$tmp_cfg"
+    fi
+  done
+  mv "$tmp_cfg" "$CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE"
+}
+
+# Reload idle-unload gateway (optionally sending HUP first) or restart an active non-idle server.
+reload_or_restart_service() {
+  local send_hup="$1" wake_msg="$2" restart_msg="$3" idle_msg="${4:-}"
+  if is_proxy_running && idle_unload_enabled; then
+    [ "$send_hup" = "hup" ] && signal_gateway HUP
+    if [ "$send_hup" = "hup" ]; then
+      is_running && signal_gateway USR1
+    else
+      signal_gateway USR1
+    fi
+    echo "$wake_msg"
+  elif is_service_running; then
+    echo "$restart_msg"
+    cmd_stop
+    cmd_start -d
+  elif [ -n "$idle_msg" ]; then
+    echo "$idle_msg"
+  fi
+}
+
+# Compute recommended TurboQuant+ context window for the active model/RAM/LoRA state.
+recommended_turbo_ctx() {
+  local mem_gb wired=0
+  mem_gb=$(total_ram_gb)
+  if [ "$(uname -s)" = "Darwin" ]; then
+    wired=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+  fi
+  if is_single_file_baked_model; then
+    echo 262144
+  elif [ "${1:-0}" = "check_wired" ] && [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "$(uname -s)" = "Darwin" ] && [ "${wired:-0}" -lt 13500 ]; then
+    echo 16384
+  elif ! is_qwen4_atomic_model && [ "${mem_gb:-0}" -gt 0 ] && [ "${mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
+    echo 163840
   else
-    printf '%s="%s"\n' "$key" "$val" >> "$CONFIG_FILE"
+    echo 196608
   fi
 }
 
@@ -3071,7 +3119,7 @@ default_quant_for_model() {
   mem_gb=$(total_ram_gb)
   if [ "$m" = "bilge" ]; then
     if [ "${mem_gb:-0}" -ge 32 ]; then echo "Q6_K"
-    elif [ "${mem_gb:-0}" -ge 16 ]; then echo "Q4_K_M"
+    elif [ "${mem_gb:-0}" -ge 16 ]; then echo "$BILGE_DEFAULT_QUANT"
     else echo "IQ4_XS"
     fi
   elif [ "$m" = "inkling" ]; then
@@ -3091,6 +3139,20 @@ default_quant_for_model() {
     elif [ "${mem_gb:-0}" -ge 24 ]; then echo "UD-IQ3_XXS"
     else echo "UD-IQ2_XXS"
     fi
+  fi
+}
+
+download_two_shard_model() {
+  local base_url="$1" s1="$2" s2="$3" out_dir="$4" resume_cmd="$5"
+  echo "  [1/2] ${s1}"
+  if ! download_resumable "${base_url}/${s1}" "${out_dir}/${s1}" 0; then
+    echo "Error: Shard 1 download interrupted. Re-run '${resume_cmd}' to resume." >&2
+    exit 1
+  fi
+  echo "  [2/2] ${s2}"
+  if ! download_resumable "${base_url}/${s2}" "${out_dir}/${s2}" 0; then
+    echo "Error: Shard 2 download interrupted. Re-run '${resume_cmd}' to resume." >&2
+    exit 1
   fi
 }
 
@@ -3293,7 +3355,6 @@ cmd_model() {
         new_dir="${HOME}/models/Qwen4-35B-A3B-Uncensored-${target_quant}"
         local s1="Qwen4-35B-A3B-Uncensored-${target_quant}-00001-of-00002.gguf"
         local s2="Qwen4-35B-A3B-Uncensored-${target_quant}-00002-of-00002.gguf"
-        local p1="${new_dir}/${s1}" p2="${new_dir}/${s2}"
         local plora="${new_dir}/lora/${QWEN4_REPAIR_LORA_NAME}"
         new_file=""
         new_alias="qwen4-35b-a3b"
@@ -3305,22 +3366,12 @@ cmd_model() {
         mkdir -p "$new_dir" "${new_dir}/lora"
         hf_ep="$(select_fastest_hf_endpoint "${QWEN4_ATOMIC_HF_REPO}/resolve/main/${s1}")"
         echo "Ensuring Qwen4-35B-A3B AtomicChat (${target_quant}) from ${hf_ep} (resumable)..."
-        echo "  [1/2] ${s1}"
-        if ! download_resumable "${hf_ep}/${QWEN4_ATOMIC_HF_REPO}/resolve/main/${s1}" "$p1" 0; then
-          echo "Error: Shard 1 download interrupted. Re-run 'qwen4 model use qwen4-atomic ${target_quant}' to resume." >&2
-          exit 1
-        fi
-        echo "  [2/2] ${s2}"
-        if ! download_resumable "${hf_ep}/${QWEN4_ATOMIC_HF_REPO}/resolve/main/${s2}" "$p2" 0; then
-          echo "Error: Shard 2 download interrupted. Re-run 'qwen4 model use qwen4-atomic ${target_quant}' to resume." >&2
-          exit 1
-        fi
+        download_two_shard_model "${hf_ep}/${QWEN4_ATOMIC_HF_REPO}/resolve/main" "$s1" "$s2" "$new_dir" "qwen4 model use qwen4-atomic ${target_quant}"
         download_resumable "${hf_ep}/${QWEN4_REPAIR_LORA_REL}" "$plora" 0 || true
       else
         new_dir="${HOME}/models/Qwen4-35B-A3B-${target_quant}"
         local s1="Qwen4-35B-A3B-${target_quant}-00001-of-00002.gguf"
         local s2="Qwen4-35B-A3B-${target_quant}-00002-of-00002.gguf"
-        local p1="${new_dir}/${s1}" p2="${new_dir}/${s2}"
         new_file=""
         new_alias="qwen4-35b-a3b"
         new_mtp="on"
@@ -3332,48 +3383,28 @@ cmd_model() {
         mkdir -p "$new_dir"
         hf_ep="$(select_fastest_hf_endpoint "${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}")"
         echo "Ensuring Qwen4-35B-A3B ${target_quant} (Unsloth) from ${hf_ep} (resumable)..."
-        echo "  [1/2] ${s1}"
-        if ! download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}" "$p1" 0; then
-          echo "Error: Shard 1 download interrupted. Re-run 'qwen4 model use qwen4 ${target_quant}' to resume." >&2
-          exit 1
-        fi
-        echo "  [2/2] ${s2}"
-        if ! download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s2}" "$p2" 0; then
-          echo "Error: Shard 2 download interrupted. Re-run 'qwen4 model use qwen4 ${target_quant}' to resume." >&2
-          exit 1
-        fi
+        download_two_shard_model "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}" "$s1" "$s2" "$new_dir" "qwen4 model use qwen4 ${target_quant}"
       fi
 
-      set_config_kv "MODEL" "$target_model"
-      set_config_kv "QUANT" "$target_quant"
-      set_config_kv "MODEL_DIR" "$new_dir"
-      set_config_kv "MODEL_FILE" "$new_file"
-      set_config_kv "MMPROJ_FILE" "$new_mmproj"
-      set_config_kv "DSPARK_FILE" "$new_dspark"
-      set_config_kv "ALIAS" "$new_alias"
-      set_config_kv "MTP" "$new_mtp"
-      set_config_kv "MTP_MAX" "$new_mtp_max"
-      set_config_kv "SPEC_TYPE" "$new_spec"
-      set_config_kv "LAZY_MODE" "$new_lazy"
-      set_config_kv "UNCENSORED" "$new_unc"
+      set_config_kvs \
+        "MODEL" "$target_model" \
+        "QUANT" "$target_quant" \
+        "MODEL_DIR" "$new_dir" \
+        "MODEL_FILE" "$new_file" \
+        "MMPROJ_FILE" "$new_mmproj" \
+        "DSPARK_FILE" "$new_dspark" \
+        "ALIAS" "$new_alias" \
+        "MTP" "$new_mtp" \
+        "MTP_MAX" "$new_mtp_max" \
+        "SPEC_TYPE" "$new_spec" \
+        "LAZY_MODE" "$new_lazy" \
+        "UNCENSORED" "$new_unc"
 
       # Auto-tune 16 GB RAM footprint when switching models (preserve TurboQuant+ KV when active)
       local _sw_mem_gb
       _sw_mem_gb=$(total_ram_gb)
       if [ "${ENGINE:-turboquant}" = "turboquant" ] && llama_supports_turbo_kv; then
-        if [ "$target_model" = "bilge" ]; then
-          BATCH_SIZE="1024"
-          UBATCH_SIZE="256"
-          [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]] || KV_TYPE_K="turbo4"
-          [[ "${KV_TYPE_V:-$KV_TYPE}" == turbo* ]] || KV_TYPE_V="turbo3"
-          KV_TYPE="$KV_TYPE_K"
-          set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
-          set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
-          set_config_kv "CACHE_REUSE" "${CACHE_REUSE:-256}"
-          set_config_kv "KV_TYPE" "$KV_TYPE"
-          set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
-          set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
-        elif [ "$target_model" = "inkling" ]; then
+        if [ "$target_model" = "bilge" ] || [ "$target_model" = "inkling" ]; then
           BATCH_SIZE="1024"
           UBATCH_SIZE="256"
         else
@@ -3387,34 +3418,25 @@ cmd_model() {
           new_mtp_max="2"
           set_config_kv "MTP_MAX" "$new_mtp_max"
         fi
-        set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
-        set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
-        set_config_kv "CACHE_REUSE" "${CACHE_REUSE:-256}"
-        set_config_kv "KV_TYPE" "$KV_TYPE"
-        set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
-        set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
+        set_config_kvs \
+          "BATCH_SIZE" "$BATCH_SIZE" \
+          "UBATCH_SIZE" "$UBATCH_SIZE" \
+          "CACHE_REUSE" "${CACHE_REUSE:-256}" \
+          "KV_TYPE" "$KV_TYPE" \
+          "KV_TYPE_K" "$KV_TYPE_K" \
+          "KV_TYPE_V" "$KV_TYPE_V"
       elif [ "$target_model" = "inkling" ] && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
-        BATCH_SIZE="1024"
-        UBATCH_SIZE="256"
-        KV_TYPE="q8_0"
-        KV_TYPE_K="q8_0"
-        KV_TYPE_V="q4_0"
-        set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
-        set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
-        set_config_kv "KV_TYPE" "$KV_TYPE"
-        set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
-        set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
+        BATCH_SIZE="1024"; UBATCH_SIZE="256"
+        KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q4_0"
+        set_config_kvs \
+          "BATCH_SIZE" "$BATCH_SIZE" "UBATCH_SIZE" "$UBATCH_SIZE" \
+          "KV_TYPE" "$KV_TYPE" "KV_TYPE_K" "$KV_TYPE_K" "KV_TYPE_V" "$KV_TYPE_V"
       elif [ "$target_model" = "qwen4" ] && [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; then
-        BATCH_SIZE=""
-        UBATCH_SIZE=""
-        KV_TYPE="q8_0"
-        KV_TYPE_K="q8_0"
-        KV_TYPE_V="q8_0"
-        set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
-        set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
-        set_config_kv "KV_TYPE" "$KV_TYPE"
-        set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
-        set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
+        BATCH_SIZE=""; UBATCH_SIZE=""
+        KV_TYPE="q8_0"; KV_TYPE_K="q8_0"; KV_TYPE_V="q8_0"
+        set_config_kvs \
+          "BATCH_SIZE" "$BATCH_SIZE" "UBATCH_SIZE" "$UBATCH_SIZE" \
+          "KV_TYPE" "$KV_TYPE" "KV_TYPE_K" "$KV_TYPE_K" "KV_TYPE_V" "$KV_TYPE_V"
       fi
 
       MODEL="$target_model"
@@ -3430,19 +3452,10 @@ cmd_model() {
       refresh_model_vars
 
       echo "Active model switched to ${MODEL_DISPLAY} (${QUANT}, alias=${ALIAS})."
-      if is_proxy_running && idle_unload_enabled; then
-        signal_gateway HUP
-        if is_running; then
-          signal_gateway USR1
-        fi
-        echo "Reloaded gateway config; next prompt will wake with ${MODEL_DISPLAY}."
-      elif is_service_running; then
-        echo "Restarting server with ${MODEL_DISPLAY}..."
-        cmd_stop
-        cmd_start -d
-      else
-        echo "Start anytime with: qwen4 start -d"
-      fi
+      reload_or_restart_service "hup" \
+        "Reloaded gateway config; next prompt will wake with ${MODEL_DISPLAY}." \
+        "Restarting server with ${MODEL_DISPLAY}..." \
+        "Start anytime with: qwen4 start -d"
       ;;
     *)
       echo "Usage: qwen4 model [status|list|use <qwen4|inkling> [QUANT] [--vision]]" >&2
@@ -3538,7 +3551,7 @@ cmd_uncensored() {
       fi
       if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-        if [ "$_ctx_clamped" -eq 0 ] && echo "$adapters" | grep -q '"id":0'; then
+        if [ "$_ctx_clamped" -eq 0 ] && grep -q '"id":0' <<<"$adapters"; then
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":1.0}]' >/dev/null
@@ -3564,7 +3577,7 @@ cmd_uncensored() {
       UNCENSORED="off"
       if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         adapters=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-        if echo "$adapters" | grep -q '"id":0'; then
+        if grep -q '"id":0' <<<"$adapters"; then
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":0.0}]' >/dev/null
@@ -3814,7 +3827,9 @@ cmd_upgrade() {
         echo "Error: failed to download qwen4 CLI (${ref})." >&2
         return 1
       fi
-      if ! head -n 1 "$tmp_cli" | grep -q '^#!/usr/bin/env bash' || ! bash -n "$tmp_cli"; then
+      local first_line=""
+      IFS= read -r first_line < "$tmp_cli" || true
+      if [[ "$first_line" != "#!/usr/bin/env bash"* ]] || ! bash -n "$tmp_cli"; then
         rm -f "$tmp_cli"
         echo "Error: downloaded qwen4 CLI failed syntax verification; aborting." >&2
         return 1
@@ -3980,14 +3995,9 @@ cmd_context() {
   CONTEXT="$new_ctx"
   sync_pi_models_context "$CONTEXT"
   echo "Context saved: -c ${CONTEXT} (synced Pi models.json if present)."
-  if is_proxy_running && idle_unload_enabled; then
-    signal_gateway USR1
-    echo "Unloaded warm backend; next prompt wakes with -c ${CONTEXT}."
-  elif is_service_running; then
-    echo "Restarting server to apply -c ${CONTEXT}..."
-    cmd_stop
-    cmd_start -d
-  fi
+  reload_or_restart_service "usr1" \
+    "Unloaded warm backend; next prompt wakes with -c ${CONTEXT}." \
+    "Restarting server to apply -c ${CONTEXT}..."
 }
 
 valid_kv_type() {
@@ -4029,19 +4039,12 @@ cmd_kv() {
     return 1
   fi
 
-  set_config_kv "KV_TYPE" "$ktype"
-  set_config_kv "KV_TYPE_K" "$ktype"
-  set_config_kv "KV_TYPE_V" "$vtype"
+  set_config_kvs "KV_TYPE" "$ktype" "KV_TYPE_K" "$ktype" "KV_TYPE_V" "$vtype"
   KV_TYPE="$ktype"; KV_TYPE_K="$ktype"; KV_TYPE_V="$vtype"
   echo "KV cache saved: K=${KV_TYPE_K} / V=${KV_TYPE_V}."
-  if is_proxy_running && idle_unload_enabled; then
-    signal_gateway USR1
-    echo "Unloaded warm backend; next prompt wakes with KV=${KV_TYPE_K}/${KV_TYPE_V}."
-  elif is_service_running; then
-    echo "Restarting server to apply KV=${KV_TYPE_K}/${KV_TYPE_V}..."
-    cmd_stop
-    cmd_start -d
-  fi
+  reload_or_restart_service "usr1" \
+    "Unloaded warm backend; next prompt wakes with KV=${KV_TYPE_K}/${KV_TYPE_V}." \
+    "Restarting server to apply KV=${KV_TYPE_K}/${KV_TYPE_V}..."
 }
 
 llmtuning_status_line() {
@@ -4168,28 +4171,19 @@ cmd_engine() {
         echo "TurboQuant+ engine saved: ${found}"
         echo "Turbo KV flags: ${_tq_flags}"
         if [[ "$_tq_flags" == *turbo4* ]]; then
-          local _tq_ctx=196608 _tq_mem_gb _tq_wired=0
-          _tq_mem_gb=$(total_ram_gb)
-          if [ "$(uname -s)" = "Darwin" ]; then
-            _tq_wired=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
-          fi
-          if is_single_file_baked_model; then
-            _tq_ctx=262144
-          elif [ "${_tq_mem_gb:-0}" -gt 0 ] && [ "${_tq_mem_gb}" -lt 24 ] && [ "$(uname -s)" = "Darwin" ] && [ "${_tq_wired:-0}" -lt 13500 ]; then
-            _tq_ctx=16384
-          elif ! is_qwen4_atomic_model && [ "${_tq_mem_gb:-0}" -gt 0 ] && [ "${_tq_mem_gb}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
-            _tq_ctx=163840
-          fi
+          local _tq_ctx
+          _tq_ctx="$(recommended_turbo_ctx check_wired)"
           if [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
             local _tq_b="2048" _tq_ub="512"
             if is_single_file_baked_model; then _tq_b="1024"; _tq_ub="256"; fi
-            set_config_kv "CONTEXT" "$_tq_ctx"
-            set_config_kv "KV_TYPE" "turbo4"
-            set_config_kv "KV_TYPE_K" "turbo4"
-            set_config_kv "KV_TYPE_V" "turbo3"
-            set_config_kv "BATCH_SIZE" "$_tq_b"
-            set_config_kv "UBATCH_SIZE" "$_tq_ub"
-            set_config_kv "CACHE_REUSE" "${CACHE_REUSE:-256}"
+            set_config_kvs \
+              "CONTEXT" "$_tq_ctx" \
+              "KV_TYPE" "turbo4" \
+              "KV_TYPE_K" "turbo4" \
+              "KV_TYPE_V" "turbo3" \
+              "BATCH_SIZE" "$_tq_b" \
+              "UBATCH_SIZE" "$_tq_ub" \
+              "CACHE_REUSE" "${CACHE_REUSE:-256}"
             if ! is_single_file_baked_model && [ "${MTP_MAX:-3}" -gt 2 ]; then
               set_config_kv "MTP_MAX" "2"
               MTP_MAX="2"
@@ -4342,6 +4336,21 @@ PLIST
   echo "Restart the server with 'qwen4 stop && qwen4 start -d' to activate full GPU offload (-ngl 99)."
 }
 
+compute_workstation_wired_target() {
+  local warn_msg="$1" mem_gb wired=28672
+  mem_gb=$(total_ram_gb)
+  if [ "${mem_gb:-0}" -ge 32 ]; then
+    wired=$(( mem_gb * 1024 * 80 / 100 ))
+  elif [ "${mem_gb:-0}" -ge 24 ]; then
+    echo "Warning: ${warn_msg}; detected ${mem_gb} GB RAM." >&2
+    wired=$(( mem_gb * 1024 * 80 / 100 ))
+  elif [ "${mem_gb:-0}" -gt 0 ]; then
+    echo "Warning: ${warn_msg}; detected ${mem_gb} GB RAM." >&2
+    wired=14336
+  fi
+  echo "$wired"
+}
+
 apply_profile() {
   local name="${1:-status}"
   if [ "$name" = "status" ]; then
@@ -4353,39 +4362,18 @@ apply_profile() {
     desktop)
       # Mirrors satellitedown/qwengine desktop defaults: 256K ctx, k8v8 KV, 4096 prefill chunk,
       # RAM-resident Engram, suffix cache + MTP, disk KV slot cache, 8 GB RAM cache.
-      local mem_gb wired_desktop=28672
-      mem_gb=$(total_ram_gb)
-      if [ "${mem_gb:-0}" -ge 32 ]; then
-        wired_desktop=$(( mem_gb * 1024 * 80 / 100 ))
-      elif [ "${mem_gb:-0}" -ge 24 ]; then
-        echo "Warning: profile 'desktop' is tuned for 24-32 GB+ VRAM / 64 GB+ RAM workstations (qwengine defaults); detected ${mem_gb} GB RAM." >&2
-        wired_desktop=$(( mem_gb * 1024 * 80 / 100 ))
-      elif [ "${mem_gb:-0}" -gt 0 ]; then
-        echo "Warning: profile 'desktop' is tuned for 24-32 GB+ VRAM / 64 GB+ RAM workstations (qwengine defaults); detected ${mem_gb} GB RAM." >&2
-        wired_desktop=14336
-      fi
+      WIRED_TARGET="$(compute_workstation_wired_target "profile 'desktop' is tuned for 24-32 GB+ VRAM / 64 GB+ RAM workstations (qwengine defaults)")"
       CONTEXT=262144; NGL=99; MTP=on; MTP_MAX=3; SPEC_TYPE="ngram-cache,draft-mtp"
       KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q8_0
       BATCH_SIZE=4096; UBATCH_SIZE=4096
       LAZY_MODE=off; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=8192; CACHE_REUSE=256
-      WIRED_TARGET="$wired_desktop"; profile_idle_timeout=300 ;;
+      profile_idle_timeout=300 ;;
     ultra)
-      local mem_gb wired_ultra=28672
-      mem_gb=$(total_ram_gb)
-      if [ "${mem_gb:-0}" -ge 32 ]; then
-        wired_ultra=$(( mem_gb * 1024 * 80 / 100 ))
-      elif [ "${mem_gb:-0}" -ge 24 ]; then
-        echo "Warning: profile 'ultra' is designed for 64 GB RAM (16 GB+ GPU or 48-64 GB+ unified memory); detected ${mem_gb} GB RAM." >&2
-        wired_ultra=$(( mem_gb * 1024 * 80 / 100 ))
-      elif [ "${mem_gb:-0}" -gt 0 ]; then
-        echo "Warning: profile 'ultra' is designed for 64 GB RAM (16 GB+ GPU or 48-64 GB+ unified memory); detected ${mem_gb} GB RAM." >&2
-        wired_ultra=14336
-      fi
+      WIRED_TARGET="$(compute_workstation_wired_target "profile 'ultra' is designed for 64 GB RAM (16 GB+ GPU or 48-64 GB+ unified memory)")"
       CONTEXT=262144; NGL=99; MTP=on; MTP_MAX=4; SPEC_TYPE="draft-mtp"
       KV_TYPE=q8_0; KV_TYPE_K=q8_0; KV_TYPE_V=q8_0
       BATCH_SIZE=""; UBATCH_SIZE=""
-      LAZY_MODE=off; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=8192; CACHE_REUSE=0
-      WIRED_TARGET="$wired_ultra" ;;
+      LAZY_MODE=off; SLOT_SAVE_PATH="$DEFAULT_SLOT_SAVE_PATH"; CACHE_RAM=8192; CACHE_REUSE=0 ;;
     cool)
       # Apple Silicon Mac mini (16 GB): 128K context + lower heat/fan noise via asymmetric k8v4 KV,
       # gentler prefill ubatch (-b 1024 -ub 256), prefix reuse (--cache-reuse 256), lighter MTP=2 + ngram-cache,
@@ -4419,17 +4407,7 @@ apply_profile() {
       # (160K with Heretic-v3 LoRA ON so wired memory stays below the 16 GB Engram cliff).
       if llama_supports_turbo_kv; then
         KV_TYPE_K="turbo4"; KV_TYPE_V="turbo3"
-        local _max16_ram
-        _max16_ram=$(total_ram_gb)
-        case "$MODEL" in
-          inkling) CONTEXT=262144 ;;
-          *)
-            if ! is_qwen4_atomic_model && [ "${_max16_ram:-0}" -gt 0 ] && [ "${_max16_ram}" -lt 24 ] && [ "${UNCENSORED:-off}" = "on" ]; then
-              CONTEXT=163840
-            else
-              CONTEXT=196608
-            fi ;;
-        esac
+        CONTEXT="$(recommended_turbo_ctx)"
       else
         KV_TYPE_K="q4_0"; KV_TYPE_V="q4_0"
         case "$MODEL" in
@@ -4505,21 +4483,22 @@ apply_profile() {
       fi
     fi
   fi
-  set_config_kv "CONTEXT" "$CONTEXT"
-  set_config_kv "NGL" "$NGL"
-  set_config_kv "MTP" "$MTP"
-  set_config_kv "MTP_MAX" "$MTP_MAX"
-  set_config_kv "SPEC_TYPE" "$SPEC_TYPE"
-  set_config_kv "KV_TYPE" "$KV_TYPE"
-  set_config_kv "KV_TYPE_K" "$KV_TYPE_K"
-  set_config_kv "KV_TYPE_V" "$KV_TYPE_V"
-  set_config_kv "BATCH_SIZE" "$BATCH_SIZE"
-  set_config_kv "UBATCH_SIZE" "$UBATCH_SIZE"
-  set_config_kv "LAZY_MODE" "$LAZY_MODE"
-  set_config_kv "SLOT_SAVE_PATH" "$SLOT_SAVE_PATH"
-  set_config_kv "CACHE_RAM" "$CACHE_RAM"
-  set_config_kv "CACHE_REUSE" "$CACHE_REUSE"
-  set_config_kv "WIRED_TARGET" "$WIRED_TARGET"
+  set_config_kvs \
+    "CONTEXT" "$CONTEXT" \
+    "NGL" "$NGL" \
+    "MTP" "$MTP" \
+    "MTP_MAX" "$MTP_MAX" \
+    "SPEC_TYPE" "$SPEC_TYPE" \
+    "KV_TYPE" "$KV_TYPE" \
+    "KV_TYPE_K" "$KV_TYPE_K" \
+    "KV_TYPE_V" "$KV_TYPE_V" \
+    "BATCH_SIZE" "$BATCH_SIZE" \
+    "UBATCH_SIZE" "$UBATCH_SIZE" \
+    "LAZY_MODE" "$LAZY_MODE" \
+    "SLOT_SAVE_PATH" "$SLOT_SAVE_PATH" \
+    "CACHE_RAM" "$CACHE_RAM" \
+    "CACHE_REUSE" "$CACHE_REUSE" \
+    "WIRED_TARGET" "$WIRED_TARGET"
   if [ -n "$profile_idle_timeout" ]; then
     IDLE_TIMEOUT="$profile_idle_timeout"
     set_config_kv "IDLE_TIMEOUT" "$IDLE_TIMEOUT"
@@ -4934,9 +4913,9 @@ PY
       echo "Uncensored:  ON (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off} — switch to censored: qwen4 censored)"
     elif [ -n "$pid" ]; then
       lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
-      if echo "$lora_info" | grep -q '"scale":1'; then
+      if grep -q '"scale":1' <<<"$lora_info"; then
         echo "Uncensored:  ON (Heretic-v3 LoRA active — 5ms switch: qwen4 censored)"
-      elif echo "$lora_info" | grep -q '"id":0'; then
+      elif grep -q '"id":0' <<<"$lora_info"; then
         echo "Uncensored:  OFF / CENSORED (Heretic-v3 LoRA loaded, scale=0.0 — 5ms switch: qwen4 uncensored on)"
       else
         echo "Uncensored:  OFF / CENSORED (enable Heretic-v3 LoRA: qwen4 uncensored on)"

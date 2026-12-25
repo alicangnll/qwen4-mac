@@ -32,8 +32,6 @@ HF_ENDPOINT="${HF_ENDPOINT%/}"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
 QWEN4_ATOMIC_HF_REPO="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
-QWEN4_REPAIR_LORA_NAME="Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
-QWEN4_REPAIR_LORA_REL="${QWEN4_ATOMIC_HF_REPO}/resolve/main/${QWEN4_REPAIR_LORA_NAME}"
 INKLING_HF_REPO="AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
 INKLING_DSPARK_NAME="dspark-Inkling-2-Mini-Q8_0.gguf"
 BILGE_HF_REPO="DenizDius/Bilge-9B-Talimat-GGUF"
@@ -511,6 +509,16 @@ SAVED_VISION="${VISION:-off}"
 EOF
 chmod 600 "$INSTALLER_PREF_FILE"
 
+# Run sudo with stdin bound to /dev/tty so password prompts work under `curl | bash`.
+sudo_tty() {
+  if [ -e /dev/tty ]; then
+    # shellcheck disable=SC2024
+    sudo "$@" </dev/tty
+  else
+    sudo "$@"
+  fi
+}
+
 # 2. macOS only: Unlock Metal wired memory on 16 GB Macs for full GPU offload (-ngl 99)
 WIRED_MB=0
 if [ "$OS_NAME" = "Darwin" ]; then
@@ -518,7 +526,7 @@ if [ "$OS_NAME" = "Darwin" ]; then
   if [ "$MEM_GB" -lt 24 ] && [ "${BOOST:-1}" != "0" ] && [ "${WIRED_MB:-0}" -lt 14200 ]; then
     say "Unlocking Metal GPU wired limit (14336 MB) so all layers run on Metal GPU..."
     if sudo -n true 2>/dev/null || [ -t 0 ] || [ -e /dev/tty ]; then
-      if sudo sysctl -w iogpu.wired_limit_mb=14336 </dev/tty 2>/dev/null; then
+      if sudo_tty sysctl -w iogpu.wired_limit_mb=14336 2>/dev/null; then
         sudo tee "$LAUNCH_DAEMON" >/dev/null <<'PLIST' || true
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -536,8 +544,8 @@ if [ "$OS_NAME" = "Darwin" ]; then
 </dict>
 </plist>
 PLIST
-        sudo chown root:wheel "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
-        sudo chmod 644 "$LAUNCH_DAEMON" </dev/tty 2>/dev/null || true
+        sudo_tty chown root:wheel "$LAUNCH_DAEMON" 2>/dev/null || true
+        sudo_tty chmod 644 "$LAUNCH_DAEMON" 2>/dev/null || true
         WIRED_MB="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
         ok "Metal GPU wired limit unlocked (${WIRED_MB} MB) and persisted across reboots"
       else
@@ -593,7 +601,7 @@ if [ -z "${NGL:-}" ]; then
   if [ "$OS_NAME" = "Darwin" ]; then
     if [ "$MEM_GB" -ge 24 ] || [ "${WIRED_MB:-0}" -ge 13500 ]; then
       NGL="99"
-    elif echo "$CHIP" | grep -qiE "Pro|Max|Ultra"; then
+    elif grep -qiE "Pro|Max|Ultra" <<<"$CHIP"; then
       NGL="35"
     else
       NGL="30"
@@ -1096,6 +1104,7 @@ _add_path_rc() {
   local rc="$1"
   if [ -f "$rc" ] || [ "$2" = "create" ]; then
     if ! grep -qs '\.local/bin' "$rc" 2>/dev/null; then
+      # shellcheck disable=SC2016
       printf '\n# qwen4-mac\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
       ok "Added ~/.local/bin to ${rc}"
     fi
@@ -1384,8 +1393,8 @@ case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
     if ! command -v qwen4 >/dev/null 2>&1; then
-      _rc_file="~/.zshrc"
-      [ "$OS_NAME" = "Linux" ] && _rc_file="~/.bashrc"
+      _rc_file="${HOME}/.zshrc"
+      [ "$OS_NAME" = "Linux" ] && _rc_file="${HOME}/.bashrc"
       warn "Run 'source ${_rc_file}' (or open a new terminal) to use 'qwen4' directly."
     fi
     ;;
