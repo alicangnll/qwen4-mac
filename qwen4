@@ -4,7 +4,7 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-QWEN4_VERSION="1.2.7"
+QWEN4_VERSION="1.2.8"
 
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
