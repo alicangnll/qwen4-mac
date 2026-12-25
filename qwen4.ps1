@@ -473,9 +473,19 @@ function Invoke-FastDownload([string]$Url, [string]$Dest) {
 function Cmd-Model($subArgs) {
   $cfg = Load-Config
   $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
-  switch ($sub) {
+  $subLow = $sub.ToLowerInvariant()
+  if ($subLow -notin @("list", "ls", "status", "use", "switch", "select") -and $subLow -match "^(qwen4|inkling|bilge)") {
+    Cmd-Model (@("use") + $subArgs)
+    return
+  }
+  switch ($subLow) {
     { $_ -in @("list", "ls", "status") } {
       $isAtom = Test-Qwen4AtomicModel $cfg
+      $ramGb = Get-TotalRamGb
+      $q4Def   = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" }
+      $q4AtDef = if ($ramGb -ge 36) { "AD-IQ4_XS" } elseif ($ramGb -ge 32) { "AD-IQ3_S" } elseif ($ramGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" }
+      $inkDef  = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" }
+      $blgDef  = if ($ramGb -ge 32) { "Q6_K" } elseif ($ramGb -ge 16) { "Q4_K_M" } else { "IQ4_XS" }
       $display = if ($cfg.MODEL -eq "bilge") { "Bilge-9B-Talimat" } elseif ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
       Write-Host "Active model: $($cfg.MODEL) ($display)"
       Write-Host "  Quant:      $($cfg.QUANT)"
@@ -485,14 +495,18 @@ function Cmd-Model($subArgs) {
       Write-Host ""
       Write-Host "Available models:"
       Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo -- censored + 190 MB Heretic-v3 LoRA)"
+      Write-Host "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $q4Def)"
       Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo -- optional baked abliterated AD-IQ2_XXS)"
+      Write-Host "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $q4AtDef)"
       Write-Host "  inkling            Inkling-2-Mini-Uncensored ($InklingRepo)"
+      Write-Host "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $inkDef)"
       Write-Host "  bilge              Bilge-9B-Talimat ($BilgeRepo -- Turkce dense chat, 'Built with Bilge' attribution required)"
+      Write-Host "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $blgDef)"
       Write-Host ""
-      Write-Host "Switch: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"
+      Write-Host "Switch: qwen4 model <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]  ('use' is optional)"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model [use] <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
       $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^bilge") { "bilge" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-atomic, inkling, bilge)" }
       $targetQ = ""; $wantVision = $false; $wantAtomic = ($rawM -match "atomic|uncensored")
@@ -624,6 +638,10 @@ function Cmd-Model($subArgs) {
       }
       Write-Host "Switched active model to $targetM ($targetQ)." -ForegroundColor Green
       if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
+    }
+    default {
+      Write-Host "Usage: qwen4 model [status|list|<qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]]"
+      exit 1
     }
   }
 }

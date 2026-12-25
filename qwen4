@@ -3173,6 +3173,15 @@ download_two_shard_model() {
 cmd_model() {
   local sub="${1:-status}"
   case "$sub" in
+    status|list|ls|use|switch|select) ;;
+    *)
+      if normalize_model_id "$sub" >/dev/null 2>&1; then
+        cmd_model use "$@"
+        return $?
+      fi
+      ;;
+  esac
+  case "$sub" in
     status|list|ls)
       echo "Active model: ${MODEL} (${MODEL_DISPLAY})"
       echo "  Quant:      ${QUANT}"
@@ -3190,9 +3199,13 @@ cmd_model() {
       echo ""
       echo "Available models:"
       echo "  qwen4              Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP 73-80%, ~37-46 tok/s; 5ms censored/Heretic-v3 uncensored toggle)"
+      echo "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 off))"
       echo "  qwen4-atomic       Qwen4-35B-A3B AtomicChat (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF — optional baked abliterated AD-IQ2_XXS, 196K ctx)"
+      echo "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 on))"
       echo "  inkling            Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, M4 Pro/Max recommended)"
+      echo "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $(default_quant_for_model inkling))"
       echo "  bilge              Bilge-9B-Talimat (DenizDius/Bilge-9B-Talimat-GGUF — 9B dense Türkçe chat, TÜBİTAK Bilge-9B-base türevi; 'Built with Bilge' atfı gerekir)"
+      echo "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $(default_quant_for_model bilge))"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
@@ -3211,13 +3224,13 @@ cmd_model() {
         echo "  (none found)"
       fi
       echo ""
-      echo "Switch anytime: qwen4 model use <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"
+      echo "Switch anytime: qwen4 model <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]   ('use' is optional; omitting QUANT uses downloaded/default)"
       ;;
     use|switch|select)
       shift || true
       local target_raw="${1:-}" target_quant="" want_vision=0 want_atomic=0 mmproj_q=""
       if [ -z "$target_raw" ]; then
-        echo "Usage: qwen4 model use <qwen4|qwen4-atomic|inkling> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
+        echo "Usage: qwen4 model [use] <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
         exit 1
       fi
       case "$(printf '%s' "$target_raw" | tr '[:upper:]' '[:lower:]')" in
@@ -3503,7 +3516,7 @@ cmd_model() {
         "Start anytime with: qwen4 start -d"
       ;;
     *)
-      echo "Usage: qwen4 model [status|list|use <qwen4|inkling> [QUANT] [--vision]]" >&2
+      echo "Usage: qwen4 model [status|list|<qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]]" >&2
       exit 1
       ;;
   esac
