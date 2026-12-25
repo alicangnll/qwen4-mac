@@ -855,15 +855,23 @@ if [ "${ENGINE:-turboquant}" = "turboquant" ]; then
     fi
   fi
   if [ "$_tq_ok" -eq 1 ]; then
-    mkdir -p "$HOME/.local/lib/turboquant"
-    rm -f "$HOME/.local/lib/turboquant"/lib*.so* "$HOME/.local/lib/turboquant"/lib*.dylib 2>/dev/null || true
-    tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" 2>/dev/null || tar -xzf "${_tq_tmp}/${_tq_asset}" -C "$HOME/.local/lib/turboquant" --strip-components=1 2>/dev/null
-    chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null
-    if [ -x "$HOME/.local/lib/turboquant/llama-server" ]; then
+    mkdir -p "${_tq_tmp}/extract" "$HOME/.local/lib/turboquant"
+    if tar -xzf "${_tq_tmp}/${_tq_asset}" -C "${_tq_tmp}/extract" 2>/dev/null; then
+      _tq_found="$(find "${_tq_tmp}/extract" -maxdepth 4 -type f -name "llama-server" | head -n 1 || true)"
+      if [ -n "$_tq_found" ]; then
+        _tq_src_dir="$(dirname "$_tq_found")"
+        rm -rf "$HOME/.local/lib/turboquant"/*
+        cp -a "${_tq_src_dir}/." "$HOME/.local/lib/turboquant/"
+        chmod +x "$HOME/.local/lib/turboquant/llama-server" 2>/dev/null || true
+        [ -f "$HOME/.local/lib/turboquant/llama-cli" ] && chmod +x "$HOME/.local/lib/turboquant/llama-cli" 2>/dev/null || true
+        [ -f "$HOME/.local/lib/turboquant/llama-bench" ] && chmod +x "$HOME/.local/lib/turboquant/llama-bench" 2>/dev/null || true
+      fi
+    fi
+    if [ -x "$HOME/.local/lib/turboquant/llama-server" ] && "$HOME/.local/lib/turboquant/llama-server" --version >/dev/null 2>&1; then
       TURBOQUANT_PREINSTALLED=1
       ok "TurboQuant+ engine preinstalled (${_tq_asset}): $HOME/.local/lib/turboquant/llama-server"
     else
-      warn "TurboQuant+ archive extracted but llama-server not found -- will retry after model download."
+      warn "TurboQuant+ archive extracted but llama-server failed verification -- will retry after model download."
     fi
   else
     warn "TurboQuant+ release download failed (GitHub unreachable?) -- will retry after model download."
