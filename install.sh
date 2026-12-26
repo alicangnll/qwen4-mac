@@ -52,7 +52,7 @@ normalize_model() {
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     bilge|bilge-9b|bilge-talimat|bilge-9b-talimat) echo "bilge" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported MODEL '${1}'. Supported models: qwen4, qwen4-atomic, inkling, bilge, both" ;;
+    *) die "Unsupported installer MODEL '${1}'. Installer models: qwen4, qwen4-atomic, inkling, bilge, both. After install, switch to any Standard/Workstation/Mega model (gemma4, qwen38, nemotron, qwen38-flash, deepseek-v3.2, glm-5.4, glm-5.3, deepseek-v4.1, kimi-k3) with: qwen4 model <id>" ;;
   esac
 }
 
@@ -1442,7 +1442,7 @@ if [ -n "$AUTH_USER" ] && [ -n "$AUTH_PASS" ]; then
 fi
 say "All set! Quick commands:"
 echo "  qwen4 status                 # check RAM usage, Metal wired limit, and server health"
-echo "  qwen4 model list             # list/switch between Qwen4-35B-A3B and Inkling-2-Mini-Uncensored"
+echo "  qwen4 model list             # browse Standard (16-32GB), Workstation (32-128GB), and Mega (256-512GB+) models w/ HW checks"
 echo "  qwen4 bench                  # run a built-in tok/s benchmark"
 echo "  qwen4 auth random [user]     # rotate to a new random password"
 echo "  qwen4 auth show              # print current username, password & apiKey"

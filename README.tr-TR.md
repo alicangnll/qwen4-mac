@@ -78,6 +78,27 @@ $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/ma
 | `qwen4-atomic` *(isteğe bağlı gömülü abliterated)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B aktif) gömülü sansürsüz (Repair LoRA'sız **196K'da 33.9–41.1 tok/s**) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(gömülü sansürsüz MoE — M4 Pro/Max önerilir)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B aktif, döngülü çekirdek + DSpark MTP, 0.64 GB Vision; 35–40+ tok/s için **M4 Pro / M4 Max önerilir**; temel M4 16GB'ta ~12–19 tok/s) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 | `bilge` *(Türkçe dense chat — TÜBİTAK Bilge-9B-base türevi, 3. parti)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B dense Qwen3-mimari (36 katman, 144K vocab, ChatML; SFT+DPO+GRPO, `/think` akıl yürütme, JSON `<tool_call>`; Wave 2 TurboQuant+ `f16/turbo4` ile M4'te yerel 40K bağlamda **18.8–19.0 tok/s**, 8.92 GiB RSS). Bilge Community License: "Built with Bilge — https://bilge.gov.tr/license" atfı zorunludur | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
+| `gemma4` *(hızlı multimodal MoE)* | [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 26B MoE (4B aktif), 256K doğal bağlam + isteğe bağlı Vision (`--vision`), 16 GB RAM'e rahat sığar | 16GB: `UD-IQ2_M` (10.0 GB), 24GB: `UD-IQ3_S` (11.3 GB), 32GB+: `UD-IQ4_XS` (13.6 GB) | `gemma-4-26b-a4b` |
+| `qwen38` *(yoğun kodlama/akıl yürütme)* | [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 27B dense + isteğe bağlı Vision (`--vision`) | 16GB: `UD-IQ2_XXS` (7.2 GB), 24GB: `UD-IQ3_S` (12.0 GB), 32GB+: `UD-Q4_K_XL` | `qwen3.8-27b` |
+
+#### Workstation / Pro Modeller (32–128 GB RAM; düşük RAM'de LLMTuning destekli)
+
+| Model (`qwen4 model <id>`) | Hugging Face Deposu | Boyut (Varsayılan Quant) | Önerilen RAM | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) | **36 GB+** (16–24 GB'ta LLMTuning) | `nemochonk-nano-95b` |
+| `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB** (`UD-IQ1_S`) – 93.7 GB (`UD-IQ4_XS`) | **96–128 GB+** (24 GB+ LLMTuning) | `qwen3.8-flash-next` |
+
+#### Mega / Frontier Modeller (256–512 GB+ Mac Studio Ultra / Çoklu-GPU Sunucu)
+
+| Model (`qwen4 model <id>`) | Hugging Face Deposu | Mimari & Boyut | Önerilen RAM | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `deepseek-v3.2` | [`unsloth/DeepSeek-V3.2-GGUF`](https://huggingface.co/unsloth/DeepSeek-V3.2-GGUF) | ~685B MoE (`deepseek32`), **161 GB** (`UD-TQ1_0`) – 247 GB | **256 GB+** | `deepseek-v3.2` |
+| `glm-5.4` | [`AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) | `glm-loop` yerleşik sansürsüz, **185 GB** (`IQ1_M`) – 211 GB (`IQ2_XXS`) | **256 GB+** | `glm-5.4-uncensored` |
+| `glm-5.3` | [`unsloth/GLM-5.3-GGUF`](https://huggingface.co/unsloth/GLM-5.3-GGUF) | `glm_dsa` / `glm5_next`, **217 GB** (`UD-IQ1_S`) – 365 GB | **256–384 GB+** | `glm-5.3` |
+| `deepseek-v4.1` | [`unsloth/DeepSeek-V4.1-Flash-1214-GGUF`](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | `deepseek41` + 8 GB DSpark MTP, **233 GB** (`UD-IQ1_S`) – 507 GB | **256–384 GB+** | `deepseek-v4.1-flash` |
+| `kimi-k3` | [`unsloth/Kimi-K3-GGUF`](https://huggingface.co/unsloth/Kimi-K3-GGUF) | ~1T+ MoE (`kimi_k3`) + Vision, **466 GB** (`UD-Q1_0`) – 711 GB | **512 GB+** | `kimi-k3` |
+
+> **Çapraz-Platform Donanım Koruması (macOS / Linux / Windows):** `qwen4 model list` makinenizin RAM, GPU VRAM ve boş disk alanını ölçüp her modelin yanında `[OK]`, `[LLMTuning / needs XGB]` veya `[! Requires XGB+ RAM]` uyarısını gösterir. Donanımı yetersiz bir makinede `qwen4 model <id>` çalıştırıldığında indirmeye başlamadan önce açık bir donanım uyarısı verir ve `[y/N]` onayı ister (`--force` veya `FORCE_LARGE=1` ile aşılabilir).
 
 Kurulum sonrası modelleri yeniden kurmadan tek komutla değiştirebilirsiniz:
 

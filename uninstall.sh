@@ -199,7 +199,10 @@ fi
 # 4. Optional: remove downloaded model weights
 MODEL_DIRS=()
 SEEN=":"
-for d in "$CFG_MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-*; do
+for d in "$CFG_MODEL_DIR" "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-* \
+         "${HOME}/models"/Gemma-4-26B-A4B-it-* "${HOME}/models"/Qwen3.8-27B-* "${HOME}/models"/NemoChonk-Nano-95B-A7B-* \
+         "${HOME}/models"/Qwen3.8-Flash-Next-* "${HOME}/models"/DeepSeek-V3.2-* "${HOME}/models"/GLM-5.4-Uncensored-* \
+         "${HOME}/models"/GLM-5.3-* "${HOME}/models"/DeepSeek-V4.1-Flash-* "${HOME}/models"/Kimi-K3-*; do
   [ -n "$d" ] && [ -d "$d" ] || continue
   case "$SEEN" in *":${d}:"*) continue ;; esac
   SEEN="${SEEN}${d}:"

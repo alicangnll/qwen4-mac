@@ -144,8 +144,38 @@ normalize_model_id() {
     qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-standard|qwen4-censored|qwen4-atomic|qwen4-uncensored|qwen4-35b-a3b-uncensored|"") echo "qwen4" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     bilge|bilge-9b|bilge-talimat|bilge-9b-talimat) echo "bilge" ;;
+    gemma4|gemma-4|gemma-4-26b|gemma-4-26b-a4b|gemma4-26b) echo "gemma4" ;;
+    qwen38|qwen3.8|qwen38-27b|qwen3.8-27b) echo "qwen38" ;;
+    nemotron|nemochonk|nemotron-95b|nemochonk-95b|nemochonk-nano-95b) echo "nemotron" ;;
+    qwen38-flash|qwen3.8-flash|qwen38-flash-next|qwen3.8-flash-next) echo "qwen38-flash" ;;
+    deepseek-v3.2|deepseek-v3|deepseek32|deepseek-v32|deepseek) echo "deepseek-v3.2" ;;
+    glm-5.4|glm54|glm5.4|glm-5.4-uncensored) echo "glm-5.4" ;;
+    glm-5.3|glm53|glm5.3) echo "glm-5.3" ;;
+    deepseek-v4.1|deepseek-v4|deepseek41|deepseek-v41|deepseek-v4.1-flash) echo "deepseek-v4.1" ;;
+    kimi-k3|kimik3|kimi|kimi3) echo "kimi-k3" ;;
     *) return 1 ;;
   esac
+}
+
+# Metadata registry for extended catalog models:
+# CATEGORY|DISPLAY|HF_REPO|DIR_PREFIX|ALIAS|REC_RAM_GB|MIN_RAM_GB|EST_DISK_GB|DEFAULT_CTX|VISION_MMPROJ|DSPARK_NAME|UNC_TAG|SUPPORTED_QUANTS
+model_catalog_meta() {
+  case "$1" in
+    gemma4)        echo "standard|Gemma-4-26B-A4B-it|unsloth/gemma-4-26B-A4B-it-GGUF|Gemma-4-26B-A4B-it|gemma-4-26b-a4b|16|16|11|131072|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL,UD-IQ3_S,UD-Q3_K_XL,UD-IQ4_XS,Q4_K_M" ;;
+    qwen38)        echo "standard|Qwen3.8-27B|unsloth/Qwen3.8-27B-GGUF|Qwen3.8-27B|qwen3.8-27b|24|16|8|65536|mmproj-F16.gguf||off|UD-IQ1_S,UD-IQ2_XXS,UD-IQ2_S,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ3_S,UD-Q4_K_XL" ;;
+    nemotron)      echo "workstation|NemoChonk-Nano-95B-A7B|unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|NemoChonk-Nano-95B-A7B|nemochonk-nano-95b|36|16|28|65536|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q3_K_XL,UD-Q4_K_XL" ;;
+    qwen38-flash)  echo "workstation|Qwen3.8-Flash-Next|unsloth/Qwen3.8-Flash-Next-GGUF|Qwen3.8-Flash-Next|qwen3.8-flash-next|96|24|68|65536|||off|UD-IQ1_S,UD-IQ1_M,UD-Q2_0,UD-IQ2_XS,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ4_XS" ;;
+    deepseek-v3.2) echo "mega|DeepSeek-V3.2 (~685B MoE)|unsloth/DeepSeek-V3.2-GGUF|DeepSeek-V3.2|deepseek-v3.2|256|32|165|65536|||off|UD-TQ1_0,UD-IQ1_S,UD-IQ1_M,UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL" ;;
+    glm-5.4)       echo "mega|GLM-5.4-Uncensored (glm-loop)|AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF|GLM-5.4-Uncensored|glm-5.4-uncensored|256|32|188|65536|||baked|IQ1_M,IQ2_XXS" ;;
+    glm-5.3)       echo "mega|GLM-5.3|unsloth/GLM-5.3-GGUF|GLM-5.3|glm-5.3|256|64|220|65536|||off|UD-IQ1_S,UD-IQ1_M,UD-IQ2_M,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ4_XS" ;;
+    deepseek-v4.1) echo "mega|DeepSeek-V4.1-Flash|unsloth/DeepSeek-V4.1-Flash-1214-GGUF|DeepSeek-V4.1-Flash|deepseek-v4.1-flash|256|64|235|65536|mmproj-F16.gguf|dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf|off|UD-IQ1_S,UD-IQ1_M,UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q4_K_XL" ;;
+    kimi-k3)       echo "mega|Kimi-K3 (~1T+ MoE)|unsloth/Kimi-K3-GGUF|Kimi-K3|kimi-k3|512|64|470|65536|mmproj-F16.gguf||off|UD-Q1_0,UD-TQ1_0,UD-TQ2_0,UD-IQ1_S,UD-IQ1_M,UD-IQ2_XXS" ;;
+    *) return 1 ;;
+  esac
+}
+
+is_catalog_model() {
+  model_catalog_meta "${1:-$MODEL}" >/dev/null 2>&1
 }
 
 is_qwen4_atomic_model() {
@@ -207,6 +237,33 @@ refresh_model_vars() {
       ALIAS="qwen4-35b-a3b"
     fi
     DEFAULT_LORA="${MODEL_DIR}/lora/${QWEN4_REPAIR_LORA_NAME}"
+  elif is_catalog_model "$MODEL"; then
+    local _cm _c_cat _c_disp _c_repo _c_dirp _c_alias _c_rec _c_min _c_disk _c_ctx _c_vis _c_dsp _c_unc _c_quants
+    _cm="$(model_catalog_meta "$MODEL")"
+    IFS='|' read -r _c_cat _c_disp _c_repo _c_dirp _c_alias _c_rec _c_min _c_disk _c_ctx _c_vis _c_dsp _c_unc _c_quants <<<"$_cm"
+    MODEL_DISPLAY="$_c_disp"
+    if [ -z "${MODEL_DIR:-}" ]; then
+      MODEL_DIR="${HOME}/models/${_c_dirp}-${QUANT}"
+    fi
+    if [ -n "${MODEL_FILE:-}" ]; then
+      MODEL_PATH="$MODEL_FILE"
+    else
+      local _first_gguf=""
+      if [ -d "$MODEL_DIR" ]; then
+        _first_gguf="$(find "$MODEL_DIR" -maxdepth 1 -type f -name "*-00001-of-*.gguf" | sort | head -n 1 || true)"
+        if [ -z "$_first_gguf" ]; then
+          _first_gguf="$(find "$MODEL_DIR" -maxdepth 1 -type f -name "*.gguf" ! -name "mmproj-*" ! -name "dspark-*" | sort | head -n 1 || true)"
+        fi
+      fi
+      MODEL_PATH="${_first_gguf:-${MODEL_DIR}/${_c_dirp}-${QUANT}.gguf}"
+    fi
+    if [ -z "${ALIAS:-}" ]; then
+      ALIAS="$_c_alias"
+    fi
+    if [ -n "$_c_dsp" ] && [ -z "${DSPARK_FILE:-}" ] && [ -f "${MODEL_DIR}/${_c_dsp}" ]; then
+      DSPARK_FILE="${MODEL_DIR}/${_c_dsp}"
+    fi
+    DEFAULT_LORA=""
   else
     MODEL_DISPLAY="Qwen4-35B-A3B"
     if [ -z "${MODEL_DIR:-}" ]; then
@@ -829,6 +886,111 @@ total_ram_gb() {
   echo 0
 }
 
+total_vram_gb() {
+  if [ "$(uname -s)" = "Darwin" ]; then
+    total_ram_gb
+    return
+  fi
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    local vmb
+    vmb="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END{print int((s+512)/1024)}' || echo 0)"
+    if [ "${vmb:-0}" -gt 0 ] 2>/dev/null; then
+      echo "$vmb"
+      return
+    fi
+  fi
+  local vf vb total_b=0
+  for vf in /sys/class/drm/card*/device/mem_info_vram_total; do
+    if [ -r "$vf" ]; then
+      vb="$(cat "$vf" 2>/dev/null || echo 0)"
+      total_b=$(( total_b + ${vb:-0} ))
+    fi
+  done
+  if [ "$total_b" -gt 0 ]; then
+    echo $(( total_b / 1073741824 ))
+    return
+  fi
+  echo 0
+}
+
+free_disk_gb() {
+  local target="${1:-${HOME}/models}"
+  [ -d "$target" ] || target="${HOME}"
+  df -k "$target" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}'
+}
+
+# Hardware suitability guard across macOS (Unified RAM) & Linux (RAM + GPU VRAM + free disk).
+# Warns loudly when hardware is below recommended specs and prompts before starting huge downloads.
+check_model_hardware_guard() {
+  local m_name="$1" m_quant="$2" rec_ram="$3" min_ram="$4" req_disk="$5" category="$6" force_flag="${7:-0}" already_dl="${8:-0}"
+  local os_lbl mem_gb vram_gb eff_gb disk_gb warn_ram=0 warn_disk=0
+  os_lbl="$(uname -s)"
+  [ "$os_lbl" = "Darwin" ] && os_lbl="macOS"
+  mem_gb="$(total_ram_gb)"
+  vram_gb="$(total_vram_gb)"
+  eff_gb="$mem_gb"
+  if [ "$os_lbl" != "macOS" ] && [ "${vram_gb:-0}" -gt "${eff_gb:-0}" ]; then
+    eff_gb="$vram_gb"
+  fi
+  disk_gb="$(free_disk_gb "${HOME}/models")"
+
+  if [ "${eff_gb:-0}" -gt 0 ] && [ "$eff_gb" -lt "$rec_ram" ]; then
+    warn_ram=1
+  fi
+  if [ "$already_dl" -eq 0 ] && [ "${disk_gb:-0}" -gt 0 ] && [ "$disk_gb" -lt "$(( req_disk + 4 ))" ]; then
+    warn_disk=1
+  fi
+  [ "$warn_ram" -eq 0 ] && [ "$warn_disk" -eq 0 ] && return 0
+
+  echo "" >&2
+  echo "========================================================================" >&2
+  echo "  HARDWARE WARNING — ${m_name} (${m_quant}) [${category}]" >&2
+  echo "========================================================================" >&2
+  if [ "$os_lbl" = "macOS" ]; then
+    echo "  Detected (${os_lbl}): ${mem_gb} GB Unified Memory | ${disk_gb} GB free disk" >&2
+  else
+    echo "  Detected (${os_lbl}): ${mem_gb} GB RAM | ${vram_gb} GB GPU VRAM | ${disk_gb} GB free disk" >&2
+  fi
+  echo "  Recommended:       ${rec_ram} GB+ RAM/VRAM (full speed) | ~${req_disk} GB disk" >&2
+  if [ "$warn_disk" -eq 1 ]; then
+    echo "  [!] INSUFFICIENT DISK: needs ~${req_disk} GB (+4 GB headroom), only ${disk_gb} GB free!" >&2
+  fi
+  if [ "$warn_ram" -eq 1 ]; then
+    if [ "${eff_gb:-0}" -lt "$min_ram" ]; then
+      echo "  [!] INSUFFICIENT MEMORY: below minimum ${min_ram} GB even with LLMTuning SSD paging." >&2
+    fi
+    if [ "$category" = "mega" ]; then
+      echo "  [!] Frontier 200B-1T+ models require 256-512 GB+ Mac Studio / multi-GPU server for" >&2
+      echo "      interactive speed. On ${eff_gb} GB RAM, even with LLMTuning SSD paging, decode" >&2
+      echo "      will crawl (~0.2-1 tok/s) or fail to load." >&2
+    else
+      echo "  [!] Model exceeds ${eff_gb} GB RAM/VRAM. Will require LLMTuning SSD paging" >&2
+      echo "      (qwen4 llmtuning on) at reduced SSD-bound speed." >&2
+    fi
+    echo "  Tip: Models that fit ${eff_gb} GB cleanly -> qwen4, gemma4, qwen38, inkling, bilge" >&2
+  fi
+  echo "========================================================================" >&2
+
+  if [ "$force_flag" -eq 1 ] || [ "${FORCE_LARGE:-0}" = "1" ]; then
+    echo "Proceeding anyway (--force / FORCE_LARGE=1)." >&2
+    return 0
+  fi
+  if [ -t 0 ]; then
+    local ans=""
+    printf "Hardware is below recommended specs for %s (%s). Continue anyway? [y/N]: " "$m_name" "$m_quant" >&2
+    read -r ans || ans=""
+    case "$ans" in
+      y|Y|yes|YES) return 0 ;;
+      *) echo "Cancelled. Pick a model matching your hardware with: qwen4 model list" >&2; return 1 ;;
+    esac
+  fi
+  if [ "$warn_disk" -eq 1 ] || [ "$category" = "mega" ]; then
+    echo "Aborting: insufficient hardware in non-interactive mode (pass --force or FORCE_LARGE=1 to override)." >&2
+    return 1
+  fi
+  return 0
+}
+
 free_ram_mb() {
   # Approximate available RAM on macOS (unified memory) or Linux/WSL2 (/proc/meminfo).
   local out free inactive spec
@@ -975,7 +1137,13 @@ build_cmd() {
     "${LLAMA_BIN_CMD:-llama-server}"
     -m "$MODEL_PATH"
   )
-  if is_single_file_baked_model || is_bilge_model; then
+  if [ "${MODEL:-qwen4}" = "qwen4" ]; then
+    CMD+=(
+      --load-mode "${LOAD_MODE:-mmap}"
+      --lazy-mode "${LAZY_MODE:-on}"
+      -ot "per_layer_token_embd=CPU"
+    )
+  else
     if llama_supports "--jinja"; then
       CMD+=(--jinja)
     fi
@@ -985,12 +1153,6 @@ build_cmd() {
         CMD+=(--image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
       fi
     fi
-  else
-    CMD+=(
-      --load-mode "${LOAD_MODE:-mmap}"
-      --lazy-mode "${LAZY_MODE:-on}"
-      -ot "per_layer_token_embd=CPU"
-    )
   fi
   local _kvk="${KV_TYPE_K:-$KV_TYPE}"
   local _kvv="${KV_TYPE_V:-$KV_TYPE}"
@@ -1047,7 +1209,7 @@ build_cmd() {
   if auth_enabled && [ -n "${INTERNAL_API_KEY:-}" ]; then
     CMD+=(--api-key "$INTERNAL_API_KEY")
   fi
-  if ! is_single_file_baked_model && [ "$MTP" = "on" ]; then
+  if [ "${MODEL:-qwen4}" = "qwen4" ] && [ "$MTP" = "on" ]; then
     local spec_arg="${SPEC_TYPE:-draft-mtp}"
     if [[ "$spec_arg" == *ngram-cache* ]] && ! llama_supports "ngram-cache"; then
       spec_arg="draft-mtp"
@@ -1057,7 +1219,7 @@ build_cmd() {
     if llama_supports "--cache-type-k-draft"; then
       CMD+=(-ctkd "$_kvk" -ctvd "$_kvv")
     fi
-  elif is_inkling_model && [ "${MTP:-on}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && llama_supports "draft-dspark"; then
+  elif [ "${MTP:-off}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && llama_supports "draft-dspark"; then
     local dspark_n="${MTP_MAX:-3}"
     [ "${dspark_n:-0}" -le 0 ] 2>/dev/null && dspark_n=3
     CMD+=(--spec-type draft-dspark -md "$DSPARK_FILE" -ngld "${NGL:-99}" --spec-draft-n-max "$dspark_n")
@@ -1073,7 +1235,7 @@ build_cmd() {
       ensure_repair_lora
       CMD+=(--lora "$LORA_PATH")
     fi
-  elif ! is_single_file_baked_model && [ "$UNCENSORED" = "on" ]; then
+  elif [ "${MODEL:-qwen4}" = "qwen4" ] && [ "$UNCENSORED" = "on" ]; then
     ensure_heretic_lora
     CMD+=(--lora "$LORA_PATH")
   fi
@@ -3153,28 +3315,118 @@ cmd_auth() {
 default_quant_for_model() {
   local m="$1" unc="${2:-off}" mem_gb
   mem_gb=$(total_ram_gb)
-  if [ "$m" = "bilge" ]; then
-    if [ "${mem_gb:-0}" -ge 32 ]; then echo "Q6_K"
-    elif [ "${mem_gb:-0}" -ge 16 ]; then echo "$BILGE_DEFAULT_QUANT"
-    else echo "IQ4_XS"
-    fi
-  elif [ "$m" = "inkling" ]; then
-    if [ "${mem_gb:-0}" -ge 48 ]; then echo "AD-Q6_K"
-    elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-Q5_K"
-    elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ4_XS"
-    else echo "AD-IQ2_M"
-    fi
-  elif [ "$unc" = "on" ]; then
-    if [ "${mem_gb:-0}" -ge 36 ]; then echo "AD-IQ4_XS"
-    elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-IQ3_S"
-    elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ2_XS"
-    else echo "AD-IQ2_XXS"
-    fi
+  case "$m" in
+    bilge)
+      if [ "${mem_gb:-0}" -ge 32 ]; then echo "Q6_K"
+      elif [ "${mem_gb:-0}" -ge 16 ]; then echo "$BILGE_DEFAULT_QUANT"
+      else echo "IQ4_XS"
+      fi ;;
+    inkling)
+      if [ "${mem_gb:-0}" -ge 48 ]; then echo "AD-Q6_K"
+      elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-Q5_K"
+      elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ4_XS"
+      else echo "AD-IQ2_M"
+      fi ;;
+    gemma4)
+      if [ "${mem_gb:-0}" -ge 32 ]; then echo "UD-IQ4_XS"
+      elif [ "${mem_gb:-0}" -ge 24 ]; then echo "UD-IQ3_S"
+      else echo "UD-IQ2_M"
+      fi ;;
+    qwen38)
+      if [ "${mem_gb:-0}" -ge 32 ]; then echo "UD-Q4_K_XL"
+      elif [ "${mem_gb:-0}" -ge 24 ]; then echo "UD-IQ3_S"
+      else echo "UD-IQ2_XXS"
+      fi ;;
+    nemotron)
+      if [ "${mem_gb:-0}" -ge 64 ]; then echo "UD-Q4_K_XL"
+      elif [ "${mem_gb:-0}" -ge 48 ]; then echo "UD-Q2_K_XL"
+      else echo "UD-IQ2_XXS"
+      fi ;;
+    qwen38-flash)
+      if [ "${mem_gb:-0}" -ge 128 ]; then echo "UD-IQ4_XS"
+      elif [ "${mem_gb:-0}" -ge 96 ]; then echo "UD-Q2_K_XL"
+      else echo "UD-IQ1_S"
+      fi ;;
+    deepseek-v3.2)
+      if [ "${mem_gb:-0}" -ge 384 ]; then echo "UD-IQ2_XXS"
+      elif [ "${mem_gb:-0}" -ge 256 ]; then echo "UD-IQ1_S"
+      else echo "UD-TQ1_0"
+      fi ;;
+    glm-5.4)
+      if [ "${mem_gb:-0}" -ge 256 ]; then echo "IQ2_XXS"
+      else echo "IQ1_M"
+      fi ;;
+    glm-5.3)
+      if [ "${mem_gb:-0}" -ge 384 ]; then echo "UD-IQ2_M"
+      else echo "UD-IQ1_S"
+      fi ;;
+    deepseek-v4.1)
+      if [ "${mem_gb:-0}" -ge 384 ]; then echo "UD-IQ2_XXS"
+      else echo "UD-IQ1_S"
+      fi ;;
+    kimi-k3)
+      if [ "${mem_gb:-0}" -ge 640 ]; then echo "UD-TQ1_0"
+      else echo "UD-Q1_0"
+      fi ;;
+    *)
+      if [ "$unc" = "on" ]; then
+        if [ "${mem_gb:-0}" -ge 36 ]; then echo "AD-IQ4_XS"
+        elif [ "${mem_gb:-0}" -ge 32 ]; then echo "AD-IQ3_S"
+        elif [ "${mem_gb:-0}" -ge 24 ]; then echo "AD-IQ2_XS"
+        else echo "AD-IQ2_XXS"
+        fi
+      else
+        if [ "${mem_gb:-0}" -ge 32 ]; then echo "UD-IQ4_XS"
+        elif [ "${mem_gb:-0}" -ge 24 ]; then echo "UD-IQ3_XXS"
+        else echo "UD-IQ2_XXS"
+        fi
+      fi ;;
+  esac
+}
+
+# Resolve exact .gguf shard paths & total GB for <repo> and <quant> directly via HF API.
+# Outputs line 1 = integer GB, followed by sorted repo-relative rfilenames.
+hf_resolve_quant_files() {
+  local repo="$1" quant="$2"
+  curl -fsSL -H "User-Agent: qwen4-mac" "https://huggingface.co/api/models/${repo}?blobs=true" 2>/dev/null | python3 -c '
+import json, re, sys
+quant = sys.argv[1]
+try:
+    md = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sibs = md.get("siblings", [])
+matched = []
+prefix = quant + "/"
+for s in sibs:
+    fn = s.get("rfilename", "")
+    if fn.startswith(prefix) and fn.endswith(".gguf"):
+        matched.append((fn, int(s.get("size") or 0)))
+if not matched:
+    pat = re.compile(r"(?:^|[-_])" + re.escape(quant) + r"(?:-\d+-of-\d+)?\.gguf$", re.I)
+    for s in sibs:
+        fn = s.get("rfilename", "")
+        if "/" not in fn and fn.endswith(".gguf") and "mmproj" not in fn.lower() and "dspark" not in fn.lower() and "mtp" not in fn.lower():
+            if pat.search(fn):
+                matched.append((fn, int(s.get("size") or 0)))
+if not matched:
+    sys.exit(2)
+matched.sort(key=lambda x: x[0])
+tot_gb = int((sum(sz for _, sz in matched) + 999_999_999) // 1_000_000_000)
+print(tot_gb)
+for fn, _ in matched:
+    print(fn)
+' "$quant"
+}
+
+hw_fit_badge() {
+  local rec_ram="$1" min_ram="$2" eff_gb="$3"
+  if [ "${eff_gb:-0}" -ge "$rec_ram" ]; then
+    echo "[OK]"
+  elif [ "${eff_gb:-0}" -ge "$min_ram" ]; then
+    echo "[LLMTuning / needs ${rec_ram}GB for full speed]"
   else
-    if [ "${mem_gb:-0}" -ge 32 ]; then echo "UD-IQ4_XS"
-    elif [ "${mem_gb:-0}" -ge 24 ]; then echo "UD-IQ3_XXS"
-    else echo "UD-IQ2_XXS"
-    fi
+    echo "[! Requires ${rec_ram}GB+ RAM (you have ${eff_gb}GB)]"
   fi
 }
 
@@ -3219,19 +3471,52 @@ cmd_model() {
         echo "  Uncensored: ${UNCENSORED} (Heretic-v3 LoRA — 5ms live toggle: qwen4 uncensored on | qwen4 censored)"
       fi
       echo ""
-      echo "Available models:"
-      echo "  qwen4              Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP 73-80%, ~37-46 tok/s; 5ms censored/Heretic-v3 uncensored toggle)"
+      local _lst_ram _lst_vram _lst_eff _lst_disk
+      _lst_ram="$(total_ram_gb)"
+      _lst_vram="$(total_vram_gb)"
+      _lst_eff="$_lst_ram"
+      [ "$(uname -s)" != "Darwin" ] && [ "${_lst_vram:-0}" -gt "${_lst_eff:-0}" ] && _lst_eff="$_lst_vram"
+      _lst_disk="$(free_disk_gb "${HOME}/models")"
+      echo "Detected hardware: ${_lst_ram} GB RAM$([ "$(uname -s)" != "Darwin" ] && echo " / ${_lst_vram} GB VRAM" || echo " (Unified)") | ${_lst_disk} GB free disk"
+      echo ""
+      echo "Category 1 — Standard Models (16-32 GB RAM — Full Speed on Consumer Macs/GPUs):"
+      echo "  qwen4              Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF — 35B MoE / 3B active, MTP, ~23 GB) $(hw_fit_badge 16 16 "$_lst_eff")"
       echo "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 off))"
-      echo "  qwen4-atomic       Qwen4-35B-A3B AtomicChat (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF — optional baked abliterated AD-IQ2_XXS, 196K ctx)"
+      echo "  qwen4-atomic       Qwen4-35B-A3B AtomicChat (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF — baked abliterated, ~23 GB) $(hw_fit_badge 16 16 "$_lst_eff")"
       echo "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 on))"
-      echo "  inkling            Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE / 3.4B active, DSpark MTP, 8.67 GB, M4 Pro/Max recommended)"
+      echo "  inkling            Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE, DSpark MTP, ~8.7 GB) $(hw_fit_badge 24 16 "$_lst_eff")"
       echo "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $(default_quant_for_model inkling))"
-      echo "  bilge              Bilge-9B-Talimat (DenizDius/Bilge-9B-Talimat-GGUF — 9B dense Türkçe chat, TÜBİTAK Bilge-9B-base türevi; 'Built with Bilge' atfı gerekir)"
+      echo "  bilge              Bilge-9B-Talimat (DenizDius/Bilge-9B-Talimat-GGUF — 9B dense Türkçe chat, ~5.5 GB; 'Built with Bilge') $(hw_fit_badge 16 8 "$_lst_eff")"
       echo "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $(default_quant_for_model bilge))"
+      echo "  gemma4             Gemma-4-26B-A4B-it (unsloth/gemma-4-26B-A4B-it-GGUF — 26B MoE / 4B active, 256K ctx + Vision, ~10 GB) $(hw_fit_badge 16 16 "$_lst_eff")"
+      echo "                     Quants: UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_S, UD-Q3_K_XL, UD-IQ4_XS, Q4_K_M (default: $(default_quant_for_model gemma4))"
+      echo "  qwen38             Qwen3.8-27B (unsloth/Qwen3.8-27B-GGUF — 27B dense + Vision, ~7.2-17 GB) $(hw_fit_badge 24 16 "$_lst_eff")"
+      echo "                     Quants: UD-IQ1_S, UD-IQ2_XXS, UD-IQ2_S, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q4_K_XL (default: $(default_quant_for_model qwen38))"
+      echo ""
+      echo "Category 2 — Workstation / Pro Models (32-128 GB RAM; LLMTuning-capable on smaller RAM):"
+      echo "  nemotron           NemoChonk-Nano-95B-A7B (unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF — 95B MoE / 7B active, ~27 GB) $(hw_fit_badge 36 16 "$_lst_eff")"
+      echo "                     Quants: UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL (default: $(default_quant_for_model nemotron))"
+      echo "  qwen38-flash       Qwen3.8-Flash-Next (unsloth/Qwen3.8-Flash-Next-GGUF — ~66-94 GB multi-shard MoE) $(hw_fit_badge 96 24 "$_lst_eff")"
+      echo "                     Quants: UD-IQ1_S, UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ4_XS (default: $(default_quant_for_model qwen38-flash))"
+      echo ""
+      echo "Category 3 — Mega / Frontier Models (256-512 GB+ Mac Studio Ultra / Multi-GPU Server):"
+      echo "  deepseek-v3.2      DeepSeek-V3.2 (~685B MoE, unsloth/DeepSeek-V3.2-GGUF — 161-247 GB) $(hw_fit_badge 256 32 "$_lst_eff")"
+      echo "                     Quants: UD-TQ1_0, UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL (default: $(default_quant_for_model deepseek-v3.2))"
+      echo "  glm-5.4            GLM-5.4-Uncensored (glm-loop, AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF — 185-211 GB) $(hw_fit_badge 256 32 "$_lst_eff")"
+      echo "                     Quants: IQ1_M, IQ2_XXS (default: $(default_quant_for_model glm-5.4))"
+      echo "  glm-5.3            GLM-5.3 (unsloth/GLM-5.3-GGUF — 217-365 GB) $(hw_fit_badge 256 64 "$_lst_eff")"
+      echo "                     Quants: UD-IQ1_S, UD-IQ1_M, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ4_XS (default: $(default_quant_for_model glm-5.3))"
+      echo "  deepseek-v4.1      DeepSeek-V4.1-Flash (unsloth/DeepSeek-V4.1-Flash-1214-GGUF — 233-507 GB + DSpark MTP) $(hw_fit_badge 256 64 "$_lst_eff")"
+      echo "                     Quants: UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q4_K_XL (default: $(default_quant_for_model deepseek-v4.1))"
+      echo "  kimi-k3            Kimi-K3 (~1T+ MoE, unsloth/Kimi-K3-GGUF — 466-711 GB + Vision) $(hw_fit_badge 512 64 "$_lst_eff")"
+      echo "                     Quants: UD-Q1_0, UD-TQ1_0, UD-TQ2_0, UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS (default: $(default_quant_for_model kimi-k3))"
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
-      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-*; do
+      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-* \
+               "${HOME}/models"/Gemma-4-26B-A4B-it-* "${HOME}/models"/Qwen3.8-27B-* "${HOME}/models"/NemoChonk-Nano-95B-A7B-* \
+               "${HOME}/models"/Qwen3.8-Flash-Next-* "${HOME}/models"/DeepSeek-V3.2-* "${HOME}/models"/GLM-5.4-Uncensored-* \
+               "${HOME}/models"/GLM-5.3-* "${HOME}/models"/DeepSeek-V4.1-Flash-* "${HOME}/models"/Kimi-K3-*; do
         if [ -d "$d" ]; then
           sz=$(du -sh "$d" 2>/dev/null | cut -f1 || echo "?")
           if [ "$d" = "$MODEL_DIR" ]; then
@@ -3246,13 +3531,13 @@ cmd_model() {
         echo "  (none found)"
       fi
       echo ""
-      echo "Switch anytime: qwen4 model <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]   ('use' is optional; omitting QUANT uses downloaded/default)"
+      echo "Switch anytime: qwen4 model <model-id> [QUANT] [--vision] [--force]   ('use' is optional; omitting QUANT uses downloaded/default)"
       ;;
     use|switch|select)
       shift || true
-      local target_raw="${1:-}" target_quant="" want_vision=0 want_atomic=0 mmproj_q=""
+      local target_raw="${1:-}" target_quant="" want_vision=0 want_atomic=0 force_hw=0 mmproj_q=""
       if [ -z "$target_raw" ]; then
-        echo "Usage: qwen4 model [use] <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision] [--mmproj-quant BF16|F16]" >&2
+        echo "Usage: qwen4 model [use] <model-id> [QUANT] [--vision] [--force] [--mmproj-quant BF16|F16]" >&2
         exit 1
       fi
       case "$(printf '%s' "$target_raw" | tr '[:upper:]' '[:lower:]')" in
@@ -3265,6 +3550,7 @@ cmd_model() {
           --no-vision) want_vision=0 ;;
           --atomic) want_atomic=1 ;;
           --standard|--censored) want_atomic=0 ;;
+          --force|-f) force_hw=1 ;;
           --mmproj-quant) mmproj_q="${2:-}"; shift ;;
           -*) echo "Unknown option for 'qwen4 model use': $1" >&2; exit 1 ;;
           *) target_quant="$1" ;;
@@ -3281,7 +3567,7 @@ cmd_model() {
 
       local target_model
       if ! target_model=$(normalize_model_id "$target_raw"); then
-        echo "Error: Unsupported model '${target_raw}'. Supported: qwen4, qwen4-atomic, inkling, bilge" >&2
+        echo "Error: Unsupported model '${target_raw}'. Run 'qwen4 model list' to see all supported models." >&2
         exit 1
       fi
 
@@ -3310,6 +3596,17 @@ cmd_model() {
               break
             fi
           done
+        elif is_catalog_model "$target_model"; then
+          local _cm_q _cd_p
+          _cm_q="$(model_catalog_meta "$target_model")"
+          _cd_p="$(printf '%s' "$_cm_q" | cut -d'|' -f4)"
+          for existing_dir in "${HOME}/models/${_cd_p}-"*; do
+            if [ -d "$existing_dir" ]; then
+              target_quant="${existing_dir##*/"${_cd_p}"-}"
+              break
+            fi
+          done
+          [ -z "$target_quant" ] && target_quant="$(default_quant_for_model "$target_model")"
         elif [ "$want_atomic" -eq 1 ]; then
           for existing_dir in "${HOME}/models"/Qwen4-35B-A3B-Uncensored-*; do
             if [ -d "$existing_dir" ]; then
@@ -3391,6 +3688,82 @@ cmd_model() {
           new_mmproj="${new_dir}/${mname}"
           echo "Ensuring Inkling-2-Mini vision projector (${mmproj_q}, ~0.64 GB) from ${hf_ep}..."
           download_resumable "${hf_ep}/${INKLING_HF_REPO}/resolve/main/${mname}" "$new_mmproj" 0
+        fi
+      elif is_catalog_model "$target_model"; then
+        local _cm _c_cat _c_disp _c_repo _c_dirp _c_alias _c_rec _c_min _c_disk _c_ctx _c_vis _c_dsp _c_unc _c_quants
+        _cm="$(model_catalog_meta "$target_model")"
+        IFS='|' read -r _c_cat _c_disp _c_repo _c_dirp _c_alias _c_rec _c_min _c_disk _c_ctx _c_vis _c_dsp _c_unc _c_quants <<<"$_cm"
+        new_dir="${HOME}/models/${_c_dirp}-${target_quant}"
+        local _already_dl=0 _existing_gguf=""
+        if [ -d "$new_dir" ]; then
+          _existing_gguf="$(find "$new_dir" -maxdepth 1 -type f -name "*.gguf" ! -name "mmproj-*" ! -name "dspark-*" | head -n 1 || true)"
+          [ -n "$_existing_gguf" ] && _already_dl=1
+        fi
+        local _hf_lines="" _exact_gb="$_c_disk"
+        local -a _shard_files=()
+        _hf_lines="$(hf_resolve_quant_files "$_c_repo" "$target_quant" || true)"
+        if [ -n "$_hf_lines" ]; then
+          local _lno=0 _ln
+          while IFS= read -r _ln; do
+            [ -z "$_ln" ] && continue
+            if [ "$_lno" -eq 0 ]; then
+              [[ "$_ln" =~ ^[0-9]+$ ]] && [ "$_ln" -gt 0 ] && _exact_gb="$_ln"
+            else
+              _shard_files+=("$_ln")
+            fi
+            _lno=$(( _lno + 1 ))
+          done <<<"$_hf_lines"
+        fi
+        if [ "${#_shard_files[@]}" -eq 0 ] && [ "$_already_dl" -eq 0 ]; then
+          echo "Error: Could not resolve GGUF files for '${target_model}' quant '${target_quant}' in ${_c_repo}." >&2
+          echo "Supported quants: ${_c_quants}" >&2
+          exit 1
+        fi
+        check_model_hardware_guard "$_c_disp" "$target_quant" "$_c_rec" "$_c_min" "$_exact_gb" "$_c_cat" "$force_hw" "$_already_dl" || exit 1
+        mkdir -p "$new_dir"
+        if [ "${#_shard_files[@]}" -gt 0 ]; then
+          hf_ep="$(select_fastest_hf_endpoint "${_c_repo}/resolve/main/${_shard_files[0]}")"
+          echo "Ensuring ${_c_disp} (${target_quant}, ${#_shard_files[@]} shard(s), ~${_exact_gb} GB) from ${hf_ep}..."
+          local _si=1 _sf _local_sf
+          for _sf in "${_shard_files[@]}"; do
+            _local_sf="${new_dir}/$(basename "$_sf")"
+            echo "  [${_si}/${#_shard_files[@]}] $(basename "$_sf")"
+            if ! download_resumable "${hf_ep}/${_c_repo}/resolve/main/${_sf}" "$_local_sf" 0; then
+              echo "Error: Download interrupted on shard ${_si}/${#_shard_files[@]}. Re-run 'qwen4 model ${target_model} ${target_quant}' to resume." >&2
+              exit 1
+            fi
+            _si=$(( _si + 1 ))
+          done
+          new_file="${new_dir}/$(basename "${_shard_files[0]}")"
+        else
+          new_file="$(find "$new_dir" -maxdepth 1 -type f -name "*-00001-of-*.gguf" | sort | head -n 1 || true)"
+          [ -z "$new_file" ] && new_file="$(find "$new_dir" -maxdepth 1 -type f -name "*.gguf" ! -name "mmproj-*" ! -name "dspark-*" | sort | head -n 1 || true)"
+        fi
+        new_alias="$_c_alias"
+        new_mtp="off"
+        new_mtp_max="0"
+        new_spec="draft-mtp"
+        new_lazy="off"
+        new_unc="$_c_unc"
+        if [ -n "$_c_dsp" ] && [ -n "$hf_ep" ]; then
+          new_dspark="${new_dir}/$(basename "$_c_dsp")"
+          echo "Ensuring DSpark MTP draft head ($(basename "$_c_dsp")) from ${hf_ep}..."
+          if download_resumable "${hf_ep}/${_c_repo}/resolve/main/${_c_dsp}" "$new_dspark" 0; then
+            new_mtp="on"; new_mtp_max="3"; new_spec="draft-dspark"
+          else
+            new_dspark=""
+          fi
+        fi
+        if [ "$want_vision" -eq 1 ] && [ -n "$_c_vis" ] && [ -n "$hf_ep" ]; then
+          local _vm="${_c_vis/F16/$mmproj_q}"
+          new_mmproj="${new_dir}/$(basename "$_vm")"
+          echo "Ensuring vision projector ($(basename "$_vm")) from ${hf_ep}..."
+          download_resumable "${hf_ep}/${_c_repo}/resolve/main/${_vm}" "$new_mmproj" 0 || new_mmproj=""
+        fi
+        if [ "$(total_ram_gb)" -gt 0 ] && [ "$(total_ram_gb)" -lt "$_c_rec" ]; then
+          set_config_kv "LLMTUNING" "on"
+          LLMTUNING="on"
+          echo "Auto-enabled LLMTuning (LLMTUNING=on) because ${_c_disp} exceeds physical RAM."
         fi
       elif [ "$want_atomic" -eq 1 ]; then
         case "$target_quant" in
@@ -5023,6 +5396,10 @@ PY
       echo "Uncensored:  N/A (Bilge-9B-Talimat dense Turkish chat)"
     elif is_single_file_baked_model; then
       echo "Uncensored:  ON (baked-in ablation)"
+    elif [ "${MODEL:-qwen4}" = "glm-5.4" ]; then
+      echo "Uncensored:  ON (baked-in GLM-5.4-Uncensored)"
+    elif is_catalog_model "$MODEL"; then
+      echo "Uncensored:  N/A (standard weights — ${MODEL_DISPLAY})"
     elif is_qwen4_atomic_model; then
       echo "Uncensored:  ON (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off} — switch to censored: qwen4 censored)"
     elif [ -n "$pid" ]; then

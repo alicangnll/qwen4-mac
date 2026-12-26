@@ -87,6 +87,27 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | `qwen4-atomic` *(可选原生去审查)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE（激活 3B）原生去审查（无 LoRA **196K 33.9–41.1 tok/s**） | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(原生无审查 MoE — 推荐 M4 Pro/Max)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心 + DSpark MTP，原生无审查，0.64 GB 视觉；**推荐 M4 Pro / M4 Max** 以获得 35–40+ tok/s，基础版 M4 16GB 实测 ~12–19 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 | `bilge` *(土耳其语稠密聊天 — TÜBİTAK Bilge-9B-base 衍生，第三方)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B 稠密 Qwen3 架构（36 层，144K 词表，ChatML；SFT+DPO+GRPO，`/think` 推理，JSON `<tool_call>`；Wave 2 TurboQuant+ `f16/turbo4` 原生 40K 上下文实测 **18.8–19.0 tok/s**，8.92 GiB RSS）。Bilge Community License：必须注明 "Built with Bilge — https://bilge.gov.tr/license" | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
+| `gemma4` *(高速多模态 MoE)* | [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 26B MoE（激活 4B），256K 原生上下文 + 可选视觉（`--vision`），16 GB 内存轻松运行 | 16GB: `UD-IQ2_M` (10.0 GB), 24GB: `UD-IQ3_S` (11.3 GB), 32GB+: `UD-IQ4_XS` (13.6 GB) | `gemma-4-26b-a4b` |
+| `qwen38` *(稠密代码/推理)* | [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 27B 稠密 + 可选视觉（`--vision`） | 16GB: `UD-IQ2_XXS` (7.2 GB), 24GB: `UD-IQ3_S` (12.0 GB), 32GB+: `UD-Q4_K_XL` | `qwen3.8-27b` |
+
+#### 工作站 / 专业级模型（32–128 GB 内存；较小内存支持 LLMTuning 换页）
+
+| 模型（`qwen4 model <id>`） | Hugging Face 仓库 | 体积（默认量化） | 推荐内存 | Model ID（`ALIAS`） |
+|---|---|---|---|---|
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB**（`UD-IQ2_XXS`）– 53.4 GB | **36 GB+**（16–24 GB 可用 LLMTuning） | `nemochonk-nano-95b` |
+| `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB**（`UD-IQ1_S`）– 93.7 GB | **96–128 GB+**（24 GB+ 可用 LLMTuning） | `qwen3.8-flash-next` |
+
+#### 超大 / 前沿模型（256–512 GB+ Mac Studio Ultra / 多卡服务器）
+
+| 模型（`qwen4 model <id>`） | Hugging Face 仓库 | 架构与体积 | 推荐内存 | Model ID（`ALIAS`） |
+|---|---|---|---|---|
+| `deepseek-v3.2` | [`unsloth/DeepSeek-V3.2-GGUF`](https://huggingface.co/unsloth/DeepSeek-V3.2-GGUF) | ~685B MoE（`deepseek32`），**161 GB**（`UD-TQ1_0`）– 247 GB | **256 GB+** | `deepseek-v3.2` |
+| `glm-5.4` | [`AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) | `glm-loop` 原生无审查，**185 GB**（`IQ1_M`）– 211 GB（`IQ2_XXS`） | **256 GB+** | `glm-5.4-uncensored` |
+| `glm-5.3` | [`unsloth/GLM-5.3-GGUF`](https://huggingface.co/unsloth/GLM-5.3-GGUF) | `glm_dsa` / `glm5_next`，**217 GB**（`UD-IQ1_S`）– 365 GB | **256–384 GB+** | `glm-5.3` |
+| `deepseek-v4.1` | [`unsloth/DeepSeek-V4.1-Flash-1214-GGUF`](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | `deepseek41` + 8 GB DSpark MTP，**233 GB**（`UD-IQ1_S`）– 507 GB | **256–384 GB+** | `deepseek-v4.1-flash` |
+| `kimi-k3` | [`unsloth/Kimi-K3-GGUF`](https://huggingface.co/unsloth/Kimi-K3-GGUF) | ~1T+ MoE（`kimi_k3`）+ 视觉，**466 GB**（`UD-Q1_0`）– 711 GB | **512 GB+** | `kimi-k3` |
+
+> **跨平台硬件保护（macOS / Linux / Windows）：** `qwen4 model list` 会自动检测当前内存、GPU 显存与可用磁盘空间并标注 `[OK]`、`[LLMTuning / needs XGB]` 或 `[! Requires XGB+ RAM]`；硬件不足时执行 `qwen4 model <id>` 会在下载前弹出明确警告并请求确认（`[y/N]`，可用 `--force` 或 `FORCE_LARGE=1` 跳过）。
 
 安装后随时切换模型，无需重新运行安装脚本：
 

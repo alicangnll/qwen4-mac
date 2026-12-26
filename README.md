@@ -87,6 +87,27 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | `qwen4-atomic` *(optional baked abliterated)* | [`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | 35B MoE (3B active) baked abliterated (**33.9–41.1 tok/s @ 196K** w/o Repair LoRA; 25–29 tok/s on non-English chat w/ Repair LoRA) | 16GB: `AD-IQ2_XXS` (23.1 GB), 24GB: `AD-IQ2_XS` (24.2 GB), 32GB: `AD-IQ3_S` (31.1 GB), 36GB+: `AD-IQ4_XS` | `qwen4-35b-a3b` |
 | `inkling` *(baked uncensored MoE — M4 Pro/Max recommended)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE (3.4B active, looped-core + DSpark MTP, baked uncensored, 0.64 GB vision; **M4 Pro / M4 Max recommended** for 35–40+ tok/s; ~12–19 tok/s on base M4 16GB) | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 | `bilge` *(Türkçe dense chat — TÜBİTAK Bilge-9B-base türevi, 3. parti)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B dense Qwen3-arch (36 layers, 144K vocab, ChatML; SFT+DPO+GRPO, `/think` reasoning, JSON `<tool_call>`; **18.8–19.0 tok/s** on M4 @ native 40K ctx with Wave 2 TurboQuant+ `f16/turbo4` KV, 8.92 GiB RSS). Bilge Community License: "Built with Bilge — https://bilge.gov.tr/license" attribution required | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
+| `gemma4` *(fast multimodal MoE)* | [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 26B MoE (4B active), 256K native ctx + optional Vision (`--vision`), fits 16 GB RAM cleanly | 16GB: `UD-IQ2_M` (10.0 GB), 24GB: `UD-IQ3_S` (11.3 GB), 32GB+: `UD-IQ4_XS` (13.6 GB) | `gemma-4-26b-a4b` |
+| `qwen38` *(dense coding/reasoning)* | [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 27B dense + optional Vision (`--vision`) | 16GB: `UD-IQ2_XXS` (7.2 GB), 24GB: `UD-IQ3_S` (12.0 GB), 32GB+: `UD-Q4_K_XL` | `qwen3.8-27b` |
+
+#### Workstation / Pro Models (32–128 GB RAM; LLMTuning-capable on smaller machines)
+
+| Model (`qwen4 model <id>`) | Hugging Face Repo | Size (Default Quant) | Recommended RAM | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) | **36 GB+** (16–24 GB via LLMTuning) | `nemochonk-nano-95b` |
+| `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB** (`UD-IQ1_S`) – 93.7 GB (`UD-IQ4_XS`) | **96–128 GB+** (24 GB+ via LLMTuning) | `qwen3.8-flash-next` |
+
+#### Mega / Frontier Models (256–512 GB+ Mac Studio Ultra / Multi-GPU Server)
+
+| Model (`qwen4 model <id>`) | Hugging Face Repo | Architecture & Size (Default Quant) | Recommended RAM | Model ID (`ALIAS`) |
+|---|---|---|---|---|
+| `deepseek-v3.2` | [`unsloth/DeepSeek-V3.2-GGUF`](https://huggingface.co/unsloth/DeepSeek-V3.2-GGUF) | ~685B MoE (`deepseek32`), **161 GB** (`UD-TQ1_0`) – 247 GB | **256 GB+** | `deepseek-v3.2` |
+| `glm-5.4` | [`AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) | `glm-loop` baked uncensored, **185 GB** (`IQ1_M`) – 211 GB (`IQ2_XXS`) | **256 GB+** | `glm-5.4-uncensored` |
+| `glm-5.3` | [`unsloth/GLM-5.3-GGUF`](https://huggingface.co/unsloth/GLM-5.3-GGUF) | `glm_dsa` / `glm5_next`, **217 GB** (`UD-IQ1_S`) – 365 GB | **256–384 GB+** | `glm-5.3` |
+| `deepseek-v4.1` | [`unsloth/DeepSeek-V4.1-Flash-1214-GGUF`](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | `deepseek41` + 8 GB DSpark MTP, **233 GB** (`UD-IQ1_S`) – 507 GB | **256–384 GB+** | `deepseek-v4.1-flash` |
+| `kimi-k3` | [`unsloth/Kimi-K3-GGUF`](https://huggingface.co/unsloth/Kimi-K3-GGUF) | ~1T+ MoE (`kimi_k3`) + Vision, **466 GB** (`UD-Q1_0`) – 711 GB | **512 GB+** | `kimi-k3` |
+
+> **Cross-Platform Hardware Guard (macOS / Linux / Windows):** `qwen4 model list` dynamically checks your detected RAM, GPU VRAM, and free disk space and tags every model with `[OK]`, `[LLMTuning / needs XGB]`, or `[! Requires XGB+ RAM]`. Running `qwen4 model <id>` on under-spec hardware displays an explicit warning and asks confirmation (`[y/N]`) before starting large downloads (override with `--force` or `FORCE_LARGE=1`).
 
 Switch models anytime after installation without re-running the installer:
 

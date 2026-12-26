@@ -35,6 +35,55 @@ $InklingDsparkName   = "dspark-Inkling-2-Mini-Q8_0.gguf"
 $BilgeRepo           = "DenizDius/Bilge-9B-Talimat-GGUF"
 $BilgeTokenizerKind  = "compat"
 
+function Normalize-ModelId([string]$Raw) {
+  $r = if ($Raw) { $Raw.Trim().ToLowerInvariant() } else { "qwen4" }
+  switch ($r) {
+    { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-standard", "qwen4-censored", "qwen4-atomic", "qwen4-uncensored", "qwen4-35b-a3b-uncensored") } { return "qwen4" }
+    { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
+    { $_ -in @("bilge", "bilge-9b", "bilge-talimat", "bilge-9b-talimat") } { return "bilge" }
+    { $_ -in @("gemma4", "gemma-4", "gemma-4-26b", "gemma-4-26b-a4b", "gemma4-26b") } { return "gemma4" }
+    { $_ -in @("qwen38", "qwen3.8", "qwen38-27b", "qwen3.8-27b") } { return "qwen38" }
+    { $_ -in @("nemotron", "nemochonk", "nemotron-95b", "nemochonk-95b", "nemochonk-nano-95b") } { return "nemotron" }
+    { $_ -in @("qwen38-flash", "qwen3.8-flash", "qwen38-flash-next", "qwen3.8-flash-next") } { return "qwen38-flash" }
+    { $_ -in @("deepseek-v3.2", "deepseek-v3", "deepseek32", "deepseek-v32", "deepseek") } { return "deepseek-v3.2" }
+    { $_ -in @("glm-5.4", "glm54", "glm5.4", "glm-5.4-uncensored") } { return "glm-5.4" }
+    { $_ -in @("glm-5.3", "glm53", "glm5.3") } { return "glm-5.3" }
+    { $_ -in @("deepseek-v4.1", "deepseek-v4", "deepseek41", "deepseek-v41", "deepseek-v4.1-flash") } { return "deepseek-v4.1" }
+    { $_ -in @("kimi-k3", "kimik3", "kimi", "kimi3") } { return "kimi-k3" }
+    default { return $null }
+  }
+}
+
+function Get-ModelCatalogMeta([string]$ModelId) {
+  switch ($ModelId) {
+    "gemma4"        { return @{ Category="standard"; Display="Gemma-4-26B-A4B-it"; Repo="unsloth/gemma-4-26B-A4B-it-GGUF"; DirPrefix="Gemma-4-26B-A4B-it"; Alias="gemma-4-26b-a4b"; RecRam=16; MinRam=16; EstDisk=11; Ctx="131072"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_S, UD-Q3_K_XL, UD-IQ4_XS, Q4_K_M" } }
+    "qwen38"        { return @{ Category="standard"; Display="Qwen3.8-27B"; Repo="unsloth/Qwen3.8-27B-GGUF"; DirPrefix="Qwen3.8-27B"; Alias="qwen3.8-27b"; RecRam=24; MinRam=16; EstDisk=8; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ1_S, UD-IQ2_XXS, UD-IQ2_S, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q4_K_XL" } }
+    "nemotron"      { return @{ Category="workstation"; Display="NemoChonk-Nano-95B-A7B"; Repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"; DirPrefix="NemoChonk-Nano-95B-A7B"; Alias="nemochonk-nano-95b"; RecRam=36; MinRam=16; EstDisk=28; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL" } }
+    "qwen38-flash"  { return @{ Category="workstation"; Display="Qwen3.8-Flash-Next"; Repo="unsloth/Qwen3.8-Flash-Next-GGUF"; DirPrefix="Qwen3.8-Flash-Next"; Alias="qwen3.8-flash-next"; RecRam=96; MinRam=24; EstDisk=68; Ctx="65536"; Vision=""; Dspark=""; Unc="off"; Quants="UD-IQ1_S, UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ4_XS" } }
+    "deepseek-v3.2" { return @{ Category="mega"; Display="DeepSeek-V3.2 (~685B MoE)"; Repo="unsloth/DeepSeek-V3.2-GGUF"; DirPrefix="DeepSeek-V3.2"; Alias="deepseek-v3.2"; RecRam=256; MinRam=32; EstDisk=165; Ctx="65536"; Vision=""; Dspark=""; Unc="off"; Quants="UD-TQ1_0, UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL" } }
+    "glm-5.4"       { return @{ Category="mega"; Display="GLM-5.4-Uncensored (glm-loop)"; Repo="AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF"; DirPrefix="GLM-5.4-Uncensored"; Alias="glm-5.4-uncensored"; RecRam=256; MinRam=32; EstDisk=188; Ctx="65536"; Vision=""; Dspark=""; Unc="baked"; Quants="IQ1_M, IQ2_XXS" } }
+    "glm-5.3"       { return @{ Category="mega"; Display="GLM-5.3"; Repo="unsloth/GLM-5.3-GGUF"; DirPrefix="GLM-5.3"; Alias="glm-5.3"; RecRam=256; MinRam=64; EstDisk=220; Ctx="65536"; Vision=""; Dspark=""; Unc="off"; Quants="UD-IQ1_S, UD-IQ1_M, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ4_XS" } }
+    "deepseek-v4.1" { return @{ Category="mega"; Display="DeepSeek-V4.1-Flash"; Repo="unsloth/DeepSeek-V4.1-Flash-1214-GGUF"; DirPrefix="DeepSeek-V4.1-Flash"; Alias="deepseek-v4.1-flash"; RecRam=256; MinRam=64; EstDisk=235; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark="dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"; Unc="off"; Quants="UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q4_K_XL" } }
+    "kimi-k3"       { return @{ Category="mega"; Display="Kimi-K3 (~1T+ MoE)"; Repo="unsloth/Kimi-K3-GGUF"; DirPrefix="Kimi-K3"; Alias="kimi-k3"; RecRam=512; MinRam=64; EstDisk=470; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-Q1_0, UD-TQ1_0, UD-TQ2_0, UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS" } }
+    default         { return $null }
+  }
+}
+
+function Get-DefaultQuantForModel([string]$ModelId, [int]$RamGb) {
+  switch ($ModelId) {
+    "gemma4"        { if ($RamGb -ge 32) { return "UD-IQ4_XS" } elseif ($RamGb -ge 24) { return "UD-IQ3_S" } else { return "UD-IQ2_M" } }
+    "qwen38"        { if ($RamGb -ge 32) { return "UD-Q4_K_XL" } elseif ($RamGb -ge 24) { return "UD-IQ3_S" } else { return "UD-IQ2_XXS" } }
+    "nemotron"      { if ($RamGb -ge 64) { return "UD-Q4_K_XL" } elseif ($RamGb -ge 48) { return "UD-Q2_K_XL" } else { return "UD-IQ2_XXS" } }
+    "qwen38-flash"  { if ($RamGb -ge 128) { return "UD-IQ4_XS" } elseif ($RamGb -ge 96) { return "UD-Q2_K_XL" } else { return "UD-IQ1_S" } }
+    "deepseek-v3.2" { if ($RamGb -ge 384) { return "UD-IQ2_XXS" } elseif ($RamGb -ge 256) { return "UD-IQ1_S" } else { return "UD-TQ1_0" } }
+    "glm-5.4"       { if ($RamGb -ge 256) { return "IQ2_XXS" } else { return "IQ1_M" } }
+    "glm-5.3"       { if ($RamGb -ge 384) { return "UD-IQ2_M" } else { return "UD-IQ1_S" } }
+    "deepseek-v4.1" { if ($RamGb -ge 384) { return "UD-IQ2_XXS" } else { return "UD-IQ1_S" } }
+    "kimi-k3"       { if ($RamGb -ge 640) { return "UD-TQ1_0" } else { return "UD-Q1_0" } }
+    default         { return "UD-IQ2_XXS" }
+  }
+}
+
 function Test-Qwen4AtomicModel($cfg) {
   return ($cfg.MODEL -eq "qwen4") -and (($cfg.MODEL_DIR -like "*Qwen4-35B-A3B-Uncensored-*") -or ($cfg.QUANT -like "AD-*"))
 }
@@ -86,6 +135,14 @@ function Load-Config {
       $candDspark = Join-Path $cfg.MODEL_DIR $InklingDsparkName
       if (Test-Path $candDspark) { $cfg.DSPARK_FILE = $candDspark }
     }
+  } elseif (Get-ModelCatalogMeta $cfg.MODEL) {
+    $cm = Get-ModelCatalogMeta $cfg.MODEL
+    if (-not $cfg.MODEL_DIR) { $cfg.MODEL_DIR = Join-Path $ModelsRoot "$($cm.DirPrefix)-$($cfg.QUANT)" }
+    if (-not $cfg.ALIAS) { $cfg.ALIAS = $cm.Alias }
+    if ($cm.Dspark -and -not $cfg.DSPARK_FILE) {
+      $candD = Join-Path $cfg.MODEL_DIR $cm.Dspark
+      if (Test-Path $candD) { $cfg.DSPARK_FILE = $candD }
+    }
   } else {
     $cfg.MODEL = "qwen4"
     $isQ4Atomic = Test-Qwen4AtomicModel $cfg
@@ -128,6 +185,16 @@ function Get-ModelPath($cfg) {
   }
   if ($cfg.MODEL -eq "inkling") {
     return (Join-Path $cfg.MODEL_DIR "Inkling-2-Mini-Uncensored-$($cfg.QUANT).gguf")
+  }
+  $cm = Get-ModelCatalogMeta $cfg.MODEL
+  if ($cm) {
+    if (Test-Path $cfg.MODEL_DIR) {
+      $s1 = Get-ChildItem -Path $cfg.MODEL_DIR -Filter "*-00001-of-*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+      if ($s1) { return $s1.FullName }
+      $anyG = Get-ChildItem -Path $cfg.MODEL_DIR -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "mmproj-*" -and $_.Name -notlike "dspark-*" } | Sort-Object Name | Select-Object -First 1
+      if ($anyG) { return $anyG.FullName }
+    }
+    return (Join-Path $cfg.MODEL_DIR "$($cm.DirPrefix)-$($cfg.QUANT).gguf")
   }
   if (Test-Qwen4AtomicModel $cfg) {
     return (Join-Path $cfg.MODEL_DIR "Qwen4-35B-A3B-Uncensored-$($cfg.QUANT)-00001-of-00002.gguf")
@@ -187,6 +254,119 @@ function Get-TotalRamGb {
   return 16
 }
 
+function Get-TotalVramGb {
+  $nvSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+  if ($nvSmi) {
+    try {
+      $lines = (& nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null)
+      $sumMb = 0
+      foreach ($l in $lines) {
+        $n = ($l -replace '[^0-9]', '')
+        if ($n) { $sumMb += [int]$n }
+      }
+      if ($sumMb -gt 0) { return [int][Math]::Round($sumMb / 1024.0) }
+    } catch {}
+  }
+  $gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch "Microsoft Basic" }
+  $maxGb = 0
+  foreach ($g in $gpus) {
+    if ($g.AdapterRAM -and $g.AdapterRAM -gt 0) {
+      $gb = [int][Math]::Round([double]$g.AdapterRAM / 1GB)
+      if ($gb -gt $maxGb) { $maxGb = $gb }
+    }
+  }
+  return $maxGb
+}
+
+function Get-FreeDiskGb([string]$TargetPath) {
+  try {
+    $drive = (Split-Path -Qualifier $TargetPath).TrimEnd(':')
+    $psd = Get-PSDrive -Name $drive -ErrorAction Stop
+    return [int][Math]::Floor($psd.Free / 1GB)
+  } catch { return 0 }
+}
+
+function Get-HwFitBadge([int]$RecRam, [int]$MinRam, [int]$EffGb) {
+  if ($EffGb -ge $RecRam) { return "[OK]" }
+  if ($EffGb -ge $MinRam) { return "[LLMTuning / needs ${RecRam}GB for full speed]" }
+  return "[! Requires ${RecRam}GB+ RAM (you have ${EffGb}GB)]"
+}
+
+function Get-HfQuantFiles([string]$Repo, [string]$Quant) {
+  try {
+    $md = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$Repo`?blobs=true" -Headers @{ "User-Agent" = "qwen4-mac" } -ErrorAction Stop
+    $matched = @()
+    $prefix = "$Quant/"
+    foreach ($s in $md.siblings) {
+      $fn = [string]$s.rfilename
+      if ($fn.StartsWith($prefix) -and $fn.EndsWith(".gguf")) {
+        $matched += @{ File = $fn; Size = [int64]$s.size }
+      }
+    }
+    if ($matched.Count -eq 0) {
+      $pat = "(?:^|[-_])$([regex]::Escape($Quant))(?:-\d+-of-\d+)?\.gguf$"
+      foreach ($s in $md.siblings) {
+        $fn = [string]$s.rfilename
+        if (-not $fn.Contains("/") -and $fn.EndsWith(".gguf") -and $fn -notmatch "mmproj|dspark|mtp") {
+          if ($fn -imatch $pat) {
+            $matched += @{ File = $fn; Size = [int64]$s.size }
+          }
+        }
+      }
+    }
+    if ($matched.Count -eq 0) { return $null }
+    $sorted = $matched | Sort-Object { $_.File }
+    $sumBytes = [int64]0
+    $files = @()
+    foreach ($item in $sorted) { $sumBytes += $item.Size; $files += $item.File }
+    $totGb = [int][Math]::Ceiling($sumBytes / 1000000000.0)
+    return @{ TotalGb = $totGb; Files = $files }
+  } catch { return $null }
+}
+
+function Test-ModelHardwareGuard([string]$Display, [string]$Quant, [int]$RecRam, [int]$MinRam, [int]$ReqDisk, [string]$Category, [bool]$Force, [bool]$AlreadyDl) {
+  $ramGb = Get-TotalRamGb
+  $vramGb = Get-TotalVramGb
+  $effGb = [Math]::Max($ramGb, $vramGb)
+  $diskGb = Get-FreeDiskGb $ModelsRoot
+  $warnRam = ($effGb -gt 0 -and $effGb -lt $RecRam)
+  $warnDisk = (-not $AlreadyDl -and $diskGb -gt 0 -and $diskGb -lt ($ReqDisk + 4))
+  if (-not $warnRam -and -not $warnDisk) { return $true }
+
+  Write-Host ""
+  Write-Host "========================================================================" -ForegroundColor Yellow
+  Write-Host "  HARDWARE WARNING -- $Display ($Quant) [$Category]" -ForegroundColor Yellow
+  Write-Host "========================================================================" -ForegroundColor Yellow
+  Write-Host "  Detected (Windows): $ramGb GB RAM | $vramGb GB GPU VRAM | $diskGb GB free disk"
+  Write-Host "  Recommended:        $RecRam GB+ RAM/VRAM (full speed) | ~$ReqDisk GB disk"
+  if ($warnDisk) {
+    Write-Host "  [!] INSUFFICIENT DISK: needs ~$ReqDisk GB (+4 GB headroom), only $diskGb GB free!" -ForegroundColor Red
+  }
+  if ($warnRam) {
+    if ($effGb -lt $MinRam) {
+      Write-Host "  [!] INSUFFICIENT MEMORY: below minimum $MinRam GB even with LLMTuning SSD paging." -ForegroundColor Red
+    }
+    if ($Category -eq "mega") {
+      Write-Host "  [!] Frontier 200B-1T+ models require 256-512 GB+ RAM/multi-GPU server for" -ForegroundColor Yellow
+      Write-Host "      interactive speed. On $effGb GB RAM, even with LLMTuning, decode will" -ForegroundColor Yellow
+      Write-Host "      crawl (~0.2-1 tok/s) or fail to load." -ForegroundColor Yellow
+    } else {
+      Write-Host "  [!] Model exceeds $effGb GB RAM/VRAM. Requires LLMTuning SSD paging at reduced speed." -ForegroundColor Yellow
+    }
+    Write-Host "  Tip: Models that fit $effGb GB cleanly -> qwen4, gemma4, qwen38, inkling, bilge"
+  }
+  Write-Host "========================================================================" -ForegroundColor Yellow
+
+  if ($Force -or $env:FORCE_LARGE -eq "1") {
+    Write-Host "Proceeding anyway (--force / FORCE_LARGE=1)." -ForegroundColor Yellow
+    return $true
+  }
+  $ans = Read-Host "Hardware is below recommended specs for $Display ($Quant). Continue anyway? [y/N]"
+  if ($ans -match "^[yY](es)?$") { return $true }
+  Write-Host "Cancelled. Pick a model matching your hardware with: qwen4 model list"
+  return $false
+}
+
 function Test-ServerRunning {
   if (Test-Path $PidFile) {
     $p = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -213,13 +393,14 @@ function Build-LlamaArgs($cfg) {
   $ramGb = Get-TotalRamGb
   $isBaked = ($cfg.MODEL -eq "inkling")
   $isBilge = ($cfg.MODEL -eq "bilge")
-  if ($isBaked -or $isBilge) {
+  $isQwen4 = ($cfg.MODEL -eq "qwen4")
+  if ($isQwen4) {
+    $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
+  } else {
     $argsList += "--jinja"
-    if ($isBaked -and $cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
+    if ($cfg.MMPROJ_FILE -and (Test-Path $cfg.MMPROJ_FILE)) {
       $argsList += @("--mmproj", $cfg.MMPROJ_FILE, "--image-max-tokens", "4096")
     }
-  } else {
-    $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
   }
   $argsList += @(
     "-ngl", $cfg.NGL,
@@ -247,12 +428,12 @@ function Build-LlamaArgs($cfg) {
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
-  if (-not $isBaked -and -not $isBilge -and $cfg.MTP -eq "on") {
+  if ($isQwen4 -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
     if ($helpTxt -match "--cache-type-k-draft") {
       $argsList += @("-ctkd", $cfg.KV_TYPE_K, "-ctvd", $cfg.KV_TYPE_V)
     }
-  } elseif ($isBaked -and $cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
+  } elseif ($cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
     $dn = if ($cfg.MTP_MAX -and [int]$cfg.MTP_MAX -gt 0) { $cfg.MTP_MAX } else { "3" }
     $argsList += @("--spec-type", "draft-dspark", "-md", $cfg.DSPARK_FILE, "-ngld", $cfg.NGL, "--spec-draft-n-max", $dn)
   }
@@ -274,7 +455,7 @@ function Build-LlamaArgs($cfg) {
       }
       $argsList += @("--lora", $loraPath)
     }
-  } elseif (-not $isBaked -and -not $isBilge -and $cfg.UNCENSORED -eq "on") {
+  } elseif ($isQwen4 -and $cfg.UNCENSORED -eq "on") {
     $loraPath = Join-Path $cfg.MODEL_DIR "lora\Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
     if (-not (Test-Path $loraPath)) {
       New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
@@ -481,7 +662,7 @@ function Cmd-Model($subArgs) {
   $cfg = Load-Config
   $sub = if ($subArgs.Count -gt 0) { $subArgs[0] } else { "list" }
   $subLow = $sub.ToLowerInvariant()
-  if ($subLow -notin @("list", "ls", "status", "use", "switch", "select") -and $subLow -match "^(qwen4|inkling|bilge)") {
+  if ($subLow -notin @("list", "ls", "status", "use", "switch", "select") -and (Normalize-ModelId $subLow)) {
     Cmd-Model (@("use") + $subArgs)
     return
   }
@@ -489,38 +670,65 @@ function Cmd-Model($subArgs) {
     { $_ -in @("list", "ls", "status") } {
       $isAtom = Test-Qwen4AtomicModel $cfg
       $ramGb = Get-TotalRamGb
+      $vramGb = Get-TotalVramGb
+      $effGb = [Math]::Max($ramGb, $vramGb)
+      $diskGb = Get-FreeDiskGb $ModelsRoot
       $q4Def   = if ($ramGb -ge 32) { "UD-IQ4_XS" } elseif ($ramGb -ge 24) { "UD-IQ3_XXS" } else { "UD-IQ2_XXS" }
       $q4AtDef = if ($ramGb -ge 36) { "AD-IQ4_XS" } elseif ($ramGb -ge 32) { "AD-IQ3_S" } elseif ($ramGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" }
       $inkDef  = if ($ramGb -ge 48) { "AD-Q6_K" } elseif ($ramGb -ge 32) { "AD-Q5_K" } elseif ($ramGb -ge 24) { "AD-IQ4_XS" } else { "AD-IQ2_M" }
       $blgDef  = if ($ramGb -ge 32) { "Q6_K" } elseif ($ramGb -ge 16) { "Q4_K_M" } else { "IQ4_XS" }
-      $display = if ($cfg.MODEL -eq "bilge") { "Bilge-9B-Talimat" } elseif ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
+      $cmAct   = Get-ModelCatalogMeta $cfg.MODEL
+      $display = if ($cmAct) { $cmAct.Display } elseif ($cfg.MODEL -eq "bilge") { "Bilge-9B-Talimat" } elseif ($cfg.MODEL -eq "inkling") { "Inkling-2-Mini-Uncensored" } elseif ($isAtom) { "Qwen4-35B-A3B-AtomicChat" } else { "Qwen4-35B-A3B" }
       Write-Host "Active model: $($cfg.MODEL) ($display)"
       Write-Host "  Quant:      $($cfg.QUANT)"
       Write-Host "  Alias:      $($cfg.ALIAS)"
       Write-Host "  File:       $(Get-ModelPath $cfg)"
       Write-Host "  Uncensored: $($cfg.UNCENSORED) (toggle: qwen4 uncensored on | qwen4 censored)"
       Write-Host ""
-      Write-Host "Available models:"
-      Write-Host "  qwen4              Qwen4-35B-A3B ($Qwen4Repo -- censored + 190 MB Heretic-v3 LoRA)"
-      Write-Host "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $q4Def)"
-      Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat ($Qwen4AtomicRepo -- optional baked abliterated AD-IQ2_XXS)"
-      Write-Host "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $q4AtDef)"
-      Write-Host "  inkling            Inkling-2-Mini-Uncensored ($InklingRepo)"
-      Write-Host "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $inkDef)"
-      Write-Host "  bilge              Bilge-9B-Talimat ($BilgeRepo -- Turkce dense chat, 'Built with Bilge' attribution required)"
-      Write-Host "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $blgDef)"
+      Write-Host "Detected hardware: $ramGb GB RAM | $vramGb GB GPU VRAM | $diskGb GB free disk"
       Write-Host ""
-      Write-Host "Switch: qwen4 model <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]  ('use' is optional)"
+      Write-Host "Category 1 -- Standard Models (16-32 GB RAM -- Full Speed on Consumer PCs/GPUs):"
+      Write-Host "  qwen4              Qwen4-35B-A3B (~23 GB, MTP + Heretic-v3 LoRA) $(Get-HwFitBadge 16 16 $effGb)"
+      Write-Host "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $q4Def)"
+      Write-Host "  qwen4-atomic       Qwen4-35B-A3B AtomicChat (~23 GB, baked abliterated) $(Get-HwFitBadge 16 16 $effGb)"
+      Write-Host "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $q4AtDef)"
+      Write-Host "  inkling            Inkling-2-Mini-Uncensored (~8.7 GB, DSpark MTP + Vision) $(Get-HwFitBadge 24 16 $effGb)"
+      Write-Host "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $inkDef)"
+      Write-Host "  bilge              Bilge-9B-Talimat (~5.5 GB, Turkce dense chat; 'Built with Bilge') $(Get-HwFitBadge 16 8 $effGb)"
+      Write-Host "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $blgDef)"
+      foreach ($cid in @("gemma4", "qwen38")) {
+        $m = Get-ModelCatalogMeta $cid
+        Write-Host ("  {0,-18} {1} (~{2} GB) {3}" -f $cid, $m.Display, $m.EstDisk, (Get-HwFitBadge $m.RecRam $m.MinRam $effGb))
+        Write-Host "                     Quants: $($m.Quants) (default: $(Get-DefaultQuantForModel $cid $ramGb))"
+      }
+      Write-Host ""
+      Write-Host "Category 2 -- Workstation / Pro Models (32-128 GB RAM; LLMTuning-capable on smaller RAM):"
+      foreach ($cid in @("nemotron", "qwen38-flash")) {
+        $m = Get-ModelCatalogMeta $cid
+        Write-Host ("  {0,-18} {1} (~{2} GB) {3}" -f $cid, $m.Display, $m.EstDisk, (Get-HwFitBadge $m.RecRam $m.MinRam $effGb))
+        Write-Host "                     Quants: $($m.Quants) (default: $(Get-DefaultQuantForModel $cid $ramGb))"
+      }
+      Write-Host ""
+      Write-Host "Category 3 -- Mega / Frontier Models (256-512 GB+ RAM / Multi-GPU Server):"
+      foreach ($cid in @("deepseek-v3.2", "glm-5.4", "glm-5.3", "deepseek-v4.1", "kimi-k3")) {
+        $m = Get-ModelCatalogMeta $cid
+        Write-Host ("  {0,-18} {1} (~{2} GB) {3}" -f $cid, $m.Display, $m.EstDisk, (Get-HwFitBadge $m.RecRam $m.MinRam $effGb))
+        Write-Host "                     Quants: $($m.Quants) (default: $(Get-DefaultQuantForModel $cid $ramGb))"
+      }
+      Write-Host ""
+      Write-Host "Switch: qwen4 model <model-id> [QUANT] [--vision] [--force]  ('use' is optional)"
     }
     { $_ -in @("use", "switch", "select") } {
-      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model [use] <qwen4|qwen4-atomic|inkling|bilge> [QUANT] [--vision]"; exit 1 }
+      if ($subArgs.Count -lt 2) { Write-Host "Usage: qwen4 model [use] <model-id> [QUANT] [--vision] [--force]"; exit 1 }
       $rawM = $subArgs[1].ToLowerInvariant()
-      $targetM = if ($rawM -match "^inkling") { "inkling" } elseif ($rawM -match "^bilge") { "bilge" } elseif ($rawM -match "^qwen4") { "qwen4" } else { throw "Unsupported model: $rawM (supported: qwen4, qwen4-atomic, inkling, bilge)" }
-      $targetQ = ""; $wantVision = $false; $wantAtomic = ($rawM -match "atomic|uncensored")
+      $targetM = Normalize-ModelId $rawM
+      if (-not $targetM) { throw "Unsupported model: $rawM (run 'qwen4 model list' to see all supported models)" }
+      $targetQ = ""; $wantVision = $false; $wantAtomic = ($rawM -match "atomic|uncensored"); $forceHw = $false
       for ($i = 2; $i -lt $subArgs.Count; $i++) {
         if ($subArgs[$i] -eq "--vision") { $wantVision = $true }
         elseif ($subArgs[$i] -eq "--atomic") { $wantAtomic = $true }
         elseif ($subArgs[$i] -in @("--standard", "--censored")) { $wantAtomic = $false }
+        elseif ($subArgs[$i] -in @("--force", "-f", "-Force")) { $forceHw = $true }
         elseif ($subArgs[$i] -notlike "-*") { $targetQ = $subArgs[$i] }
       }
       if ($targetM -eq "qwen4" -and -not $wantAtomic) {
@@ -606,6 +814,83 @@ function Cmd-Model($subArgs) {
             Set-ConfigKv "KV_TYPE_K" "q8_0"
             Set-ConfigKv "KV_TYPE_V" "q4_0"
           }
+        }
+      } elseif (Get-ModelCatalogMeta $targetM) {
+        $cm = Get-ModelCatalogMeta $targetM
+        if (-not $targetQ) {
+          if (Test-Path $ModelsRoot) {
+            $ex = Get-ChildItem -Path $ModelsRoot -Directory -Filter "$($cm.DirPrefix)-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($ex) { $targetQ = $ex.Name.Substring($cm.DirPrefix.Length + 1) }
+          }
+          if (-not $targetQ) { $targetQ = Get-DefaultQuantForModel $targetM $ramGb }
+        }
+        $newDir = Join-Path $ModelsRoot "$($cm.DirPrefix)-$targetQ"
+        $alreadyDl = $false
+        if (Test-Path $newDir) {
+          $exG = Get-ChildItem -Path $newDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "mmproj-*" -and $_.Name -notlike "dspark-*" } | Select-Object -First 1
+          if ($exG) { $alreadyDl = $true }
+        }
+        $hfInfo = Get-HfQuantFiles $cm.Repo $targetQ
+        $exactGb = if ($hfInfo -and $hfInfo.TotalGb -gt 0) { $hfInfo.TotalGb } else { $cm.EstDisk }
+        if (-not $hfInfo -and -not $alreadyDl) {
+          Write-Host "Error: Could not resolve GGUF files for '$targetM' quant '$targetQ' in $($cm.Repo)." -ForegroundColor Red
+          Write-Host "Supported quants: $($cm.Quants)"
+          exit 1
+        }
+        if (-not (Test-ModelHardwareGuard $cm.Display $targetQ $cm.RecRam $cm.MinRam $exactGb $cm.Category $forceHw $alreadyDl)) { exit 1 }
+        New-Item -ItemType Directory -Force -Path $newDir | Out-Null
+        $firstFile = ""
+        $hf = ""
+        if ($hfInfo) {
+          $hf = Select-FastestHfEndpoint "$($cm.Repo)/resolve/main/$($hfInfo.Files[0])"
+          $totalS = $hfInfo.Files.Count
+          Write-Host "Ensuring $($cm.Display) ($targetQ, $totalS shard(s), ~$exactGb GB) from $hf..."
+          $si = 1
+          foreach ($sf in $hfInfo.Files) {
+            $leaf = Split-Path -Leaf $sf
+            $dest = Join-Path $newDir $leaf
+            Write-Host "  [$si/$totalS] $leaf"
+            Invoke-FastDownload "$hf/$($cm.Repo)/resolve/main/$sf" $dest
+            if ($si -eq 1) { $firstFile = $dest }
+            $si++
+          }
+        } else {
+          $s1 = Get-ChildItem -Path $newDir -Filter "*-00001-of-*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+          if ($s1) { $firstFile = $s1.FullName } else {
+            $anyG = Get-ChildItem -Path $newDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "mmproj-*" -and $_.Name -notlike "dspark-*" } | Sort-Object Name | Select-Object -First 1
+            if ($anyG) { $firstFile = $anyG.FullName }
+          }
+        }
+        $dsparkPath = ""; $mtpVal = "off"; $mtpMaxVal = "0"
+        if ($cm.Dspark -and $hf) {
+          $dsparkLeaf = Split-Path -Leaf $cm.Dspark
+          $dsparkPath = Join-Path $newDir $dsparkLeaf
+          Write-Host "Ensuring DSpark MTP draft ($dsparkLeaf) from $hf..."
+          try {
+            Invoke-FastDownload "$hf/$($cm.Repo)/resolve/main/$($cm.Dspark)" $dsparkPath
+            if (Test-Path $dsparkPath) { $mtpVal = "on"; $mtpMaxVal = "3" }
+          } catch { $dsparkPath = "" }
+        }
+        $mmPath = ""
+        if ($wantVision -and $cm.Vision -and $hf) {
+          $mmLeaf = Split-Path -Leaf $cm.Vision
+          $mmPath = Join-Path $newDir $mmLeaf
+          Write-Host "Ensuring vision projector ($mmLeaf) from $hf..."
+          try { Invoke-FastDownload "$hf/$($cm.Repo)/resolve/main/$($cm.Vision)" $mmPath } catch { $mmPath = "" }
+        }
+        $effGbNow = [Math]::Max($ramGb, (Get-TotalVramGb))
+        $llmVal = if ($effGbNow -gt 0 -and $effGbNow -lt $cm.RecRam) { "on" } else { $cfg.LLMTUNING }
+        $kvK = if (Test-TurboKv $cfg) { "turbo4" } else { "q8_0" }
+        $kvV = if (Test-TurboKv $cfg) { "turbo3" } else { "q8_0" }
+        Set-ConfigKvs ([ordered]@{
+          MODEL = $targetM; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = $firstFile
+          MMPROJ_FILE = $mmPath; DSPARK_FILE = $dsparkPath; ALIAS = $cm.Alias
+          MTP = $mtpVal; MTP_MAX = $mtpMaxVal; LAZY_MODE = "off"; UNCENSORED = $cm.Unc
+          CONTEXT = $cm.Ctx; KV_TYPE = $kvK; KV_TYPE_K = $kvK; KV_TYPE_V = $kvV
+          LLMTUNING = $llmVal
+        })
+        if ($llmVal -eq "on" -and $effGbNow -lt $cm.RecRam) {
+          Write-Host "Auto-enabled LLMTuning (LLMTUNING=on) because $($cm.Display) exceeds physical RAM/VRAM." -ForegroundColor Yellow
         }
       } elseif ($wantAtomic) {
         if (-not $targetQ) { $targetQ = if ($ramGb -ge 36) { "AD-IQ4_XS" } elseif ($ramGb -ge 32) { "AD-IQ3_S" } elseif ($ramGb -ge 24) { "AD-IQ2_XS" } else { "AD-IQ2_XXS" } }

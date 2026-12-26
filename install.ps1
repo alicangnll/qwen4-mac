@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   One-line Windows installer for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored (llama.cpp)
@@ -104,7 +104,7 @@ function Normalize-Model([string]$raw) {
     { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
     { $_ -in @("bilge", "bilge-9b", "bilge-talimat", "bilge-9b-talimat") } { return "bilge" }
     { $_ -in @("both", "all") } { return "both" }
-    default { Die "Unsupported MODEL '$raw'. Supported: qwen4, inkling, bilge, both" }
+    default { Die "Unsupported installer MODEL '$raw'. Installer models: qwen4, inkling, bilge, both. After install, switch to any Standard/Workstation/Mega model (gemma4, qwen38, nemotron, qwen38-flash, deepseek-v3.2, glm-5.4, glm-5.3, deepseek-v4.1, kimi-k3) with: qwen4 model <id>" }
   }
 }
 
@@ -1003,7 +1003,7 @@ if ($AuthUser -and $AuthPass) {
 }
 Say "All set! Quick commands (open a new terminal if 'qwen4' is not yet on PATH):"
 Write-Host "  qwen4 status                  # check server health & active model"
-Write-Host "  qwen4 model list              # list/switch Qwen4 & Inkling-2-Mini"
+Write-Host "  qwen4 model list              # browse Standard (16-32GB), Workstation (32-128GB) & Mega (256-512GB+) models w/ HW checks"
 Write-Host "  qwen4 bench                   # run quick tok/s benchmark"
 Write-Host "  qwen4 stop                    # stop background server"
 Write-Host "  qwen4 uninstall               # remove CLI & config (or run uninstall.ps1)"

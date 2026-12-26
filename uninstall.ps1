@@ -87,7 +87,12 @@ $foundModels = @()
 if ($CfgModelDir -and (Test-Path $CfgModelDir)) { $foundModels += $CfgModelDir }
 if (Test-Path $ModelsRoot) {
   Get-ChildItem -Path $ModelsRoot -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Bilge-9B-Talimat-*" } |
+    Where-Object {
+      $_.Name -like "Qwen4-35B-A3B-*" -or $_.Name -like "Inkling-2-Mini-Uncensored-*" -or $_.Name -like "Bilge-9B-Talimat-*" -or
+      $_.Name -like "Gemma-4-26B-A4B-it-*" -or $_.Name -like "Qwen3.8-27B-*" -or $_.Name -like "NemoChonk-Nano-95B-A7B-*" -or
+      $_.Name -like "Qwen3.8-Flash-Next-*" -or $_.Name -like "DeepSeek-V3.2-*" -or $_.Name -like "GLM-5.4-Uncensored-*" -or
+      $_.Name -like "GLM-5.3-*" -or $_.Name -like "DeepSeek-V4.1-Flash-*" -or $_.Name -like "Kimi-K3-*"
+    } |
     ForEach-Object { if ($foundModels -notcontains $_.FullName) { $foundModels += $_.FullName } }
 }
 
