@@ -39,6 +39,7 @@ function Normalize-ModelId([string]$Raw) {
   $r = if ($Raw) { $Raw.Trim().ToLowerInvariant() } else { "qwen4" }
   switch ($r) {
     { $_ -in @("", "qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-standard", "qwen4-censored", "qwen4-atomic", "qwen4-uncensored", "qwen4-35b-a3b-uncensored") } { return "qwen4" }
+    { $_ -in @("qwen4-29b", "qwen4-29b-pruned", "qwen4-pruned", "qwen4-29b-a3b", "qwen4-29b-a3b-pruned", "qwen4-512k") } { return "qwen4-29b" }
     { $_ -in @("inkling", "inkling2", "inkling-2", "inkling-2-mini", "inkling2-mini", "inkling-2-mini-uncensored") } { return "inkling" }
     { $_ -in @("bilge", "bilge-9b", "bilge-talimat", "bilge-9b-talimat") } { return "bilge" }
     { $_ -in @("gemma4", "gemma-4", "gemma-4-26b", "gemma-4-26b-a4b", "gemma4-26b") } { return "gemma4" }
@@ -56,6 +57,7 @@ function Normalize-ModelId([string]$Raw) {
 
 function Get-ModelCatalogMeta([string]$ModelId) {
   switch ($ModelId) {
+    "qwen4-29b"     { return @{ Category="standard"; Display="Qwen4-29B-A3B-Pruned (512K ctx)"; Repo="barozp/Qwen4-29B-A3B-Pruned-GGUF"; DirPrefix="Qwen4-29B-A3B-Pruned"; Alias="qwen4-29b-a3b-pruned"; RecRam=16; MinRam=16; EstDisk=21; Ctx="524288"; Vision=""; Dspark=""; Unc="off"; Quants="IQ1_M" } }
     "gemma4"        { return @{ Category="standard"; Display="Gemma-4-26B-A4B-it"; Repo="unsloth/gemma-4-26B-A4B-it-GGUF"; DirPrefix="Gemma-4-26B-A4B-it"; Alias="gemma-4-26b-a4b"; RecRam=16; MinRam=16; EstDisk=11; Ctx="131072"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_S, UD-Q3_K_XL, UD-IQ4_XS, Q4_K_M" } }
     "qwen38"        { return @{ Category="standard"; Display="Qwen3.8-27B"; Repo="unsloth/Qwen3.8-27B-GGUF"; DirPrefix="Qwen3.8-27B"; Alias="qwen3.8-27b"; RecRam=24; MinRam=16; EstDisk=8; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ1_S, UD-IQ2_XXS, UD-IQ2_S, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q4_K_XL" } }
     "nemotron"      { return @{ Category="workstation"; Display="NemoChonk-Nano-95B-A7B"; Repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"; DirPrefix="NemoChonk-Nano-95B-A7B"; Alias="nemochonk-nano-95b"; RecRam=36; MinRam=16; EstDisk=28; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL" } }
@@ -71,6 +73,7 @@ function Get-ModelCatalogMeta([string]$ModelId) {
 
 function Get-DefaultQuantForModel([string]$ModelId, [int]$RamGb) {
   switch ($ModelId) {
+    "qwen4-29b"     { return "IQ1_M" }
     "gemma4"        { if ($RamGb -ge 32) { return "UD-IQ4_XS" } elseif ($RamGb -ge 24) { return "UD-IQ3_S" } else { return "UD-IQ2_M" } }
     "qwen38"        { if ($RamGb -ge 32) { return "UD-Q4_K_XL" } elseif ($RamGb -ge 24) { return "UD-IQ3_S" } else { return "UD-IQ2_XXS" } }
     "nemotron"      { if ($RamGb -ge 64) { return "UD-Q4_K_XL" } elseif ($RamGb -ge 48) { return "UD-Q2_K_XL" } else { return "UD-IQ2_XXS" } }
@@ -101,7 +104,7 @@ function Get-RecommendedTurboContext($cfg) {
 
 function Load-Config {
   $cfg = @{
-    MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""; DSPARK_FILE = ""
+    MODEL = "qwen4"; QUANT = "UD-IQ2_XXS"; MODEL_DIR = ""; MODEL_FILE = ""; MMPROJ_FILE = ""; DSPARK_FILE = ""; PLE_FILE = ""
     ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""; LLMTUNING = "off"
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
@@ -142,6 +145,13 @@ function Load-Config {
     if ($cm.Dspark -and -not $cfg.DSPARK_FILE) {
       $candD = Join-Path $cfg.MODEL_DIR $cm.Dspark
       if (Test-Path $candD) { $cfg.DSPARK_FILE = $candD }
+    }
+    if ($cfg.MODEL -eq "qwen4-29b" -and -not $cfg.PLE_FILE) {
+      $egDir = Join-Path $cfg.MODEL_DIR "engram"
+      if (Test-Path $egDir) {
+        $egFound = Get-ChildItem -Path $egDir -Filter "*.gguf*" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+        if ($egFound) { $cfg.PLE_FILE = $egFound.FullName }
+      }
     }
   } else {
     $cfg.MODEL = "qwen4"
@@ -394,7 +404,11 @@ function Build-LlamaArgs($cfg) {
   $isBaked = ($cfg.MODEL -eq "inkling")
   $isBilge = ($cfg.MODEL -eq "bilge")
   $isQwen4 = ($cfg.MODEL -eq "qwen4")
-  if ($isQwen4) {
+  $isQwen4Pruned = ($cfg.MODEL -eq "qwen4-29b")
+  if ($isQwen4 -or $isQwen4Pruned) {
+    if ($cfg.PLE_FILE -and (Test-Path $cfg.PLE_FILE)) {
+      $argsList += @("--ple", $cfg.PLE_FILE)
+    }
     $argsList += @("--load-mode", "mmap", "--lazy-mode", $cfg.LAZY_MODE, "-ot", "per_layer_token_embd=CPU")
   } else {
     $argsList += "--jinja"
@@ -428,7 +442,7 @@ function Build-LlamaArgs($cfg) {
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
-  if ($isQwen4 -and $cfg.MTP -eq "on") {
+  if (($isQwen4 -or $isQwen4Pruned) -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
     if ($helpTxt -match "--cache-type-k-draft") {
       $argsList += @("-ctkd", $cfg.KV_TYPE_K, "-ctvd", $cfg.KV_TYPE_V)
@@ -696,7 +710,7 @@ function Cmd-Model($subArgs) {
       Write-Host "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $inkDef)"
       Write-Host "  bilge              Bilge-9B-Talimat (~5.5 GB, Turkce dense chat; 'Built with Bilge') $(Get-HwFitBadge 16 8 $effGb)"
       Write-Host "                     Quants: IQ4_XS, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K, Q8_0 (default: $blgDef)"
-      foreach ($cid in @("gemma4", "qwen38")) {
+      foreach ($cid in @("qwen4-29b", "gemma4", "qwen38")) {
         $m = Get-ModelCatalogMeta $cid
         Write-Host ("  {0,-18} {1} (~{2} GB) {3}" -f $cid, $m.Display, $m.EstDisk, (Get-HwFitBadge $m.RecRam $m.MinRam $effGb))
         Write-Host "                     Quants: $($m.Quants) (default: $(Get-DefaultQuantForModel $cid $ramGb))"
@@ -751,6 +765,7 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MODEL_FILE" $fp
         Set-ConfigKv "MMPROJ_FILE" ""
         Set-ConfigKv "DSPARK_FILE" ""
+        Set-ConfigKv "PLE_FILE" ""
         Set-ConfigKv "ALIAS" "bilge-9b"
         Set-ConfigKv "MTP" "off"
         Set-ConfigKv "MTP_MAX" "0"
@@ -798,6 +813,7 @@ function Cmd-Model($subArgs) {
         Set-ConfigKv "MODEL_FILE" $fp
         Set-ConfigKv "MMPROJ_FILE" $mm
         Set-ConfigKv "DSPARK_FILE" $(if ($dsp -and (Test-Path $dsp)) { $dsp } else { "" })
+        Set-ConfigKv "PLE_FILE" ""
         Set-ConfigKv "ALIAS" "inkling-2-mini-uncensored"
         Set-ConfigKv "MTP" $(if ($dsp -and (Test-Path $dsp)) { "on" } else { "off" })
         Set-ConfigKv "MTP_MAX" $(if ($dsp -and (Test-Path $dsp)) { "3" } else { "0" })
@@ -832,6 +848,7 @@ function Cmd-Model($subArgs) {
         }
         $hfInfo = Get-HfQuantFiles $cm.Repo $targetQ
         $exactGb = if ($hfInfo -and $hfInfo.TotalGb -gt 0) { $hfInfo.TotalGb } else { $cm.EstDisk }
+        if ($targetM -eq "qwen4-29b") { $exactGb = $exactGb + 12 }
         if (-not $hfInfo -and -not $alreadyDl) {
           Write-Host "Error: Could not resolve GGUF files for '$targetM' quant '$targetQ' in $($cm.Repo)." -ForegroundColor Red
           Write-Host "Supported quants: $($cm.Quants)"
@@ -861,7 +878,17 @@ function Cmd-Model($subArgs) {
             if ($anyG) { $firstFile = $anyG.FullName }
           }
         }
-        $dsparkPath = ""; $mtpVal = "off"; $mtpMaxVal = "0"
+        $dsparkPath = ""; $mtpVal = "off"; $mtpMaxVal = "0"; $plePath = ""; $lazyModeVal = "off"
+        if ($targetM -eq "qwen4-29b") {
+          $egRel = "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"
+          $egDir = Join-Path $newDir "engram"
+          New-Item -ItemType Directory -Force -Path $egDir | Out-Null
+          $plePath = Join-Path $egDir "Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"
+          if (-not $hf) { $hf = Select-FastestHfEndpoint "$($cm.Repo)/resolve/main/$egRel" }
+          Write-Host "Ensuring Qwen4 Engram table (--ple Qwen4-35B-A3B-engram-IQ4_NL.gguf_file, 11.5 GB) from $hf..."
+          Invoke-FastDownload "$hf/$($cm.Repo)/resolve/main/$egRel" $plePath
+          $mtpVal = "on"; $mtpMaxVal = "2"; $lazyModeVal = "on"
+        }
         if ($cm.Dspark -and $hf) {
           $dsparkLeaf = Split-Path -Leaf $cm.Dspark
           $dsparkPath = Join-Path $newDir $dsparkLeaf
@@ -884,11 +911,12 @@ function Cmd-Model($subArgs) {
         $kvV = if (Test-TurboKv $cfg) { "turbo3" } else { "q8_0" }
         Set-ConfigKvs ([ordered]@{
           MODEL = $targetM; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = $firstFile
-          MMPROJ_FILE = $mmPath; DSPARK_FILE = $dsparkPath; ALIAS = $cm.Alias
-          MTP = $mtpVal; MTP_MAX = $mtpMaxVal; LAZY_MODE = "off"; UNCENSORED = $cm.Unc
+          MMPROJ_FILE = $mmPath; DSPARK_FILE = $dsparkPath; PLE_FILE = $plePath; ALIAS = $cm.Alias
+          MTP = $mtpVal; MTP_MAX = $mtpMaxVal; LAZY_MODE = $lazyModeVal; UNCENSORED = $cm.Unc
           CONTEXT = $cm.Ctx; KV_TYPE = $kvK; KV_TYPE_K = $kvK; KV_TYPE_V = $kvV
-          LLMTUNING = $llmVal
+          BATCH_SIZE = "1024"; UBATCH_SIZE = "256"; LLMTUNING = $llmVal
         })
+        Sync-PiModelsContext ([int]$cm.Ctx)
         if ($llmVal -eq "on" -and $effGbNow -lt $cm.RecRam) {
           Write-Host "Auto-enabled LLMTuning (LLMTUNING=on) because $($cm.Display) exceeds physical RAM/VRAM." -ForegroundColor Yellow
         }
@@ -907,7 +935,7 @@ function Cmd-Model($subArgs) {
         }
         $lazyVal = if ($ramGb -ge 48) { "off" } else { "on" }
         Set-ConfigKvs ([ordered]@{
-          MODEL = "qwen4"; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = ""; MMPROJ_FILE = ""
+          MODEL = "qwen4"; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = ""; MMPROJ_FILE = ""; PLE_FILE = ""
           ALIAS = "qwen4-35b-a3b"; MTP = "on"; MTP_MAX = "2"; LAZY_MODE = $lazyVal; UNCENSORED = "baked-atomic"
         })
       } else {
@@ -924,7 +952,7 @@ function Cmd-Model($subArgs) {
         $lazyVal = if ($ramGb -ge 48) { "off" } else { "on" }
         $uncVal  = if ($cfg.UNCENSORED -eq "on") { "on" } else { "off" }
         Set-ConfigKvs ([ordered]@{
-          MODEL = "qwen4"; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = ""; MMPROJ_FILE = ""
+          MODEL = "qwen4"; QUANT = $targetQ; MODEL_DIR = $newDir; MODEL_FILE = ""; MMPROJ_FILE = ""; PLE_FILE = ""
           ALIAS = "qwen4-35b-a3b"; MTP = "on"; MTP_MAX = "2"; LAZY_MODE = $lazyVal; UNCENSORED = $uncVal
         })
       }

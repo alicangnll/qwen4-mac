@@ -69,6 +69,7 @@ MODEL_DIR="${MODEL_DIR:-}"
 MODEL_FILE="${MODEL_FILE:-}"
 MMPROJ_FILE="${MMPROJ_FILE:-}"
 DSPARK_FILE="${DSPARK_FILE:-}"
+PLE_FILE="${PLE_FILE:-}"
 IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-4096}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
@@ -142,6 +143,7 @@ normalize_model_id() {
   raw="$(printf '%s' "${1:-qwen4}" | tr '[:upper:]' '[:lower:]')"
   case "$raw" in
     qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-standard|qwen4-censored|qwen4-atomic|qwen4-uncensored|qwen4-35b-a3b-uncensored|"") echo "qwen4" ;;
+    qwen4-29b|qwen4-29b-pruned|qwen4-pruned|qwen4-29b-a3b|qwen4-29b-a3b-pruned|qwen4-512k) echo "qwen4-29b" ;;
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     bilge|bilge-9b|bilge-talimat|bilge-9b-talimat) echo "bilge" ;;
     gemma4|gemma-4|gemma-4-26b|gemma-4-26b-a4b|gemma4-26b) echo "gemma4" ;;
@@ -161,6 +163,7 @@ normalize_model_id() {
 # CATEGORY|DISPLAY|HF_REPO|DIR_PREFIX|ALIAS|REC_RAM_GB|MIN_RAM_GB|EST_DISK_GB|DEFAULT_CTX|VISION_MMPROJ|DSPARK_NAME|UNC_TAG|SUPPORTED_QUANTS
 model_catalog_meta() {
   case "$1" in
+    qwen4-29b)     echo "standard|Qwen4-29B-A3B-Pruned (512K ctx)|barozp/Qwen4-29B-A3B-Pruned-GGUF|Qwen4-29B-A3B-Pruned|qwen4-29b-a3b-pruned|16|16|21|524288|||off|IQ1_M" ;;
     gemma4)        echo "standard|Gemma-4-26B-A4B-it|unsloth/gemma-4-26B-A4B-it-GGUF|Gemma-4-26B-A4B-it|gemma-4-26b-a4b|16|16|11|131072|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL,UD-IQ3_S,UD-Q3_K_XL,UD-IQ4_XS,Q4_K_M" ;;
     qwen38)        echo "standard|Qwen3.8-27B|unsloth/Qwen3.8-27B-GGUF|Qwen3.8-27B|qwen3.8-27b|24|16|8|65536|mmproj-F16.gguf||off|UD-IQ1_S,UD-IQ2_XXS,UD-IQ2_S,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ3_S,UD-Q4_K_XL" ;;
     nemotron)      echo "workstation|NemoChonk-Nano-95B-A7B|unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|NemoChonk-Nano-95B-A7B|nemochonk-nano-95b|36|16|28|65536|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q3_K_XL,UD-Q4_K_XL" ;;
@@ -262,6 +265,9 @@ refresh_model_vars() {
     fi
     if [ -n "$_c_dsp" ] && [ -z "${DSPARK_FILE:-}" ] && [ -f "${MODEL_DIR}/${_c_dsp}" ]; then
       DSPARK_FILE="${MODEL_DIR}/${_c_dsp}"
+    fi
+    if [ "$MODEL" = "qwen4-29b" ] && [ -z "${PLE_FILE:-}" ] && [ -d "${MODEL_DIR}/engram" ]; then
+      PLE_FILE="$(find "${MODEL_DIR}/engram" -maxdepth 1 -type f \( -name "*engram*.gguf*" -o -name "*.gguf*" \) | sort | head -n 1 || true)"
     fi
     DEFAULT_LORA=""
   else
@@ -1137,12 +1143,15 @@ build_cmd() {
     "${LLAMA_BIN_CMD:-llama-server}"
     -m "$MODEL_PATH"
   )
-  if [ "${MODEL:-qwen4}" = "qwen4" ]; then
+  if [ "${MODEL:-qwen4}" = "qwen4" ] || [ "${MODEL:-qwen4}" = "qwen4-29b" ]; then
     CMD+=(
       --load-mode "${LOAD_MODE:-mmap}"
       --lazy-mode "${LAZY_MODE:-on}"
       -ot "per_layer_token_embd=CPU"
     )
+    if [ -n "${PLE_FILE:-}" ] && [ -f "$PLE_FILE" ] && llama_supports "--ple"; then
+      CMD+=(--ple "$PLE_FILE")
+    fi
   else
     if llama_supports "--jinja"; then
       CMD+=(--jinja)
@@ -1209,7 +1218,7 @@ build_cmd() {
   if auth_enabled && [ -n "${INTERNAL_API_KEY:-}" ]; then
     CMD+=(--api-key "$INTERNAL_API_KEY")
   fi
-  if [ "${MODEL:-qwen4}" = "qwen4" ] && [ "$MTP" = "on" ]; then
+  if { [ "${MODEL:-qwen4}" = "qwen4" ] || [ "${MODEL:-qwen4}" = "qwen4-29b" ]; } && [ "$MTP" = "on" ]; then
     local spec_arg="${SPEC_TYPE:-draft-mtp}"
     if [[ "$spec_arg" == *ngram-cache* ]] && ! llama_supports "ngram-cache"; then
       spec_arg="draft-mtp"
@@ -1268,6 +1277,7 @@ apply_start_overrides() {
       MODEL_DIR=""
       MODEL_FILE=""
       MMPROJ_FILE=""
+      PLE_FILE=""
       ALIAS=""
       local _d _f _mem_gb
       _mem_gb=$(total_ram_gb)
@@ -1320,6 +1330,26 @@ apply_start_overrides() {
           KV_TYPE_K="q8_0"
           KV_TYPE_V="q4_0"
         fi
+      elif [ "$MODEL" = "qwen4-29b" ]; then
+        MTP="on"
+        MTP_MAX="2"
+        SPEC_TYPE="draft-mtp"
+        LAZY_MODE="on"
+        UNCENSORED="off"
+        BATCH_SIZE="1024"
+        UBATCH_SIZE="256"
+        CONTEXT="524288"
+        for _d in "${HOME}/models"/Qwen4-29B-A3B-Pruned-*; do
+          if [ -d "$_d" ]; then
+            QUANT="${_d##*/Qwen4-29B-A3B-Pruned-}"
+            MODEL_DIR="$_d"
+            MODEL_FILE="${_d}/Qwen4-29B-A3B-Pruned-${QUANT}.gguf"
+            if [ -d "${_d}/engram" ]; then
+              PLE_FILE="$(find "${_d}/engram" -maxdepth 1 -type f \( -name "*engram*.gguf*" -o -name "*.gguf*" \) | sort | head -n 1 || true)"
+            fi
+            break
+          fi
+        done
       else
         MTP="on"
         [ "${MTP_MAX:-0}" -le 0 ] && MTP_MAX="3"
@@ -1452,6 +1482,7 @@ def discover_installed_models():
     items = []
     seen = set()
     has_q4 = False
+    has_q4_29b = False
     has_ink = False
     has_bilge = False
     try:
@@ -1464,6 +1495,9 @@ def discover_installed_models():
                     q = name[len("Qwen4-35B-A3B-"):]
                     if os.path.isfile(os.path.join(full, f"Qwen4-35B-A3B-{q}-00001-of-00002.gguf")):
                         has_q4 = True
+                elif name.startswith("Qwen4-29B-A3B-Pruned-") and not has_q4_29b:
+                    if any(f.endswith(".gguf") for f in os.listdir(full)):
+                        has_q4_29b = True
                 elif name.startswith("Inkling-2-Mini-Uncensored-") and not has_ink:
                     q = name[len("Inkling-2-Mini-Uncensored-"):]
                     if os.path.isfile(os.path.join(full, f"Inkling-2-Mini-Uncensored-{q}.gguf")):
@@ -1483,6 +1517,8 @@ def discover_installed_models():
     add_item(DEFAULT_MODEL, ALIAS)
     if has_q4:
         add_item("qwen4", ALIAS if DEFAULT_MODEL == "qwen4" else "qwen4-35b-a3b")
+    if has_q4_29b:
+        add_item("qwen4-29b", ALIAS if DEFAULT_MODEL == "qwen4-29b" else "qwen4-29b-a3b-pruned")
     if has_ink:
         add_item("inkling", ALIAS if DEFAULT_MODEL == "inkling" else "inkling-2-mini-uncensored")
     if has_bilge:
@@ -1498,6 +1534,8 @@ def resolve_requested_model(req_model_name):
         return "inkling"
     if low.startswith("bilge") and "bilge" in installed:
         return "bilge"
+    if ("29b" in low or "pruned" in low or "512k" in low) and "qwen4-29b" in installed:
+        return "qwen4-29b"
     if low.startswith("qwen4") and "qwen4" in installed:
         return "qwen4"
     for k, mid in installed.items():
@@ -3316,6 +3354,8 @@ default_quant_for_model() {
   local m="$1" unc="${2:-off}" mem_gb
   mem_gb=$(total_ram_gb)
   case "$m" in
+    qwen4-29b)
+      echo "IQ1_M" ;;
     bilge)
       if [ "${mem_gb:-0}" -ge 32 ]; then echo "Q6_K"
       elif [ "${mem_gb:-0}" -ge 16 ]; then echo "$BILGE_DEFAULT_QUANT"
@@ -3465,6 +3505,9 @@ cmd_model() {
         echo "  DSpark MTP: $([ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && echo "on (${DSPARK_FILE})" || echo "off")"
         echo "  Vision:     ${MMPROJ_FILE:-off}"
         echo "  Uncensored: baked-in (refusal-direction ablation)"
+      elif [ "${MODEL:-}" = "qwen4-29b" ]; then
+        echo "  Engram:     ${PLE_FILE:-<not found — re-run qwen4 model qwen4-29b>} (--ple CPU mmap)"
+        echo "  Context:    ${CONTEXT} (designed for 512K TurboQuant+)"
       elif is_qwen4_atomic_model; then
         echo "  Uncensored: baked-in (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off})"
       else
@@ -3484,6 +3527,8 @@ cmd_model() {
       echo "                     Quants: UD-IQ2_XXS, UD-IQ3_XXS, UD-IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 off))"
       echo "  qwen4-atomic       Qwen4-35B-A3B AtomicChat (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF — baked abliterated, ~23 GB) $(hw_fit_badge 16 16 "$_lst_eff")"
       echo "                     Quants: AD-IQ2_XXS, AD-IQ2_XS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K_M, AD-Q5_K_M, AD-Q6_K, Q8_0 (default: $(default_quant_for_model qwen4 on))"
+      echo "  qwen4-29b          Qwen4-29B-A3B-Pruned (barozp/Qwen4-29B-A3B-Pruned-GGUF — 29.3B pruned + MTP, 512K ctx, 9 GB + Engram --ple) $(hw_fit_badge 16 16 "$_lst_eff")"
+      echo "                     Quants: IQ1_M (default: $(default_quant_for_model qwen4-29b); optional: --engram iq4_nl|q2_0)"
       echo "  inkling            Inkling-2-Mini-Uncensored (AtomicChat/Inkling-2-Mini-Uncensored-GGUF — 26B MoE, DSpark MTP, ~8.7 GB) $(hw_fit_badge 24 16 "$_lst_eff")"
       echo "                     Quants: AD-IQ2_M, AD-IQ2_XXS, AD-IQ2_S, AD-IQ3_XXS, AD-IQ3_S, AD-IQ4_XS, AD-Q4_K, AD-Q5_K, AD-Q6_K, Q8_0 (default: $(default_quant_for_model inkling))"
       echo "  bilge              Bilge-9B-Talimat (DenizDius/Bilge-9B-Talimat-GGUF — 9B dense Türkçe chat, ~5.5 GB; 'Built with Bilge') $(hw_fit_badge 16 8 "$_lst_eff")"
@@ -3513,7 +3558,7 @@ cmd_model() {
       echo ""
       echo "Downloaded in ${HOME}/models:"
       local found=0 d sz
-      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-* \
+      for d in "${HOME}/models"/Qwen4-35B-A3B-* "${HOME}/models"/Qwen4-29B-A3B-Pruned-* "${HOME}/models"/Inkling-2-Mini-Uncensored-* "${HOME}/models"/Bilge-9B-Talimat-* \
                "${HOME}/models"/Gemma-4-26B-A4B-it-* "${HOME}/models"/Qwen3.8-27B-* "${HOME}/models"/NemoChonk-Nano-95B-A7B-* \
                "${HOME}/models"/Qwen3.8-Flash-Next-* "${HOME}/models"/DeepSeek-V3.2-* "${HOME}/models"/GLM-5.4-Uncensored-* \
                "${HOME}/models"/GLM-5.3-* "${HOME}/models"/DeepSeek-V4.1-Flash-* "${HOME}/models"/Kimi-K3-*; do
@@ -3535,9 +3580,9 @@ cmd_model() {
       ;;
     use|switch|select)
       shift || true
-      local target_raw="${1:-}" target_quant="" want_vision=0 want_atomic=0 force_hw=0 mmproj_q=""
+      local target_raw="${1:-}" target_quant="" want_vision=0 want_atomic=0 force_hw=0 mmproj_q="" engram_q="IQ4_NL"
       if [ -z "$target_raw" ]; then
-        echo "Usage: qwen4 model [use] <model-id> [QUANT] [--vision] [--force] [--mmproj-quant BF16|F16]" >&2
+        echo "Usage: qwen4 model [use] <model-id> [QUANT] [--vision] [--force] [--engram iq4_nl|q2_0] [--mmproj-quant BF16|F16]" >&2
         exit 1
       fi
       case "$(printf '%s' "$target_raw" | tr '[:upper:]' '[:lower:]')" in
@@ -3551,6 +3596,14 @@ cmd_model() {
           --atomic) want_atomic=1 ;;
           --standard|--censored) want_atomic=0 ;;
           --force|-f) force_hw=1 ;;
+          --engram)
+            case "$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')" in
+              iq4_nl|iq4-nl|4|default|"") engram_q="IQ4_NL" ;;
+              q2_0|q2-0|q2|2|small) engram_q="Q2_0" ;;
+              *) echo "Error: --engram must be iq4_nl (11.5 GB, default) or q2_0 (5.8 GB)." >&2; exit 1 ;;
+            esac
+            shift
+            ;;
           --mmproj-quant) mmproj_q="${2:-}"; shift ;;
           -*) echo "Unknown option for 'qwen4 model use': $1" >&2; exit 1 ;;
           *) target_quant="$1" ;;
@@ -3626,7 +3679,7 @@ cmd_model() {
       fi
 
       local hf_ep=""
-      local new_dir new_file new_mmproj="" new_dspark="" new_alias new_mtp new_mtp_max new_spec="draft-mtp" new_lazy new_unc
+      local new_dir new_file new_mmproj="" new_dspark="" new_ple="" new_alias new_mtp new_mtp_max new_spec="draft-mtp" new_lazy new_unc
 
       if [ "$target_model" = "bilge" ]; then
         case "$target_quant" in
@@ -3719,6 +3772,13 @@ cmd_model() {
           echo "Supported quants: ${_c_quants}" >&2
           exit 1
         fi
+        if [ "$target_model" = "qwen4-29b" ]; then
+          if [ "$engram_q" = "Q2_0" ]; then
+            _exact_gb=$(( _exact_gb + 6 ))
+          else
+            _exact_gb=$(( _exact_gb + 12 ))
+          fi
+        fi
         check_model_hardware_guard "$_c_disp" "$target_quant" "$_c_rec" "$_c_min" "$_exact_gb" "$_c_cat" "$force_hw" "$_already_dl" || exit 1
         mkdir -p "$new_dir"
         if [ "${#_shard_files[@]}" -gt 0 ]; then
@@ -3745,6 +3805,24 @@ cmd_model() {
         new_spec="draft-mtp"
         new_lazy="off"
         new_unc="$_c_unc"
+        if [ "$target_model" = "qwen4-29b" ]; then
+          local _eng_name="Qwen4-35B-A3B-engram-${engram_q}.gguf_file"
+          local _eng_rel="engram/${_eng_name}"
+          mkdir -p "${new_dir}/engram"
+          new_ple="${new_dir}/engram/${_eng_name}"
+          if [ -z "$hf_ep" ]; then
+            hf_ep="$(select_fastest_hf_endpoint "${_c_repo}/resolve/main/${_eng_rel}")"
+          fi
+          echo "Ensuring Qwen4-29B mandatory Engram (--ple, ${engram_q}) from ${hf_ep}..."
+          if ! download_resumable "${hf_ep}/${_c_repo}/resolve/main/${_eng_rel}" "$new_ple" 0; then
+            echo "Error: Engram (--ple) download interrupted. Re-run 'qwen4 model qwen4-29b' to resume." >&2
+            exit 1
+          fi
+          new_mtp="on"
+          new_mtp_max="2"
+          new_spec="draft-mtp"
+          new_lazy="on"
+        fi
         if [ -n "$_c_dsp" ] && [ -n "$hf_ep" ]; then
           new_dspark="${new_dir}/$(basename "$_c_dsp")"
           echo "Ensuring DSpark MTP draft head ($(basename "$_c_dsp")) from ${hf_ep}..."
@@ -3815,6 +3893,7 @@ cmd_model() {
         "MODEL_FILE" "$new_file" \
         "MMPROJ_FILE" "$new_mmproj" \
         "DSPARK_FILE" "$new_dspark" \
+        "PLE_FILE" "$new_ple" \
         "ALIAS" "$new_alias" \
         "MTP" "$new_mtp" \
         "MTP_MAX" "$new_mtp_max" \
@@ -3839,6 +3918,15 @@ cmd_model() {
             set_config_kv "CONTEXT" "$CONTEXT"
             sync_pi_models_context "$CONTEXT"
           fi
+        elif [ "$target_model" = "qwen4-29b" ]; then
+          BATCH_SIZE="1024"
+          UBATCH_SIZE="256"
+          KV_TYPE_K="turbo4"
+          KV_TYPE_V="turbo3"
+          KV_TYPE="$KV_TYPE_K"
+          CONTEXT="524288"
+          set_config_kv "CONTEXT" "$CONTEXT"
+          sync_pi_models_context "$CONTEXT"
         else
           if [ "$target_model" = "inkling" ] || { [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; }; then
             BATCH_SIZE="1024"
@@ -3897,6 +3985,7 @@ cmd_model() {
       MODEL_DIR="$new_dir"
       MODEL_FILE="$new_file"
       MMPROJ_FILE="$new_mmproj"
+      PLE_FILE="$new_ple"
       ALIAS="$new_alias"
       MTP="$new_mtp"
       MTP_MAX="$new_mtp_max"
