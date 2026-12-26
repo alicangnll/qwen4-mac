@@ -168,6 +168,41 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — LLMTuning CPU paging (`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`)** | **`8,192`** | **~1.93 GB peak (0 swap)** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
+## Benchmark Prompt
+
+Copy and paste the prompts below into the Web UI or your OpenAI-compatible client to reproduce and compare real-world decode speeds across different workloads. For reliable steady-state `tok/s`, prefer prompts that generate **300–500+ tokens** (Prompts 1–3), since short 50–150 token replies are heavily skewed by first-token overhead and reasoning-to-prose transitions.
+
+### 1. Code Generation (High MTP Acceptance — Upper-Bound Real Speed)
+*Expected on Apple M4 16 GB (`Qwen4-35B-A3B-UD-IQ2_XXS`, `KV=turbo4/turbo3`, `MTP max=2`): **40–46 tok/s** (~75–90% MTP acceptance)*
+
+```text
+Write a production-quality async Token Bucket + Sliding Window rate limiter class in Python using only the standard library (asyncio, collections, time, dataclasses). Include an in-memory Redis-like TTL cache, per-key rate limits, burst support, an async context manager (`async with limiter.acquire(key):`), and at least 6 thorough unit tests using `unittest.IsolatedAsyncioTestCase`. Output only clean, well-documented, complete code.
+```
+
+### 2. Structured JSON Generation (Peak MTP Throughput)
+*Expected on Apple M4 16 GB: **44–52 tok/s** (~85–95% MTP acceptance — practical 120 GB/s bandwidth ceiling)*
+
+```text
+Generate a valid JSON array of 25 products for an e-commerce REST API. Every product must contain the exact fields: `id` (formatted as `PRD-001`), `sku`, `name`, `category`, `price_usd`, `stock`, `rating`, `tags` (array of 3 strings), `dimensions_cm` (`width`, `height`, `depth`), and `is_active`. Output only valid JSON with no extra explanation.
+```
+
+### 3. Long-Form Technical Prose (Sustained Natural Language Decode)
+*Expected on Apple M4 16 GB: **35–40 tok/s** (~55–70% MTP acceptance — steady-state prose over 600+ tokens)*
+
+```text
+Write a comprehensive technical guide explaining KV cache compression, FlashAttention, Mixture-of-Experts (MoE) routing, and Multi-Token Prediction (MTP) in modern large language models. In each section, contrast memory-bandwidth-bound decode with compute-bound prefill, explain why these techniques are critical on 16 GB unified-memory Apple Silicon devices, and walk through long-context (128K+) bottlenecks with concrete numbers. Make it at least 800 words.
+```
+
+### 4. Compact Reasoning + Hardware Math (Balanced Thinking & Summary)
+*Expected on Apple M4 16 GB: **37–42 tok/s** (balanced reasoning + structured summary)*
+
+```text
+When running a 35B-parameter (3B active) MoE model with a 163K context window on a 16 GB Apple M4 Mac mini:
+1) Why is token generation speed governed by memory bandwidth (120 GB/s) rather than GPU TFLOPS?
+2) Why does MTP speculative decoding yield +45% speedup on code generation but only +15% on free-form chat?
+Answer both questions step by step using explicit formulas and numbers.
+```
+
 ## Censored & Uncensored Mode (`Heretic-v3` LoRA — Single Model, 5 ms Live Toggle)
 
 On the default `qwen4` (Unsloth `UD-IQ2_XXS`) model, you get **both standard censored and uncensored modes on a single 23.4 GB download** using [`OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF`](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF)'s **190 MB OT-Ridge LoRA**:

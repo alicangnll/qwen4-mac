@@ -157,6 +157,41 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | **Apple M4 (16 GB) — LLMTuning CPU 换页（`-ngl 0`, `--turbo-async`, `KV=turbo4/turbo3`）** | **`8,192`** | **~1.93 GB 峰值（0 swap）** | **`25.6 tok/s`** | **`16.2 tok/s`** |
 | **工作站（RTX A4500 16 GB + 64 GB RAM）— Ultra（`--lazy-mode off`, `MTP max=4`）** | **`262,144` / `131,072`** | **Engram 常驻内存** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
+## Benchmark Prompt
+
+可直接复制以下 4 条英文提示词到 Web UI 或 OpenAI 兼容客户端，在不同负载下复现并对比真实生成速度。为获得准确的稳态 `tok/s`，建议优先观察输出 **300–500+ token** 的提示词（Prompt 1–3），避免短回复受首字延迟和思考段落切换的波动影响。
+
+### 1. Code Generation（高 MTP 接受率 — 真实上限速度）
+*Apple M4 16 GB 预期（`Qwen4-35B-A3B-UD-IQ2_XXS`, `KV=turbo4/turbo3`, `MTP max=2`）：**40–46 tok/s**（~75–90% MTP 接受率）*
+
+```text
+Write a production-quality async Token Bucket + Sliding Window rate limiter class in Python using only the standard library (asyncio, collections, time, dataclasses). Include an in-memory Redis-like TTL cache, per-key rate limits, burst support, an async context manager (`async with limiter.acquire(key):`), and at least 6 thorough unit tests using `unittest.IsolatedAsyncioTestCase`. Output only clean, well-documented, complete code.
+```
+
+### 2. Structured JSON Generation（MTP 峰值吞吐）
+*Apple M4 16 GB 预期：**44–52 tok/s**（~85–95% MTP 接受率 — 接近 120 GB/s 内存带宽实用上限）*
+
+```text
+Generate a valid JSON array of 25 products for an e-commerce REST API. Every product must contain the exact fields: `id` (formatted as `PRD-001`), `sku`, `name`, `category`, `price_usd`, `stock`, `rating`, `tags` (array of 3 strings), `dimensions_cm` (`width`, `height`, `depth`), and `is_active`. Output only valid JSON with no extra explanation.
+```
+
+### 3. Long-Form Technical Prose（长文本稳态解码）
+*Apple M4 16 GB 预期：**35–40 tok/s**（~55–70% MTP 接受率 — 600+ token 稳态自然语言速度）*
+
+```text
+Write a comprehensive technical guide explaining KV cache compression, FlashAttention, Mixture-of-Experts (MoE) routing, and Multi-Token Prediction (MTP) in modern large language models. In each section, contrast memory-bandwidth-bound decode with compute-bound prefill, explain why these techniques are critical on 16 GB unified-memory Apple Silicon devices, and walk through long-context (128K+) bottlenecks with concrete numbers. Make it at least 800 words.
+```
+
+### 4. Compact Reasoning + Hardware Math（推理与结构化总结均衡）
+*Apple M4 16 GB 预期：**37–42 tok/s**（思考与总结均衡场景）*
+
+```text
+When running a 35B-parameter (3B active) MoE model with a 163K context window on a 16 GB Apple M4 Mac mini:
+1) Why is token generation speed governed by memory bandwidth (120 GB/s) rather than GPU TFLOPS?
+2) Why does MTP speculative decoding yield +45% speedup on code generation but only +15% on free-form chat?
+Answer both questions step by step using explicit formulas and numbers.
+```
+
 ## TurboQuant+ 引擎、KV 压缩与 LLMTuning（默认预编译包）
 
 默认配置（`ENGINE=turboquant`）会自动从 [`alicangnll/turboquant_plus`](https://github.com/alicangnll/turboquant_plus/releases) 下载匹配操作系统与 GPU 的预编译 `llama-server`（`macos-arm64` Metal、`linux-x64` CUDA / Vulkan / CPU、`linux-arm64` 及 `windows-x64` NVIDIA 独立打包 CUDA 12.8 / CPU 回退，可通过 `TURBOQUANT_BACKEND=cuda|vulkan|cpu` 覆盖；基于 `llama.cpp` `b13494` + Walsh-Hadamard `turbo4`/`turbo3`/`turbo2` KV 缓存 + 可选 3 阶段 **LLMTuning** 权重虚拟化）至 `~/.local/lib/turboquant/`：
