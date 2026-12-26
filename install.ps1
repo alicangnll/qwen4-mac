@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   One-line Windows installer for Qwen4-35B-A3B & Inkling-2-Mini-Uncensored (llama.cpp)
@@ -947,6 +947,7 @@ $cfgLines = @(
   "BATCH_SIZE=`"$BatchSize`"",
   "UBATCH_SIZE=`"$UbatchSize`"",
   "CACHE_REUSE=`"256`"",
+  "CTX_CHECKPOINTS=`"$(if ($env:CTX_CHECKPOINTS) { $env:CTX_CHECKPOINTS } elseif ($MemGb -gt 0 -and $MemGb -lt 24) { '2' } else { '' })`"",
   "EXTRA_ARGS=`"$(if ($env:EXTRA_ARGS) { $env:EXTRA_ARGS } elseif ($GpuBackend -eq 'cuda' -and $VramGb -lt 12 -and $ModelId -eq 'qwen4') { '--n-cpu-moe 56' })`"",
   "REASONING_PRESERVE=`"off`"",
   "UNCENSORED=`"$Uncensored`"",

@@ -4,7 +4,7 @@ set -euo pipefail
 # qwen4 — Lightweight launcher & manager for local Qwen4-35B-A3B & Inkling-2-Mini-Uncensored via llama.cpp (macOS & Linux)
 # Fork: https://github.com/alicangnll/qwen4-mac (upstream: https://github.com/Lihaila/qwen4-mac)
 
-QWEN4_VERSION="1.2.8"
+QWEN4_VERSION="1.2.9"
 
 resolve_self_path() {
   local src="${BASH_SOURCE[0]}"
@@ -84,6 +84,7 @@ KV_TYPE_V="${KV_TYPE_V:-}"
 BATCH_SIZE="${BATCH_SIZE:-}"
 UBATCH_SIZE="${UBATCH_SIZE:-}"
 CACHE_REUSE="${CACHE_REUSE:-256}"
+CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-}"
 LOAD_MODE="${LOAD_MODE:-mmap}"
 LAZY_MODE="${LAZY_MODE:-on}"
 SLOT_SAVE_PATH="${SLOT_SAVE_PATH:-}"
@@ -858,7 +859,21 @@ check_16gb_metal_guard() {
   fi
 
   if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -lt 24 ]; then
+    # 16 GB zero-swap guard: cap recurrent context checkpoints (68 MiB each on Qwen4; default 32 = 2.18 GiB swap)
+    # and keep compute/logits buffers compact (-b 1024 -ub 256 saves ~231 MiB wired RAM at long ctx).
+    if [ -z "${CTX_CHECKPOINTS:-}" ]; then
+      CTX_CHECKPOINTS="2"
+    fi
+    if [ "${CONTEXT:-81920}" -ge 131072 ] 2>/dev/null; then
+      if [ -z "${BATCH_SIZE:-}" ] || [ "${BATCH_SIZE:-0}" -gt 1024 ] 2>/dev/null; then BATCH_SIZE="1024"; fi
+      if [ -z "${UBATCH_SIZE:-}" ] || [ "${UBATCH_SIZE:-0}" -gt 256 ] 2>/dev/null; then UBATCH_SIZE="256"; fi
+    fi
     if [ "$is_mac" -eq 1 ]; then
+      # On 16 GB Macs, release Metal wired residency after 45s idle (instead of 180s)
+      # so macOS reclaims ~12+ GiB quickly between turns without unloading the server.
+      if [ -z "${GGML_METAL_RESIDENCY_KEEP_ALIVE_S:-}" ]; then
+        export GGML_METAL_RESIDENCY_KEEP_ALIVE_S=45
+      fi
       if [ "${NGL:-0}" -gt 35 ] && [ "${wired_mb:-0}" -lt 13500 ]; then
         echo "Warning: 16 GB Mac detected with -ngl ${NGL}, but iogpu.wired_limit_mb=${wired_mb} (<13500 MB)." >&2
         echo "         Clamping to -ngl 35 and -c 16384 to avoid Metal OOM." >&2
@@ -1018,6 +1033,9 @@ build_cmd() {
   if [ "${CACHE_REUSE:-0}" -gt 0 ] 2>/dev/null && llama_supports "--cache-reuse"; then
     CMD+=(--cache-reuse "$CACHE_REUSE")
   fi
+  if [ -n "${CTX_CHECKPOINTS:-}" ] && llama_supports "--ctx-checkpoints"; then
+    CMD+=(--ctx-checkpoints "$CTX_CHECKPOINTS")
+  fi
   if [ -n "${SLOT_SAVE_PATH:-}" ] && llama_supports "--slot-save-path"; then
     mkdir -p "$SLOT_SAVE_PATH"
     CMD+=(--slot-save-path "$SLOT_SAVE_PATH")
@@ -1035,6 +1053,10 @@ build_cmd() {
       spec_arg="draft-mtp"
     fi
     CMD+=(--spec-type "$spec_arg" --spec-draft-n-max "$MTP_MAX")
+    # Match MTP draft KV type to target KV (saves ~284 MiB wired GPU RAM vs default F16 at 160K ctx)
+    if llama_supports "--cache-type-k-draft"; then
+      CMD+=(-ctkd "$_kvk" -ctvd "$_kvv")
+    fi
   elif is_inkling_model && [ "${MTP:-on}" != "off" ] && [ -n "${DSPARK_FILE:-}" ] && [ -f "$DSPARK_FILE" ] && llama_supports "draft-dspark"; then
     local dspark_n="${MTP_MAX:-3}"
     [ "${dspark_n:-0}" -le 0 ] 2>/dev/null && dspark_n=3
@@ -3445,7 +3467,7 @@ cmd_model() {
             sync_pi_models_context "$CONTEXT"
           fi
         else
-          if [ "$target_model" = "inkling" ]; then
+          if [ "$target_model" = "inkling" ] || { [ "${_sw_mem_gb:-0}" -gt 0 ] && [ "${_sw_mem_gb:-0}" -lt 24 ]; }; then
             BATCH_SIZE="1024"
             UBATCH_SIZE="256"
           else
@@ -4247,8 +4269,9 @@ cmd_engine() {
               echo "TurboQuant+ context & KV configured (Bilge-9B dense): -c ${CONTEXT}, KV=f16/turbo4, batch=${BATCH_SIZE}/${UBATCH_SIZE}, cache-reuse=${CACHE_REUSE:-256}"
             fi
           elif [ "${CONTEXT:-81920}" -le 81920 ] || [[ "${KV_TYPE_K:-$KV_TYPE}" != turbo* ]] || { [ "$_tq_ctx" -eq 163840 ] && [ "${CONTEXT:-0}" -gt 163840 ]; }; then
-            local _tq_b="2048" _tq_ub="512"
-            if is_single_file_baked_model; then _tq_b="1024"; _tq_ub="256"; fi
+            local _tq_b="2048" _tq_ub="512" _tq_mem
+            _tq_mem=$(total_ram_gb)
+            if is_single_file_baked_model || { [ "${_tq_mem:-0}" -gt 0 ] && [ "${_tq_mem:-0}" -lt 24 ]; }; then _tq_b="1024"; _tq_ub="256"; fi
             set_config_kvs \
               "CONTEXT" "$_tq_ctx" \
               "KV_TYPE" "turbo4" \
@@ -4499,7 +4522,7 @@ apply_profile() {
       fi
       KV_TYPE="$KV_TYPE_K"
       NGL=99; MTP=on; MTP_MAX=2; SPEC_TYPE="draft-mtp"
-      BATCH_SIZE=2048; UBATCH_SIZE=512
+      BATCH_SIZE=1024; UBATCH_SIZE=256; CTX_CHECKPOINTS=2
       LAZY_MODE=on; SLOT_SAVE_PATH=""; CACHE_RAM=0; CACHE_REUSE=256
       WIRED_TARGET=14336 ;;
     1m)
@@ -4586,6 +4609,7 @@ apply_profile() {
     "SLOT_SAVE_PATH" "$SLOT_SAVE_PATH" \
     "CACHE_RAM" "$CACHE_RAM" \
     "CACHE_REUSE" "$CACHE_REUSE" \
+    "CTX_CHECKPOINTS" "${CTX_CHECKPOINTS:-}" \
     "WIRED_TARGET" "$WIRED_TARGET"
   if [ -n "$profile_idle_timeout" ]; then
     IDLE_TIMEOUT="$profile_idle_timeout"
@@ -4630,7 +4654,7 @@ check_profile() {
   if ! is_single_file_baked_model && ! is_bilge_model; then
     echo "  Engram:      --load-mode ${LOAD_MODE} --lazy-mode ${LAZY_MODE} ($([ "$LAZY_MODE" = "off" ] && echo "RAM-resident" || echo "SSD stream"))"
   fi
-  echo "  Slot cache:  ${SLOT_SAVE_PATH:-off} | --cache-reuse ${CACHE_REUSE}"
+  echo "  Slot cache:  ${SLOT_SAVE_PATH:-off} | --cache-reuse ${CACHE_REUSE} | --ctx-checkpoints ${CTX_CHECKPOINTS:-auto}"
   echo "  Web UI:      ${WEBUI}"
   echo "  Idle unload: ${IDLE_UNLOAD} (timeout=${IDLE_TIMEOUT}s)"
   echo "  Keepalive:   ${KEEPALIVE_INTERVAL}s (Cloudflare anti-524)"
@@ -4993,7 +5017,7 @@ PY
         echo "GPU:         ${gpu_desc} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}) | KV ${KV_TYPE_K}/${KV_TYPE_V} | lazy=${LAZY_MODE}"
       fi
     fi
-    echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --cache-reuse ${CACHE_REUSE} | batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default} | slot-save=${SLOT_SAVE_PATH:-off} | threads=${THREADS}"
+    echo "Thermal:     --poll ${POLL_LEVEL} | --cache-ram ${CACHE_RAM} | --cache-reuse ${CACHE_REUSE} | ctxcp=${CTX_CHECKPOINTS:-auto} | batch=${BATCH_SIZE:-default}/${UBATCH_SIZE:-default} | slot-save=${SLOT_SAVE_PATH:-off} | threads=${THREADS}"
     echo "Free RAM:    $(free_ram_mb) MB"
     if is_bilge_model; then
       echo "Uncensored:  N/A (Bilge-9B-Talimat dense Turkish chat)"

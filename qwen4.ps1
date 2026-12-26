@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.8"
+$Qwen4Version = "1.2.9"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
@@ -56,7 +56,7 @@ function Load-Config {
     ENGINE = "turboquant"; LLAMA_SERVER_BIN = ""; LLMTUNING = "off"
     LLAMA_BIN = ""; HOST = "0.0.0.0"; PORT = "8080"; CONTEXT = "81920"; NGL = "99"; SLOTS = "1"
     MTP = "on"; MTP_MAX = "3"; LAZY_MODE = "on"; KV_TYPE = "q8_0"; KV_TYPE_K = ""; KV_TYPE_V = ""
-    BATCH_SIZE = ""; UBATCH_SIZE = ""; CACHE_REUSE = "256"; REASONING_PRESERVE = "off"; UNCENSORED = "off"; REPAIR_LORA = "off"
+    BATCH_SIZE = ""; UBATCH_SIZE = ""; CACHE_REUSE = "256"; CTX_CHECKPOINTS = ""; REASONING_PRESERVE = "off"; UNCENSORED = "off"; REPAIR_LORA = "off"
     AUTH_USER = ""; AUTH_PASS = ""; ALIAS = ""; EXTRA_ARGS = ""; TUNNEL = "off"
     TUNNEL_MODE = "quick"; TUNNEL_TOKEN = ""; TUNNEL_HOSTNAME = ""
   }
@@ -233,18 +233,25 @@ function Build-LlamaArgs($cfg) {
     "--port", $cfg.PORT,
     "--no-warmup"
   )
+  $helpTxt = (Get-LlamaHelpText (Get-LlamaBin $cfg)) -join "`n"
   if ($cfg.LLMTUNING -ne "on") {
-    $helpTxt = (Get-LlamaHelpText (Get-LlamaBin $cfg)) -join "`n"
     if ($helpTxt -match "--no-turbo-async") { $argsList += "--no-turbo-async" }
   }
+  $ramGbArgs = Get-TotalRamGb
+  $ctxCp = $cfg.CTX_CHECKPOINTS
+  if (-not $ctxCp -and $ramGbArgs -gt 0 -and $ramGbArgs -lt 24) { $ctxCp = "2" }
   if ($cfg.BATCH_SIZE)  { $argsList += @("-b", $cfg.BATCH_SIZE) }
   if ($cfg.UBATCH_SIZE) { $argsList += @("-ub", $cfg.UBATCH_SIZE) }
   if ($cfg.CACHE_REUSE -and [int]$cfg.CACHE_REUSE -gt 0) { $argsList += @("--cache-reuse", $cfg.CACHE_REUSE) }
+  if ($ctxCp -and $helpTxt -match "--ctx-checkpoints") { $argsList += @("--ctx-checkpoints", $ctxCp) }
   if ($cfg.AUTH_USER -and $cfg.AUTH_PASS) {
     $argsList += @("--api-key", "$($cfg.AUTH_USER):$($cfg.AUTH_PASS)")
   }
   if (-not $isBaked -and -not $isBilge -and $cfg.MTP -eq "on") {
     $argsList += @("--spec-type", "draft-mtp", "--spec-draft-n-max", $cfg.MTP_MAX)
+    if ($helpTxt -match "--cache-type-k-draft") {
+      $argsList += @("-ctkd", $cfg.KV_TYPE_K, "-ctvd", $cfg.KV_TYPE_V)
+    }
   } elseif ($isBaked -and $cfg.MTP -ne "off" -and $cfg.DSPARK_FILE -and (Test-Path $cfg.DSPARK_FILE)) {
     $dn = if ($cfg.MTP_MAX -and [int]$cfg.MTP_MAX -gt 0) { $cfg.MTP_MAX } else { "3" }
     $argsList += @("--spec-type", "draft-dspark", "-md", $cfg.DSPARK_FILE, "-ngld", $cfg.NGL, "--spec-draft-n-max", $dn)
@@ -687,7 +694,7 @@ function Cmd-Profile($subArgs) {
           if ($cfg.MODEL -eq "inkling") { $ctx = "196608" }
           else { $ctx = "131072" }
         }
-        $ngl="99"; $mtp="on"; $mmax="2"; $bs=$(if ($isBaked) { "1024" } else { "2048" }); $ubs=$(if ($isBaked) { "256" } else { "512" }); $lazy="on"
+        $ngl="99"; $mtp="on"; $mmax="2"; $bs="1024"; $ubs="256"; $lazy="on"
       }
     }
     "1m" {
@@ -1161,8 +1168,9 @@ function Cmd-Engine($subArgs) {
               Write-Host "TurboQuant+ context & KV configured (Bilge-9B dense): -c $tqCtx, KV=f16/turbo4, batch=1024/256, cache-reuse=256"
             }
           } elseif ($curCtx -le 81920 -or ($cfg.KV_TYPE_K -notlike "turbo*") -or ($tqCtx -eq 163840 -and $curCtx -gt 163840)) {
-            $tqB = if ($isBaked) { "1024" } else { "2048" }
-            $tqUb = if ($isBaked) { "256" } else { "512" }
+            $tqRam = Get-TotalRamGb
+            $tqB = if ($isBaked -or ($tqRam -gt 0 -and $tqRam -lt 24)) { "1024" } else { "2048" }
+            $tqUb = if ($isBaked -or ($tqRam -gt 0 -and $tqRam -lt 24)) { "256" } else { "512" }
             Set-ConfigKvs ([ordered]@{
               CONTEXT = [string]$tqCtx; KV_TYPE = "turbo4"; KV_TYPE_K = "turbo4"; KV_TYPE_V = "turbo3"
               BATCH_SIZE = $tqB; UBATCH_SIZE = $tqUb; CACHE_REUSE = "256"
