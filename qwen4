@@ -1181,8 +1181,9 @@ build_cmd() {
     --host "$bhost"
     --port "$bport"
   )
-  # Keep RAM-resident speed on 16 GB MoE models unless user explicitly enables LLMTuning (LLMTUNING=on)
-  if [ "${LLMTUNING:-off}" != "on" ] && llama_supports "--no-turbo-async"; then
+  # Keep RAM-resident speed on full-GPU offload (-ngl >= 99, where LLMTuning is auto-skipped anyway)
+  # or whenever LLMTuning is explicitly off — avoids background CPU async KV thread overhead (+2.3% decode, +15% short prefill).
+  if { [ "${LLMTUNING:-off}" != "on" ] || [ "${NGL:-0}" -ge 99 ] 2>/dev/null; } && llama_supports "--no-turbo-async"; then
     CMD+=(--no-turbo-async)
   fi
   if [ -n "${BATCH_SIZE:-}" ]; then

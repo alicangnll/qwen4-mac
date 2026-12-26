@@ -429,7 +429,9 @@ function Build-LlamaArgs($cfg) {
     "--no-warmup"
   )
   $helpTxt = (Get-LlamaHelpText (Get-LlamaBin $cfg)) -join "`n"
-  if ($cfg.LLMTUNING -ne "on") {
+  $nglInt = 0
+  [void][int]::TryParse("$($cfg.NGL)", [ref]$nglInt)
+  if ($cfg.LLMTUNING -ne "on" -or $nglInt -ge 99) {
     if ($helpTxt -match "--no-turbo-async") { $argsList += "--no-turbo-async" }
   }
   $ramGbArgs = Get-TotalRamGb
