@@ -6053,11 +6053,13 @@ cmd_doctor() {
   free_gb="$(df -Pk "$model_dir_check" 2>/dev/null | awk 'NR==2 {printf "%.0f", $4/1048576}' || echo 0)"
 
   local engine_bin=""
-  engine_bin="$(resolve_llama_server 2>/dev/null || true)"
+  if resolve_llama_bin 2>/dev/null; then
+    engine_bin="${ENGINE:-turboquant} (${LLAMA_BIN_CMD})"
+  fi
   local rec_ctx
   rec_ctx="$(recommended_turbo_ctx 2>/dev/null || echo 163840)"
 
-  python3 - "$os_name" "$cpu_brand" "$p_cores" "$e_cores" "$n_cpu" "$mem_gb" "$wired_mb" "$swap_used" "$free_gb" "${engine_bin:-}" "${rec_ctx}" "${MODEL_KEY:-qwen4}" "${QUANT:-UD-IQ2_XXS}" "${CONTEXT:-163840}" "${KV_CACHE_K:-turbo4}" "${KV_CACHE_V:-turbo3}" "$json_out" <<'PYEOF'
+  python3 - "$os_name" "$cpu_brand" "$p_cores" "$e_cores" "$n_cpu" "$mem_gb" "$wired_mb" "$swap_used" "$free_gb" "${engine_bin:-}" "${rec_ctx}" "${MODEL_KEY:-qwen4}" "${QUANT:-UD-IQ2_XXS}" "${CONTEXT:-163840}" "${KV_TYPE_K:-turbo4}" "${KV_TYPE_V:-turbo3}" "$json_out" <<'PYEOF'
 import json, re, sys
 
 (os_name, cpu_brand, p_cores, e_cores, n_cpu, mem_gb, wired_mb,
