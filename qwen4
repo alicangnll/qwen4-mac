@@ -5750,6 +5750,7 @@ Usage:
   qwen4 llmtuning [status|on|off]   # Show or toggle TurboQuant+ LLMTuning 3-stage weight paging
   qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
   qwen4 connect [status|pi|claude-code|opencode|codex] [--url <base_url>]   # Connect coding agents to your local server
+  qwen4 doctor [--json]             # Hardware scan, bandwidth estimate, best quant/context & health checks
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -6023,6 +6024,192 @@ EOF
   esac
 }
 
+cmd_doctor() {
+  local json_out=0
+  [ "${1:-}" = "--json" ] && json_out=1
+
+  local os_name cpu_brand p_cores e_cores n_cpu mem_bytes mem_gb wired_mb swap_used free_gb
+  os_name="$(uname -s 2>/dev/null || echo unknown)"
+  if [ "$os_name" = "Darwin" ]; then
+    cpu_brand="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Apple Silicon')"
+    p_cores="$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 0)"
+    e_cores="$(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null || echo 0)"
+    n_cpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 0)"
+    mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+    wired_mb="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+    swap_used="$(sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([^ ]*\).*/\1/p' || echo '0M')"
+  else
+    cpu_brand="$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | xargs || echo 'Linux CPU')"
+    n_cpu="$(nproc 2>/dev/null || echo 0)"
+    p_cores="$n_cpu"
+    e_cores="0"
+    mem_bytes="$(awk '/MemTotal:/ {print $2 * 1024}' /proc/meminfo 2>/dev/null || echo 0)"
+    wired_mb="0"
+    swap_used="$(awk '/SwapTotal:/ {t=$2} /SwapFree:/ {f=$2} END {printf "%.0fM", (t-f)/1024}' /proc/meminfo 2>/dev/null || echo '0M')"
+  fi
+  mem_gb="$(( mem_bytes / 1073741824 ))"
+  local model_dir_check="${MODEL_DIR:-$HOME/models}"
+  [ -d "$model_dir_check" ] || model_dir_check="$HOME"
+  free_gb="$(df -Pk "$model_dir_check" 2>/dev/null | awk 'NR==2 {printf "%.0f", $4/1048576}' || echo 0)"
+
+  local engine_bin=""
+  engine_bin="$(resolve_llama_server 2>/dev/null || true)"
+  local rec_ctx
+  rec_ctx="$(recommended_turbo_ctx 2>/dev/null || echo 163840)"
+
+  python3 - "$os_name" "$cpu_brand" "$p_cores" "$e_cores" "$n_cpu" "$mem_gb" "$wired_mb" "$swap_used" "$free_gb" "${engine_bin:-}" "${rec_ctx}" "${MODEL_KEY:-qwen4}" "${QUANT:-UD-IQ2_XXS}" "${CONTEXT:-163840}" "${KV_CACHE_K:-turbo4}" "${KV_CACHE_V:-turbo3}" "$json_out" <<'PYEOF'
+import json, re, sys
+
+(os_name, cpu_brand, p_cores, e_cores, n_cpu, mem_gb, wired_mb,
+ swap_used, free_gb, engine_bin, rec_ctx, cur_model, cur_quant,
+ cur_ctx, cur_kvk, cur_kvv, json_out) = sys.argv[1:18]
+
+mem_gb = int(mem_gb or 0)
+wired_mb = int(wired_mb or 0)
+free_gb = int(free_gb or 0)
+rec_ctx = int(rec_ctx or 163840)
+cur_ctx = int(cur_ctx or 163840)
+json_out = (json_out == "1")
+
+# Calibrated Apple Silicon memory bandwidth table (GB/s)
+def estimate_bw(brand: str) -> tuple[int, str]:
+    b = brand.lower()
+    table = [
+        (r"m[123]\s+ultra", 800, "Apple Ultra"),
+        (r"m4\s+ultra",     819, "Apple M4 Ultra"),
+        (r"m5\s+max",       614, "Apple M5 Max"),
+        (r"m4\s+max",       546, "Apple M4 Max"),
+        (r"m3\s+max",       400, "Apple M3 Max"),
+        (r"m[12]\s+max",    400, "Apple M1/M2 Max"),
+        (r"m5\s+pro",       307, "Apple M5 Pro"),
+        (r"m4\s+pro",       273, "Apple M4 Pro"),
+        (r"m[12]\s+pro",    200, "Apple M1/M2 Pro"),
+        (r"m3\s+pro",       150, "Apple M3 Pro"),
+        (r"m5\b",           153, "Apple M5"),
+        (r"m4\b",           120, "Apple M4"),
+        (r"m[23]\b",        100, "Apple M2/M3"),
+        (r"m1\b",            68, "Apple M1"),
+    ]
+    for pat, bw, label in table:
+        if re.search(pat, b):
+            return bw, label
+    return 80, brand.strip() or "Unknown"
+
+bw_gbs, chip_tier = estimate_bw(cpu_brand)
+
+# Anchored to measured M4 16GB (120 GB/s) TurboQuant+ Metal + State-Only + AutoDV MTP:
+# Qwen4-35B-A3B UD-IQ2_XXS -> ~42.5-52.5 t/s (code/JSON 49-55 t/s, TR ~38.4 t/s)
+BASE_BW = 120.0
+BASE_QWEN4_IQ2_TPS = 46.0
+
+QUANTS = [
+    # (quant, disk_gb, active_ram_gb, min_ram_gb, tight_ram_gb, bpw_factor, note)
+    ("UD-IQ2_XXS", 23.4, 12.2, 16, 16, 1.00, "Best for 16 GB (0 swap @ 160K turbo4/3)"),
+    ("UD-IQ3_XXS", 27.5, 16.5, 24, 20, 1.20, "Higher quality for 24 GB Macs"),
+    ("Q4_K_M",     32.9, 22.0, 32, 24, 1.48, "Standard 4-bit for 32-36 GB Macs (tight on 24 GB)"),
+    ("UD-Q5_K_M",  42.4, 31.5, 48, 36, 1.78, "High 5-bit for 48-64 GB Macs"),
+    ("Q8_0",       49.0, 39.0, 64, 48, 2.25, "Near-lossless 8-bit for 64+ GB Macs"),
+]
+
+recs = []
+best_quant = "UD-IQ2_XXS"
+for q, disk_gb, rss_gb, min_ram, tight_ram, bpw_f, note in QUANTS:
+    if mem_gb >= min_ram:
+        status = "recommended"
+        best_quant = q
+    elif mem_gb >= tight_ram:
+        status = "tight"
+    else:
+        status = "too_large"
+    est_tps = round(BASE_QWEN4_IQ2_TPS * (bw_gbs / BASE_BW) / bpw_f, 1)
+    recs.append({
+        "quant": q,
+        "disk_gb": disk_gb,
+        "active_ram_gb": rss_gb,
+        "min_ram_gb": min_ram,
+        "status": status,
+        "est_tok_s": est_tps,
+        "note": note,
+    })
+
+for r in recs:
+    r["best"] = (r["quant"] == best_quant)
+
+warnings = []
+if os_name == "Darwin":
+    target_wired = int(mem_gb * 1024 * 0.85) if mem_gb >= 16 else 0
+    if mem_gb >= 16 and (wired_mb == 0 or wired_mb < int(target_wired * 0.9)):
+        warnings.append(f"Metal wired limit is {wired_mb} MB (recommended: ~{target_wired} MB). Run: qwen4 boost")
+if free_gb < 30:
+    warnings.append(f"Low free disk space ({free_gb} GB). Qwen4 UD-IQ2_XXS needs ~24 GB.")
+if cur_kvk == "f16" or cur_kvv == "f16":
+    warnings.append("KV cache is F16; switching to 'qwen4 kv turbo4/turbo3' saves ~4x KV RAM.")
+if mem_gb <= 16:
+    warnings.append("16 GB unified memory: keep --vision opt-in (adds ~0.9 GB RAM) and use turbo4/turbo3 KV for 0 swap.")
+
+best_cmd = f"qwen4 model use qwen4 {best_quant}"
+result = {
+    "hardware": {
+        "os": os_name,
+        "cpu": cpu_brand,
+        "tier": chip_tier,
+        "p_cores": int(p_cores or 0),
+        "e_cores": int(e_cores or 0),
+        "threads": int(n_cpu or 0),
+        "ram_gb": mem_gb,
+        "est_bandwidth_gbs": bw_gbs,
+        "wired_limit_mb": wired_mb,
+        "swap_used": swap_used,
+        "free_disk_gb": free_gb,
+    },
+    "active": {
+        "model": cur_model,
+        "quant": cur_quant,
+        "context": cur_ctx,
+        "kv": f"{cur_kvk}/{cur_kvv}",
+        "engine": engine_bin or "not found",
+    },
+    "recommended": {
+        "quant": best_quant,
+        "context": rec_ctx,
+        "kv": "turbo4/turbo3",
+        "command": best_cmd,
+    },
+    "qwen4_tiers": recs,
+    "warnings": warnings,
+}
+
+if json_out:
+    print(json.dumps(result, indent=2))
+    sys.exit(0)
+
+print("qwen4-mac Hardware Doctor & Auto-Tuner")
+print("======================================")
+print(f"  Chip:        {cpu_brand} ({p_cores}P + {e_cores}E cores)")
+print(f"  Memory:      {mem_gb} GB unified (~{bw_gbs} GB/s est. bandwidth)")
+if os_name == "Darwin":
+    print(f"  Metal Wired: {wired_mb} MB | Swap used: {swap_used}")
+print(f"  Disk Free:   {free_gb} GB")
+print(f"  Engine:      {engine_bin or 'not installed'}")
+print(f"  Active:      {cur_model} ({cur_quant}) | ctx={cur_ctx} | KV={cur_kvk}/{cur_kvv}")
+print()
+print("Qwen4-35B-A3B Quant Tiers (calibrated to TurboQuant+ Metal + MTP):")
+print(f"  {'Quant':<12} {'Disk':>6} {'MinRAM':>7} {'Est.Speed':>11}  {'Fit':<11} Note")
+for r in recs:
+    mark = "*" if r["best"] else " "
+    fit_s = "BEST FIT" if r["best"] else ("fits" if r["status"] == "recommended" else r["status"])
+    print(f"{mark} {r['quant']:<12} {r['disk_gb']:>5.1f}G {r['min_ram_gb']:>5d}GB {r['est_tok_s']:>8.1f} t/s  {fit_s:<11} {r['note']}")
+print()
+print(f"Recommended Setup: {best_cmd}  (safe ctx={rec_ctx}, KV=turbo4/turbo3)")
+if warnings:
+    print("\nHealth Checks / Tips:")
+    for w in warnings:
+        print(f"  [!] {w}")
+else:
+    print("\nHealth Checks: All optimal.")
+PYEOF
+}
+
 case "${1:-help}" in
   _backend-exec) shift; cmd_backend_exec "$@" ;;
   _gateway-run) shift; cmd_gateway_run "$@" ;;
@@ -6045,6 +6232,7 @@ case "${1:-help}" in
   llmtuning) shift; cmd_llmtuning "${1:-status}" ;;
   profile) shift; apply_profile "${1:-status}" ;;
   connect) shift; cmd_connect "$@" ;;
+  doctor|recommend|tune) shift; cmd_doctor "$@" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   bench) cmd_bench ;;
