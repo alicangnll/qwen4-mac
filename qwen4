@@ -5888,8 +5888,10 @@ cmd_connect() {
   base_url="${base_url%/v1}"
   local v1_url="${base_url}/v1"
   local api_key="not-needed"
-  if [ "${AUTH:-off}" = "on" ] && [ -n "${AUTH_PASS:-}" ]; then
-    api_key="${AUTH_USER:-admin}:${AUTH_PASS}"
+  local auth_state="off"
+  if auth_enabled; then
+    auth_state="on (user=${AUTH_USER})"
+    api_key="${AUTH_USER}:${AUTH_PASS}"
   fi
   local model_id="${ALIAS:-qwen4-35b-a3b}"
   local ctx_win="${CONTEXT:-163840}"
@@ -5902,7 +5904,7 @@ cmd_connect() {
       echo "  Endpoint (OpenAI):    ${v1_url}"
       echo "  Endpoint (Anthropic): ${base_url}"
       echo "  Model ID:             ${model_id} (context=${ctx_win}, vision=${has_vision})"
-      echo "  Auth:                 ${AUTH:-off} (user=${AUTH_USER:-admin})"
+      echo "  Auth:                 ${auth_state}"
       echo ""
       echo "Detected agent configs:"
       [ -f "${HOME}/.pi/agent/models.json" ] && echo "  [ok] Pi (~/.pi/agent/models.json)" || echo "  [--] Pi (run: qwen4 connect pi)"
