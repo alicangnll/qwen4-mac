@@ -1152,6 +1152,12 @@ build_cmd() {
     if [ -n "${PLE_FILE:-}" ] && [ -f "$PLE_FILE" ] && llama_supports "--ple"; then
       CMD+=(--ple "$PLE_FILE")
     fi
+    if [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ] && llama_supports "--mmproj"; then
+      CMD+=(--mmproj "$MMPROJ_FILE")
+      if llama_supports "--image-max-tokens"; then
+        CMD+=(--image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
+      fi
+    fi
   else
     if llama_supports "--jinja"; then
       CMD+=(--jinja)
