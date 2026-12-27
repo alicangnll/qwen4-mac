@@ -3885,6 +3885,17 @@ cmd_model() {
         hf_ep="$(select_fastest_hf_endpoint "${QWEN4_HF_REPO}/resolve/main/${target_quant}/${s1}")"
         echo "Ensuring Qwen4-35B-A3B ${target_quant} (Unsloth) from ${hf_ep} (resumable)..."
         download_two_shard_model "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${target_quant}" "$s1" "$s2" "$new_dir" "qwen4 model use qwen4 ${target_quant}"
+        if [ "$want_vision" -eq 1 ]; then
+          case "$mmproj_q" in BF16|F16) ;; *) echo "Error: --mmproj-quant must be BF16 or F16" >&2; exit 1 ;; esac
+          local q4_mname="mmproj-${mmproj_q}.gguf"
+          new_mmproj="${new_dir}/${q4_mname}"
+          echo "Ensuring Qwen4-35B-A3B vision projector (${mmproj_q}, ~0.90 GB) from ${hf_ep}..."
+          download_resumable "${hf_ep}/${QWEN4_HF_REPO}/resolve/main/${q4_mname}" "$new_mmproj" 0
+          local _q4_ram_gb; _q4_ram_gb=$(total_ram_gb)
+          if [ "${_q4_ram_gb:-0}" -gt 0 ] && [ "$_q4_ram_gb" -le 18 ]; then
+            echo "Note: Vision mmproj adds ~0.9 GB RAM on 16 GB machines; use 'qwen4 model qwen4 --no-vision' if memory gets tight."
+          fi
+        fi
       fi
 
       set_config_kvs \
@@ -5728,6 +5739,7 @@ Usage:
   qwen4 kv [status|turbo4/turbo3|turbo4/turbo2|k8v4|q8_0|q4_0]  # Show or permanently change KV cache quantization
   qwen4 llmtuning [status|on|off]   # Show or toggle TurboQuant+ LLMTuning 3-stage weight paging
   qwen4 profile [status|desktop|ultra|max16|1m|cool|turbo|balanced|lite|eco]  # Show or set permanent RAM/performance profile
+  qwen4 connect [status|pi|claude-code|opencode|codex] [--url <base_url>]   # Connect coding agents to your local server
   qwen4 stop
   qwen4 status
   qwen4 bench
@@ -5856,6 +5868,149 @@ maybe_run_first_time_setup() {
 
 maybe_run_first_time_setup "$@" || true
 
+cmd_connect() {
+  local target="${1:-status}"
+  shift || true
+  local custom_url=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --url) custom_url="${2:-}"; shift ;;
+      --url=*) custom_url="${1#--url=}" ;;
+      *) ;;
+    esac
+    shift || true
+  done
+
+  local base_host="${HOST:-127.0.0.1}"
+  [ "$base_host" = "0.0.0.0" ] && base_host="127.0.0.1"
+  local base_url="${custom_url:-http://${base_host}:${PORT:-8080}}"
+  base_url="${base_url%/}"
+  base_url="${base_url%/v1}"
+  local v1_url="${base_url}/v1"
+  local api_key="not-needed"
+  if [ "${AUTH:-off}" = "on" ] && [ -n "${AUTH_PASS:-}" ]; then
+    api_key="${AUTH_USER:-admin}:${AUTH_PASS}"
+  fi
+  local model_id="${ALIAS:-qwen4-35b-a3b}"
+  local ctx_win="${CONTEXT:-163840}"
+  local has_vision="false"
+  [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ] && has_vision="true"
+
+  case "$target" in
+    status)
+      echo "qwen4-mac Agent Connect Status"
+      echo "  Endpoint (OpenAI):    ${v1_url}"
+      echo "  Endpoint (Anthropic): ${base_url}"
+      echo "  Model ID:             ${model_id} (context=${ctx_win}, vision=${has_vision})"
+      echo "  Auth:                 ${AUTH:-off} (user=${AUTH_USER:-admin})"
+      echo ""
+      echo "Detected agent configs:"
+      [ -f "${HOME}/.pi/agent/models.json" ] && echo "  [ok] Pi (~/.pi/agent/models.json)" || echo "  [--] Pi (run: qwen4 connect pi)"
+      [ -f "${HOME}/.codex/config.toml" ] && echo "  [ok] Codex (~/.codex/config.toml)" || echo "  [--] Codex (run: qwen4 connect codex)"
+      [ -f "${HOME}/.config/opencode/opencode.json" ] && echo "  [ok] OpenCode (~/.config/opencode/opencode.json)" || echo "  [--] OpenCode (run: qwen4 connect opencode)"
+      echo "  [--] Claude Code (run: qwen4 connect claude-code)"
+      ;;
+    pi)
+      local pi_cfg="${HOME}/.pi/agent/models.json"
+      mkdir -p "$(dirname "$pi_cfg")"
+      python3 - "$pi_cfg" "$v1_url" "$api_key" "$model_id" "$MODEL_DISPLAY" "$ctx_win" "$has_vision" <<'PYEOF'
+import json, os, sys
+path, v1_url, api_key, model_id, display, ctx_s, vis_s = sys.argv[1:8]
+ctx = int(ctx_s) if ctx_s.isdigit() else 163840
+inputs = ["text", "image"] if vis_s == "true" else ["text"]
+data = {"providers": {}}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        pass
+data.setdefault("providers", {})
+prov = data["providers"].setdefault("qwen4-mac", {})
+prov["baseUrl"] = v1_url
+prov["api"] = "openai-completions"
+prov["apiKey"] = api_key
+prov.setdefault("compat", {
+    "supportsStore": False,
+    "supportsDeveloperRole": False,
+    "supportsReasoningEffort": False,
+    "maxTokensField": "max_tokens",
+    "thinkingFormat": "qwen-chat-template",
+    "thinkingTokenBudgetField": "thinking_budget_tokens",
+})
+models = [m for m in prov.get("models", []) if isinstance(m, dict) and m.get("id") != model_id]
+models.insert(0, {
+    "id": model_id,
+    "name": f"{display} (qwen4-mac)",
+    "reasoning": True,
+    "input": inputs,
+    "contextWindow": ctx,
+    "maxTokens": 32768,
+    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+})
+prov["models"] = models
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+print(f"Updated {path} -> provider 'qwen4-mac' model '{model_id}' ({v1_url}, ctx={ctx}, vision={vis_s})")
+PYEOF
+      echo "Run Pi with: pi --model qwen4-mac/${model_id}"
+      ;;
+    claude-code|claude)
+      cat <<EOF
+# Run Claude Code against your local qwen4-mac server (Anthropic /v1/messages):
+export ANTHROPIC_BASE_URL="${base_url}"
+export ANTHROPIC_AUTH_TOKEN="${api_key}"
+export ANTHROPIC_MODEL="${model_id}"
+claude --model "${model_id}"
+EOF
+      ;;
+    opencode)
+      cat <<EOF
+// Add to ~/.config/opencode/opencode.json:
+{
+  "provider": {
+    "qwen4-mac": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "qwen4-mac (Local)",
+      "options": {
+        "baseURL": "${v1_url}",
+        "apiKey": "${api_key}"
+      },
+      "models": {
+        "${model_id}": {
+          "name": "${MODEL_DISPLAY}",
+          "limit": { "context": ${ctx_win}, "output": 32768 }
+        }
+      }
+    }
+  }
+}
+EOF
+      ;;
+    codex)
+      cat <<EOF
+# Add to ~/.codex/config.toml:
+[model_providers.qwen4_mac]
+name = "qwen4-mac (Local)"
+base_url = "${v1_url}"
+env_key = "QWEN4_API_KEY"
+wire_api = "chat"
+
+# Then run:
+export QWEN4_API_KEY="${api_key}"
+codex -c model_provider=qwen4_mac -m "${model_id}"
+EOF
+      ;;
+    *)
+      echo "Usage: qwen4 connect [status|pi|claude-code|opencode|codex] [--url <base_url>]" >&2
+      return 1
+      ;;
+  esac
+}
+
 case "${1:-help}" in
   _backend-exec) shift; cmd_backend_exec "$@" ;;
   _gateway-run) shift; cmd_gateway_run "$@" ;;
@@ -5877,6 +6032,7 @@ case "${1:-help}" in
   kv) shift; cmd_kv "${1:-status}" "${2:-}" ;;
   llmtuning) shift; cmd_llmtuning "${1:-status}" ;;
   profile) shift; apply_profile "${1:-status}" ;;
+  connect) shift; cmd_connect "$@" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   bench) cmd_bench ;;
