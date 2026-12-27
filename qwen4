@@ -70,7 +70,7 @@ MODEL_FILE="${MODEL_FILE:-}"
 MMPROJ_FILE="${MMPROJ_FILE:-}"
 DSPARK_FILE="${DSPARK_FILE:-}"
 PLE_FILE="${PLE_FILE:-}"
-IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-4096}"
+IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-}"  # empty = auto by RAM tier in build_cmd
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
 CONTEXT="${CONTEXT:-81920}"
@@ -1155,7 +1155,9 @@ build_cmd() {
     if [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ] && llama_supports "--mmproj"; then
       CMD+=(--mmproj "$MMPROJ_FILE")
       if llama_supports "--image-max-tokens"; then
-        CMD+=(--image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
+        _imt="${IMAGE_MAX_TOKENS:-}"
+        [ -z "$_imt" ] && { _mem_gb=$(total_ram_gb); if [ "$_mem_gb" -le 18 ]; then _imt="1024"; else _imt="2048"; fi; }
+        CMD+=(--image-max-tokens "$_imt")
       fi
     fi
   else
@@ -1165,7 +1167,9 @@ build_cmd() {
     if [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ]; then
       CMD+=(--mmproj "$MMPROJ_FILE")
       if llama_supports "--image-max-tokens"; then
-        CMD+=(--image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
+        _imt="${IMAGE_MAX_TOKENS:-}"
+        [ -z "$_imt" ] && { _mem_gb=$(total_ram_gb); if [ "$_mem_gb" -le 18 ]; then _imt="1024"; else _imt="2048"; fi; }
+        CMD+=(--image-max-tokens "$_imt")
       fi
     fi
   fi
