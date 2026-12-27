@@ -88,6 +88,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 | `qwen4-29b` *(512K 上下文剪枝版 Qwen4)* | [`barozp/Qwen4-29B-A3B-Pruned-GGUF`](https://huggingface.co/barozp/Qwen4-29B-A3B-Pruned-GGUF) | 29.3B 专家剪枝 MoE（保留 205/256 专家，激活 3B，**9.03 GB** 主干 + `--ple` Engram 懒加载 + MTP）；默认 **`524,288`（512K）** 上下文 + `turbo4/turbo3` KV（Apache-2.0） | `IQ1_M`（9.03 GB + 11.52 GB `IQ4_NL` engram，或 `--engram q2_0` 5.77 GB） | `qwen4-29b-a3b-pruned` |
 | `inkling` *(原生无审查 MoE — 推荐 M4 Pro/Max)* | [`AtomicChat/Inkling-2-Mini-Uncensored-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF) | 26.4B MoE（激活 3.4B，循环核心 + DSpark MTP，原生无审查，0.64 GB 视觉；**推荐 M4 Pro / M4 Max** 以获得 35–40+ tok/s，基础版 M4 16GB 实测 ~12–19 tok/s） | 16GB: `AD-IQ2_M` (8.67 GB + 0.50 GB DSpark), 24GB: `AD-IQ4_XS` (15.1 GB), 32GB: `AD-Q5_K` (19.2 GB), 48GB+: `AD-Q6_K` | `inkling-2-mini-uncensored` |
 | `bilge` *(土耳其语稠密聊天 — TÜBİTAK Bilge-9B-base 衍生，第三方)* | [`DenizDius/Bilge-9B-Talimat-GGUF`](https://huggingface.co/DenizDius/Bilge-9B-Talimat-GGUF) | 9B 稠密 Qwen3 架构（36 层，144K 词表，ChatML；SFT+DPO+GRPO，`/think` 推理，JSON `<tool_call>`；Wave 2 TurboQuant+ `f16/turbo4` 原生 40K 上下文实测 **18.8–19.0 tok/s**，8.92 GiB RSS）。Bilge Community License：必须注明 "Built with Bilge — https://bilge.gov.tr/license" | 16GB: `Q4_K_M` (5.53 GB), 32GB+: `Q6_K` (7.42 GB) | `bilge-9b` |
+| `qwen3-next-80b` *(80B MoE 混合注意力 — 扩展目录)* | [`unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF`](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF) | 80B MoE（激活 3B，linear attention + gated delta net 混合；131K ctx；`qwen3_next` 架构 — 需要 llama.cpp b13663+） | 32GB: `UD-IQ2_XXS` (26.2 GB), 48GB+: `UD-IQ3_XXS` (33.1 GB) | `qwen3-next-80b-a3b` |
 | `gemma4` *(高速多模态 MoE)* | [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 26B MoE（激活 4B），256K 原生上下文 + 可选视觉（`--vision`），16 GB 内存轻松运行 | 16GB: `UD-IQ2_M` (10.0 GB), 24GB: `UD-IQ3_S` (11.3 GB), 32GB+: `UD-IQ4_XS` (13.6 GB) | `gemma-4-26b-a4b` |
 | `qwen38` *(稠密代码/推理)* | [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 27B 稠密 + 可选视觉（`--vision`） | 16GB: `UD-IQ2_XXS` (7.2 GB), 24GB: `UD-IQ3_S` (12.0 GB), 32GB+: `UD-Q4_K_XL` | `qwen3.8-27b` |
 
@@ -120,6 +121,7 @@ qwen4 model use qwen4-atomic                 # 可选：切换至 AtomicChat 原
 qwen4 model use inkling                      # 自动下载（如需）并切换至 Inkling-2-Mini-Uncensored
 qwen4 model use inkling --vision             # 同时下载并启用轻量 0.64 GB 视觉投影器（mmproj）
 qwen4 model use bilge                        # 自动下载（如需）并切换至 Bilge-9B-Talimat 土耳其语聊天模型
+qwen4 model use qwen3-next-80b               # 自动下载（如需）并切换至 Qwen3-Next-80B-A3B-Instruct（80B MoE / 3B 激活，~26 GB IQ2_XXS，32 GB RAM）
 qwen4 prompt security                        # （默认）安全系统提示：阻止命令执行与敏感文件读取 — 实时生效，无需重启
 qwen4 prompt assistant                       # 乐于助人的通用助手系统提示
 qwen4 prompt "在此输入自定义指令"              # 任意自定义系统提示（实时生效）

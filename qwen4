@@ -155,6 +155,7 @@ normalize_model_id() {
     glm-5.3|glm53|glm5.3) echo "glm-5.3" ;;
     deepseek-v4.1|deepseek-v4|deepseek41|deepseek-v41|deepseek-v4.1-flash) echo "deepseek-v4.1" ;;
     kimi-k3|kimik3|kimi|kimi3) echo "kimi-k3" ;;
+    qwen3-next|qwen3-next-80b|qwen3-next-80b-a3b|qwen3-next-80b-a3b-instruct|qwen3next|qwen3next-80b) echo "qwen3-next-80b" ;;
     *) return 1 ;;
   esac
 }
@@ -166,6 +167,7 @@ model_catalog_meta() {
     qwen4-29b)     echo "standard|Qwen4-29B-A3B-Pruned (512K ctx)|barozp/Qwen4-29B-A3B-Pruned-GGUF|Qwen4-29B-A3B-Pruned|qwen4-29b-a3b-pruned|16|16|21|524288|||off|IQ1_M" ;;
     gemma4)        echo "standard|Gemma-4-26B-A4B-it|unsloth/gemma-4-26B-A4B-it-GGUF|Gemma-4-26B-A4B-it|gemma-4-26b-a4b|16|16|11|131072|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL,UD-IQ3_S,UD-Q3_K_XL,UD-IQ4_XS,Q4_K_M" ;;
     qwen38)        echo "standard|Qwen3.8-27B|unsloth/Qwen3.8-27B-GGUF|Qwen3.8-27B|qwen3.8-27b|24|16|8|65536|mmproj-F16.gguf||off|UD-IQ1_S,UD-IQ2_XXS,UD-IQ2_S,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ3_S,UD-Q4_K_XL" ;;
+    qwen3-next-80b) echo "standard|Qwen3-Next-80B-A3B-Instruct (80B MoE / 3B active)|unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF|Qwen3-Next-80B-A3B-Instruct|qwen3-next-80b-a3b|32|32|27|131072|||off|UD-IQ2_XXS,UD-IQ3_XXS,UD-Q2_K_XL,UD-Q3_K_XL,IQ4_XS,UD-Q4_K_XL" ;;
     nemotron)      echo "workstation|NemoChonk-Nano-95B-A7B|unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|NemoChonk-Nano-95B-A7B|nemochonk-nano-95b|36|16|28|65536|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q3_K_XL,UD-Q4_K_XL" ;;
     qwen38-flash)  echo "workstation|Qwen3.8-Flash-Next|unsloth/Qwen3.8-Flash-Next-GGUF|Qwen3.8-Flash-Next|qwen3.8-flash-next|96|24|68|65536|||off|UD-IQ1_S,UD-IQ1_M,UD-Q2_0,UD-IQ2_XS,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ4_XS" ;;
     deepseek-v3.2) echo "mega|DeepSeek-V3.2 (~685B MoE)|unsloth/DeepSeek-V3.2-GGUF|DeepSeek-V3.2|deepseek-v3.2|256|32|165|65536|||off|UD-TQ1_0,UD-IQ1_S,UD-IQ1_M,UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL" ;;
@@ -1496,6 +1498,7 @@ def discover_installed_models():
     has_q4_29b = False
     has_ink = False
     has_bilge = False
+    has_q3next = False
     try:
         if os.path.isdir(MODELS_ROOT):
             for name in sorted(os.listdir(MODELS_ROOT)):
@@ -1516,6 +1519,9 @@ def discover_installed_models():
                 elif name.startswith("Bilge-9B-Talimat-") and not has_bilge:
                     if any(f.endswith(".gguf") for f in os.listdir(full)):
                         has_bilge = True
+                elif name.startswith("Qwen3-Next-80B-A3B-Instruct-") and not has_q3next:
+                    if any(f.endswith(".gguf") for f in os.listdir(full)):
+                        has_q3next = True
     except OSError:
         pass
 
@@ -1534,6 +1540,8 @@ def discover_installed_models():
         add_item("inkling", ALIAS if DEFAULT_MODEL == "inkling" else "inkling-2-mini-uncensored")
     if has_bilge:
         add_item("bilge", ALIAS if DEFAULT_MODEL == "bilge" else "bilge-9b")
+    if has_q3next:
+        add_item("qwen3-next-80b", ALIAS if DEFAULT_MODEL == "qwen3-next-80b" else "qwen3-next-80b-a3b")
     return items
 
 def resolve_requested_model(req_model_name):
@@ -1545,6 +1553,8 @@ def resolve_requested_model(req_model_name):
         return "inkling"
     if low.startswith("bilge") and "bilge" in installed:
         return "bilge"
+    if low.startswith("qwen3-next") and "qwen3-next-80b" in installed:
+        return "qwen3-next-80b"
     if ("29b" in low or "pruned" in low or "512k" in low) and "qwen4-29b" in installed:
         return "qwen4-29b"
     if low.startswith("qwen4") and "qwen4" in installed:
@@ -3365,6 +3375,10 @@ default_quant_for_model() {
   local m="$1" unc="${2:-off}" mem_gb
   mem_gb=$(total_ram_gb)
   case "$m" in
+    qwen3-next-80b)
+      if [ "${mem_gb:-0}" -ge 48 ]; then echo "UD-IQ3_XXS"
+      else echo "UD-IQ2_XXS"
+      fi ;;
     qwen4-29b)
       echo "IQ1_M" ;;
     bilge)
@@ -4479,7 +4493,7 @@ try:
 except Exception:
     sys.exit(0)
 changed = False
-local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "bilge-9b"}
+local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "bilge-9b", "qwen3-next-80b-a3b"}
 for prov in (data.get("providers") or {}).values():
     for m in (prov.get("models") or []):
         if isinstance(m, dict) and m.get("id") in local_ids and m.get("contextWindow") != ctx:

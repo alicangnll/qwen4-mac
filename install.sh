@@ -52,7 +52,7 @@ normalize_model() {
     inkling|inkling2|inkling-2|inkling-2-mini|inkling2-mini|inkling-2-mini-uncensored) echo "inkling" ;;
     bilge|bilge-9b|bilge-talimat|bilge-9b-talimat) echo "bilge" ;;
     both|all) echo "both" ;;
-    *) die "Unsupported installer MODEL '${1}'. Installer models: qwen4, qwen4-atomic, inkling, bilge, both. After install, switch to any Standard/Workstation/Mega model (gemma4, qwen38, nemotron, qwen38-flash, deepseek-v3.2, glm-5.4, glm-5.3, deepseek-v4.1, kimi-k3) with: qwen4 model <id>" ;;
+    *) die "Unsupported installer MODEL '${1}'. Installer models: qwen4, qwen4-atomic, inkling, bilge, both. After install, switch to any Standard/Workstation/Mega model (gemma4, qwen38, qwen3-next-80b, nemotron, qwen38-flash, deepseek-v3.2, glm-5.4, glm-5.3, deepseek-v4.1, kimi-k3) with: qwen4 model <id>" ;;
   esac
 }
 

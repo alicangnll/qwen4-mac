@@ -51,6 +51,7 @@ function Normalize-ModelId([string]$Raw) {
     { $_ -in @("glm-5.3", "glm53", "glm5.3") } { return "glm-5.3" }
     { $_ -in @("deepseek-v4.1", "deepseek-v4", "deepseek41", "deepseek-v41", "deepseek-v4.1-flash") } { return "deepseek-v4.1" }
     { $_ -in @("kimi-k3", "kimik3", "kimi", "kimi3") } { return "kimi-k3" }
+    { $_ -in @("qwen3-next", "qwen3-next-80b", "qwen3-next-80b-a3b", "qwen3-next-80b-a3b-instruct", "qwen3next", "qwen3next-80b") } { return "qwen3-next-80b" }
     default { return $null }
   }
 }
@@ -58,6 +59,7 @@ function Normalize-ModelId([string]$Raw) {
 function Get-ModelCatalogMeta([string]$ModelId) {
   switch ($ModelId) {
     "qwen4-29b"     { return @{ Category="standard"; Display="Qwen4-29B-A3B-Pruned (512K ctx)"; Repo="barozp/Qwen4-29B-A3B-Pruned-GGUF"; DirPrefix="Qwen4-29B-A3B-Pruned"; Alias="qwen4-29b-a3b-pruned"; RecRam=16; MinRam=16; EstDisk=21; Ctx="524288"; Vision=""; Dspark=""; Unc="off"; Quants="IQ1_M" } }
+    "qwen3-next-80b" { return @{ Category="standard"; Display="Qwen3-Next-80B-A3B-Instruct (80B MoE / 3B active)"; Repo="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF"; DirPrefix="Qwen3-Next-80B-A3B-Instruct"; Alias="qwen3-next-80b-a3b"; RecRam=32; MinRam=32; EstDisk=27; Ctx="131072"; Vision=""; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS,UD-IQ3_XXS,UD-Q2_K_XL,UD-Q3_K_XL,IQ4_XS,UD-Q4_K_XL" } }
     "gemma4"        { return @{ Category="standard"; Display="Gemma-4-26B-A4B-it"; Repo="unsloth/gemma-4-26B-A4B-it-GGUF"; DirPrefix="Gemma-4-26B-A4B-it"; Alias="gemma-4-26b-a4b"; RecRam=16; MinRam=16; EstDisk=11; Ctx="131072"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-IQ2_M, UD-Q2_K_XL, UD-IQ3_S, UD-Q3_K_XL, UD-IQ4_XS, Q4_K_M" } }
     "qwen38"        { return @{ Category="standard"; Display="Qwen3.8-27B"; Repo="unsloth/Qwen3.8-27B-GGUF"; DirPrefix="Qwen3.8-27B"; Alias="qwen3.8-27b"; RecRam=24; MinRam=16; EstDisk=8; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ1_S, UD-IQ2_XXS, UD-IQ2_S, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q4_K_XL" } }
     "nemotron"      { return @{ Category="workstation"; Display="NemoChonk-Nano-95B-A7B"; Repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"; DirPrefix="NemoChonk-Nano-95B-A7B"; Alias="nemochonk-nano-95b"; RecRam=36; MinRam=16; EstDisk=28; Ctx="65536"; Vision="mmproj-F16.gguf"; Dspark=""; Unc="off"; Quants="UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL" } }
