@@ -5498,7 +5498,10 @@ PY
         fi
         echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | DSpark ${_dspark_lbl} | KV ${KV_TYPE_K}/${KV_TYPE_V} | vision=${MMPROJ_FILE:+on}${MMPROJ_FILE:-off}"
       else
+        local _vis_lbl="off"
+        [ -n "${MMPROJ_FILE:-}" ] && [ -f "$MMPROJ_FILE" ] && _vis_lbl="on ($MMPROJ_FILE)"
         echo "Metal:       iogpu.wired_limit_mb=${wired_mb} | -ngl ${NGL} | -c ${CONTEXT} | MTP ${MTP} (${SPEC_TYPE}, max=${MTP_MAX}) | KV ${KV_TYPE_K}/${KV_TYPE_V} | lazy=${LAZY_MODE}"
+        echo "Vision:      ${_vis_lbl}"
       fi
     else
       local gpu_desc="CPU/auto"
