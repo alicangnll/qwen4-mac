@@ -52,6 +52,7 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
 | **Apple M4 (16 GB) — Turbo + Uncensored Heretic-v3 LoRA (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **12.35 GB (77.2%)** | **`88.8 tok/s`** | **`47.27 tok/s`** (MTP 83.8%) |
 | **Apple M4 (16 GB) — Turbo + LoRA, live re-measure (`-ngl 99`, `wired=14336`, `MTP max=3`)** | **`81,920`** | **11.58 GB (72.4%)** | **`248.1 tok/s` @ 8.8K** | **`42.4–46.1 tok/s`** (MTP 74–80%) |
+| **Workstation (RTX A4500 16 GB + 64 GB RAM) — Ultra (`--lazy-mode off`, `MTP max=4`, `--slot-save-path`)** | **`262,144` / `131,072`** | **Engram RAM-resident (37.9 GiB free)** | **—** | **`65.53 tok/s` @ 256K / `72.88 tok/s` @ 128K** |
 
 ## Uncensored Mode (`Heretic-v3` LoRA — Zero Re-Download, Zero IQ Loss)
 
@@ -150,6 +151,10 @@ qwen4 tunnel hostname ai.example.com       # Point the Public Hostname at this d
 The `Turbo` profile reserves ~11.6–12.4 GB RSS (80K context, `-ngl 99`, 14336 MB Metal wired limit). If other processes (coding agents, browsers, IDEs) are already consuming RAM, the server can hit the 16 GB ceiling and get killed. Profiles shrink the whole footprint:
 
 ```bash
+qwen4 profile desktop    # Desktop 24-32 GB+ VRAM / 64 GB+ RAM (qwengine defaults): 256K ctx, k8v8, -b/-ub 4096, Engram in RAM, ngram+MTP 3, slot-save
+qwen4 profile ultra      # 16 GB+ GPU / 64 GB RAM: 256K ctx, Engram in RAM (--lazy-mode off), MTP 4, --slot-save-path, 8 GB RAM cache
+qwen4 profile cool       # Mac mini 16 GB (long ctx + low heat): 128K ctx, k8v4 KV (q8_0/q4_0), -b 1024 -ub 256, --cache-reuse 256, ngram+MTP 2, 60s idle
+qwen4 profile turbo      # ~12 GB: 80K ctx, KV q8_0, MTP 3, -ngl 99 (default)
 qwen4 profile balanced   # ~10 GB: 40K ctx, KV q4_0, MTP 2
 qwen4 profile lite       # ~8-9 GB: 24K ctx, -ngl 35, wired 9216 MB
 qwen4 profile eco        # ~6-7 GB: 8K ctx, no MTP, -ngl 30
@@ -158,7 +163,7 @@ qwen4 status             # shows active profile + free RAM
 
 Then apply: `sudo sysctl -w iogpu.wired_limit_mb=<value> && qwen4 stop && qwen4 start -d` (or `qwen4 boost <MB>` to persist the wired limit across reboots).
 
-Additionally, `qwen4 start` now measures **live free RAM** before launching and auto-clamps the context window if other processes are eating memory, so the server never OOM-kills mid-load. KV cache type is configurable via `KV_TYPE` (`q8_0` default, `q4_0` halves KV memory).
+Additionally, `qwen4 start` now measures **live free RAM** before launching and auto-clamps the context window if other processes are eating memory, so the server never OOM-kills mid-load. KV cache types are independently configurable via `KV_TYPE_K` / `KV_TYPE_V` (e.g., `k8v4` = `q8_0` K + `q4_0` V in `cool` profile for ~25% smaller KV with minimal quality impact).
 
 ### Optional: TurboQuant+ KV compression
 
@@ -176,7 +181,7 @@ qwen4 uncensored on|off        # Enable or hot-toggle Heretic-v3 Uncensored LoRA
 qwen4 tunnel on|off|status     # Expose server publicly via Cloudflare Tunnel (HTTPS)
 qwen4 start --no-thinking -d   # Start with reasoning chain completely disabled
 qwen4 boost [MB]               # Unlock & persist Metal GPU wired memory limit (16GB Turbo)
-qwen4 profile [turbo|balanced|lite|eco]  # Set permanent RAM budget
+qwen4 profile [desktop|ultra|cool|turbo|balanced|lite|eco]  # Set permanent RAM/performance profile
 qwen4 status                   # Show health, Metal wired limit, PID, and live RSS usage
 qwen4 bench                    # Run built-in tok/s + MTP acceptance benchmark
 qwen4 logs                     # Tail server logs
