@@ -1219,13 +1219,17 @@ build_cmd() {
       if [ -n "${MTP_FILE:-}" ] && [ -f "$MTP_FILE" ]; then
         _nemo_mtp_file="$MTP_FILE"
       elif [ -d "${MODEL_DIR}/mtp" ]; then
-        for _cand in "${MODEL_DIR}/mtp/"*Q4_K_S.gguf "${MODEL_DIR}/mtp/"*Q8_0.gguf "${MODEL_DIR}/mtp/"*Q2_K.gguf "${MODEL_DIR}/mtp/"*.gguf; do
+        for _cand in "${MODEL_DIR}/mtp/"*q2exps.gguf "${MODEL_DIR}/mtp/"*Q4_K_S.gguf "${MODEL_DIR}/mtp/"*Q8_0.gguf "${MODEL_DIR}/mtp/"*Q2_K.gguf "${MODEL_DIR}/mtp/"*.gguf; do
           if [ -f "$_cand" ]; then _nemo_mtp_file="$_cand"; break; fi
         done
       fi
     fi
     if [ -z "$_moe_cache_mib" ]; then
-      local _reserve_mb=4900
+      local _reserve_mb=5500
+      if [ "${CONTEXT:-65536}" -gt 65536 ] 2>/dev/null; then
+        # Reserve ~4 MiB per 1K extra context above 64K (MQA KV + Q8_0 indexer + mask buffers) to stay 0-swap
+        _reserve_mb=$(( _reserve_mb + ((CONTEXT - 65536) * 4 / 1000) ))
+      fi
       if [ -n "$_nemo_mtp_file" ]; then
         local _mtp_bytes=0
         _mtp_bytes=$(stat -f%z "$_nemo_mtp_file" 2>/dev/null || stat -c%s "$_nemo_mtp_file" 2>/dev/null || echo 2900000000)

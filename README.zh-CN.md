@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | 模型（`qwen4 model <id>`） | Hugging Face 仓库 | 体积（默认量化） | 推荐内存 | Model ID（`ALIAS`） |
 |---|---|---|---|---|
-| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB**（`UD-IQ2_XXS`）– 53.4 GB | **36 GB+**（16–24 GB 可用 LLMTuning） | `nemochonk-nano-95b` |
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB**（`UD-IQ2_XXS`）– 53.4 GB | **36 GB+**（**16 GB M4 实测：200K 上下文、0 swap、20–25 tok/s**，Zero-Blit MoE 缓存 + MTP） | `nemochonk-nano-95b` |
 | `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB**（`UD-IQ1_S`）– 93.7 GB | **96–128 GB+**（24 GB+ 可用 LLMTuning） | `qwen3.8-flash-next` |
 
 #### 超大 / 前沿模型（256–512 GB+ Mac Studio Ultra / 多卡服务器）
@@ -150,7 +150,8 @@ macOS 在 16 GB Mac 上默认将 Metal 固定显存限制在 **~11.84 GiB**。�
 | Apple M4 (16 GB) — `-ngl 30`, `MTP max=2`（未解锁上限） | `44,000` | ~9.1 GB（换页） | `15.4 tok/s` | `18.7 tok/s` |
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`**（MTP 78.2%） |
-| **Apple M4 (16 GB) — TurboQuant+ Wave 3 `max16`, Unsloth `UD-IQ2_XXS`（`KV=turbo4/turbo3`, QSA `use_sparse`, `MTP max=2`）** | **`163,840`** | **12.5–12.8 GB (78–79%)** | **`324.1 t/s` `pp512` / `307.4 t/s` `pp4096` / `272.3 t/s` @ 19.3K**（128K `216.6`，100% 召回） | **`31.84 t/s` 裸 `tg128`（+8.1%）/ `37.3–38.9 t/s` MTP**（70–78%） |
+| **Apple M4 (16 GB) — TurboQuant+ `v1.2.6+` `max16`, Unsloth `UD-IQ2_XXS`（State-Only MTP + AutoDV `65K/Full` + 自适应 MTP，`KV=turbo4/turbo3`）** | **`163,840`** | **12.5–12.8 GB（0 swap）** | **`324.1 t/s` `pp512` / `307.4 t/s` `pp4096` / `272.3 t/s` @ 19.3K**（128K `216.6`，100% 召回） | **`42.54 t/s` 均值（`MTP max=2`，6/6 逐位一致：代码 `49.3` / JSON `51.1` / 数学 `52.5`）/ `43.5–48.1 t/s`（`MTP max=3`，峰值 `57.1 t/s`）** |
+| **Apple M4 (16 GB) — NemoChonk-Nano-95B-A7B `UD-IQ2_XXS`（26.8 GB MoE — Zero-Blit MoE 缓存 `5.4–5.6 GiB` + 周期软偏置 Warm-Lock + `r=3` `rs_replay` MTP + `163K` 草稿词表，`KV=turbo4/turbo3`）** | **`200,000`** | **12.51 GB wired（0.0 MB swap）** | **`33.5–34.1 t/s` @ 2.25K** *(0 OOM, `-ub 32`)* | **`20.0–24.9 t/s`**（200K 均值 `21.40 t/s`，JSON `24.2–24.9 t/s`，0 死循环；对比原版 `~0.3 t/s` / 基线 `-cmoe` `10.9 t/s`） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` 审查版（`KV=turbo4/turbo3`, `MTP max=2`）** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% 召回)* | **`33.8–39.7 tok/s`**（MTP 74.6%） |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, 可选 `qwen4-atomic`（`AD-IQ2_XXS`, `KV=turbo4/turbo3`）** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`**（131.8K 召回 `215.6`） | **`33.9–41.1 tok/s`** *(无 LoRA)* |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M`（`KV=turbo4/turbo3`，循环核心 MoE + DSpark MTP；*推荐 M4 Pro/Max*）** | **`204,800` / `262,144`** | **10.78 GB（含 DSpark）/ 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(召回命中)* | **`16.7–18.65 tok/s` 代码**（DSpark 58–66%，无 DSpark `12.4–12.8`） |

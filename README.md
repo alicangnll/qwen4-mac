@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | Model (`qwen4 model <id>`) | Hugging Face Repo | Size (Default Quant) | Recommended RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
-| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) | **36 GB+** (16–24 GB via LLMTuning) | `nemochonk-nano-95b` |
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) | **36 GB+** (**16 GB M4: 200K ctx, 0 swap, 20–25 tok/s** via Zero-Blit MoE Cache + MTP) | `nemochonk-nano-95b` |
 | `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB** (`UD-IQ1_S`) – 93.7 GB (`UD-IQ4_XS`) | **96–128 GB+** (24 GB+ via LLMTuning) | `qwen3.8-flash-next` |
 
 #### Mega / Frontier Models (256–512 GB+ Mac Studio Ultra / Multi-GPU Server)
@@ -160,7 +160,8 @@ Raising `iogpu.wired_limit_mb=14336` (`14.0 GB`) lets **all 40 MoE layers + the 
 | Apple M2 Pro (16 GB) — `-ngl 35`, `MTP max=2` (upstream default) | `8,192` | 9.01 GB (56.3%) | `21.0 tok/s` | `22.5 tok/s` |
 | **Apple M4 (16 GB) — Turbo (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`24,576`** | **11.64 GB (72.7%)** | **`86.3 tok/s`** | **`49.02 tok/s`** (MTP 80.4%) |
 | **Apple M4 (16 GB) — Turbo 80K (`-ngl 99`, `wired=13824`, `MTP max=3`)** | **`81,920`** | **12.15 GB (75.9%)** | **`105.5 tok/s`** | **`47.60 tok/s`** (MTP 78.2%) |
-| **Apple M4 (16 GB) — TurboQuant+ Wave 3 `max16`, Unsloth `UD-IQ2_XXS` (`KV=turbo4/turbo3`, QSA `use_sparse`, `MTP max=2`)** | **`163,840`** | **12.5–12.8 GB (78–79%)** | **`324.1 t/s` `pp512` / `307.4 t/s` `pp4096` / `272.3 t/s` @ 19.3K** (`216.6` @ 128K, 100% needle) | **`31.84 t/s` raw `tg128` (+8.1%) / `37.3–38.9 t/s` MTP** (70–78%) |
+| **Apple M4 (16 GB) — TurboQuant+ `v1.2.6+` `max16`, Unsloth `UD-IQ2_XXS` (State-Only MTP + AutoDV `65K/Full` + Adaptive MTP, `KV=turbo4/turbo3`)** | **`163,840`** | **12.5–12.8 GB (0 swap)** | **`324.1 t/s` `pp512` / `307.4 t/s` `pp4096` / `272.3 t/s` @ 19.3K** (`216.6` @ 128K, 100% needle) | **`42.54 t/s` avg (`MTP max=2`, 6/6 bit-exact: `49.3` code, `51.1` JSON, `52.5` math, `38.4` TR) / `43.5–48.1 t/s` avg (`MTP max=3`, peak `57.1 t/s` JSON)** |
+| **Apple M4 (16 GB) — NemoChonk-Nano-95B-A7B `UD-IQ2_XXS` (26.8 GB MoE — Zero-Blit MoE Cache `5.4–5.6 GiB` + Periodic Soft-Bias Warm-Lock + `r=3` `rs_replay` MTP + `163K` draft vocab, `KV=turbo4/turbo3`)** | **`200,000`** | **12.51 GB wired (0.0 MB swap)** | **`33.5–34.1 t/s` @ 2.25K** *(0 OOM, `-ub 32`)* | **`20.0–24.9 t/s`** (`21.40 t/s` avg @ 200K, `24.2–24.9 t/s` JSON, 0 loops — up from `~0.3 t/s` stock / `10.9 t/s` baseline `-cmoe`) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Unsloth `UD-IQ2_XXS` Censored (`KV=turbo4/turbo3`, `MTP max=2`)** | **`196,608`** | **12.5–12.7 GB (78%)** | **`264.2 tok/s` @ 11K** *(100% needle)* | **`33.8–39.7 tok/s`** (MTP 74.6%) |
 | **Apple M4 (16 GB) — TurboQuant+ `max16`, Optional `qwen4-atomic` (`AD-IQ2_XXS`, `KV=turbo4/turbo3`)** | **`196,608`** | **12.54 GB (78.4%)** | **`264–275 tok/s`** (`215.6` @ 131.8K needle) | **`33.9–41.1 tok/s`** *(no LoRA; `25–29` w/ Repair LoRA on TR chat)* |
 | **Apple M4 (16 GB) — Inkling-2-Mini `AD-IQ2_M` (`KV=turbo4/turbo3`, looped-core MoE + DSpark MTP; *M4 Pro/Max recommended*)** | **`204,800` / `262,144`** | **10.78 GB (w/ DSpark) / 9.88–10.28 GB** | **`84.6 tok/s` @ 15.3K** *(needle found)* | **`16.7–18.65 tok/s` code** (DSpark 58–66%, `12.4–12.8` w/o DSpark) |
