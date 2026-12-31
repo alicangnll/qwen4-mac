@@ -1245,6 +1245,12 @@ build_cmd() {
       if [ -n "${MOE_CACHE_WARM_MIN:-}" ]; then
         export TURBO_MOE_CACHE_WARM_MIN="$MOE_CACHE_WARM_MIN"
       fi
+      if [ -n "${MOE_CACHE_REFRESH_N:-}" ]; then
+        export TURBO_MOE_CACHE_REFRESH_N="$MOE_CACHE_REFRESH_N"
+      fi
+      if [ -n "${MOE_CACHE_REFRESH_BIAS:-}" ]; then
+        export TURBO_MOE_CACHE_REFRESH_BIAS="$MOE_CACHE_REFRESH_BIAS"
+      fi
     fi
   fi
 
@@ -1315,6 +1321,10 @@ build_cmd() {
   elif [ -n "$_nemo_mtp_file" ] && llama_supports "draft-mtp"; then
     local _nm_max="${MTP_MAX:-3}"
     [ "${_nm_max:-0}" -le 0 ] 2>/dev/null && _nm_max=3
+    # Slice Mistral 262K Tekken MTP LM head to 163840 (394 MB vs 630 MB, +10% tg, target verify stays full 262K exact)
+    if [ -z "${TURBO_MTP_DRAFT_VOCAB:-}" ]; then
+      export TURBO_MTP_DRAFT_VOCAB="${MTP_DRAFT_VOCAB:-163840}"
+    fi
     CMD+=(--spec-type draft-mtp -md "$_nemo_mtp_file" -ngld 99 -otd "token_embd=CPU" --spec-draft-n-max "$_nm_max")
     if llama_supports "--cache-type-k-draft"; then
       CMD+=(-ctkd "$_kvk" -ctvd "$_kvv")
