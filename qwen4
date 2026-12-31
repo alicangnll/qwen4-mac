@@ -168,7 +168,7 @@ model_catalog_meta() {
     gemma4)        echo "standard|Gemma-4-26B-A4B-it|unsloth/gemma-4-26B-A4B-it-GGUF|Gemma-4-26B-A4B-it|gemma-4-26b-a4b|16|16|11|131072|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL,UD-IQ3_S,UD-Q3_K_XL,UD-IQ4_XS,Q4_K_M" ;;
     qwen38)        echo "standard|Qwen3.8-27B|unsloth/Qwen3.8-27B-GGUF|Qwen3.8-27B|qwen3.8-27b|24|16|8|65536|mmproj-F16.gguf||off|UD-IQ1_S,UD-IQ2_XXS,UD-IQ2_S,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ3_S,UD-Q4_K_XL" ;;
     qwen3-next-80b) echo "standard|Qwen3-Next-80B-A3B-Instruct (80B MoE / 3B active)|unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF|Qwen3-Next-80B-A3B-Instruct|qwen3-next-80b-a3b|32|32|27|131072|||off|UD-IQ2_XXS,UD-IQ3_XXS,UD-Q2_K_XL,UD-Q3_K_XL,IQ4_XS,UD-Q4_K_XL" ;;
-    nemotron)      echo "workstation|NemoChonk-Nano-95B-A7B|unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|NemoChonk-Nano-95B-A7B|nemochonk-nano-95b|36|16|28|65536|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q3_K_XL,UD-Q4_K_XL" ;;
+    nemotron)      echo "workstation|NemoChonk-Nano-95B-A7B|unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|NemoChonk-Nano-95B-A7B|nemochonk-nano-95b|36|16|28|200000|mmproj-F16.gguf||off|UD-IQ2_XXS,UD-Q2_K_XL,UD-IQ3_XXS,UD-Q3_K_XL,UD-Q4_K_XL" ;;
     qwen38-flash)  echo "workstation|Qwen3.8-Flash-Next|unsloth/Qwen3.8-Flash-Next-GGUF|Qwen3.8-Flash-Next|qwen3.8-flash-next|96|24|68|65536|||off|UD-IQ1_S,UD-IQ1_M,UD-Q2_0,UD-IQ2_XS,UD-Q2_K_XL,UD-IQ3_XXS,UD-IQ4_XS" ;;
     deepseek-v3.2) echo "mega|DeepSeek-V3.2 (~685B MoE)|unsloth/DeepSeek-V3.2-GGUF|DeepSeek-V3.2|deepseek-v3.2|256|32|165|65536|||off|UD-TQ1_0,UD-IQ1_S,UD-IQ1_M,UD-IQ2_XXS,UD-IQ2_M,UD-Q2_K_XL" ;;
     glm-5.4)       echo "mega|GLM-5.4-Uncensored (glm-loop)|AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF|GLM-5.4-Uncensored|glm-5.4-uncensored|256|32|188|65536|||baked|IQ1_M,IQ2_XXS" ;;
@@ -1240,20 +1240,38 @@ build_cmd() {
       [ "$_moe_cache_mib" -lt 2048 ] && _moe_cache_mib=2048
     fi
     CMD+=(--load-mode mmap -cmoe --moe-cache-mib "$_moe_cache_mib")
+    if [ "${MODEL:-}" = "nemotron" ] && [[ "${EXTRA_ARGS:-}" != *"n-cpu-moe"* ]] && [[ "${EXTRA_ARGS:-}" != *"exps=CPU"* ]]; then
+      if llama_supports "--n-cpu-moe"; then
+        CMD+=(--n-cpu-moe 48)
+      else
+        CMD+=(-ot "exps=CPU")
+      fi
+    fi
     if [ "${MODEL:-}" = "deepseek-v4.1" ]; then
       CMD+=(-ot "per_layer_token_embd=CPU")
     fi
     export LLAMA_MOE_CACHE_DIRECT_IO="${LLAMA_MOE_CACHE_DIRECT_IO:-1}"
-    if [ -n "${MOE_CACHE_BIAS:-}" ] && [ "${MOE_CACHE_BIAS}" != "0" ] && [ "${MOE_CACHE_BIAS}" != "off" ]; then
-      export TURBO_MOE_CACHE_BIAS="$MOE_CACHE_BIAS"
-      if [ -n "${MOE_CACHE_WARM_MIN:-}" ]; then
-        export TURBO_MOE_CACHE_WARM_MIN="$MOE_CACHE_WARM_MIN"
+    # Default Periodic Soft-Bias Warm-Lock for NemoChonk when running via MoE cache (opt-out with MOE_CACHE_BIAS=0)
+    local _eff_bias="${MOE_CACHE_BIAS:-}"
+    local _eff_wmin="${MOE_CACHE_WARM_MIN:-}"
+    local _eff_refn="${MOE_CACHE_REFRESH_N:-}"
+    local _eff_refb="${MOE_CACHE_REFRESH_BIAS:-}"
+    if [ "${MODEL:-}" = "nemotron" ] && [ -z "$_eff_bias" ]; then
+      _eff_bias="100"
+      _eff_wmin="${_eff_wmin:-64}"
+      _eff_refn="${_eff_refn:-24}"
+      _eff_refb="${_eff_refb:-0.15}"
+    fi
+    if [ -n "$_eff_bias" ] && [ "$_eff_bias" != "0" ] && [ "$_eff_bias" != "off" ]; then
+      export TURBO_MOE_CACHE_BIAS="$_eff_bias"
+      if [ -n "$_eff_wmin" ]; then
+        export TURBO_MOE_CACHE_WARM_MIN="$_eff_wmin"
       fi
-      if [ -n "${MOE_CACHE_REFRESH_N:-}" ]; then
-        export TURBO_MOE_CACHE_REFRESH_N="$MOE_CACHE_REFRESH_N"
+      if [ -n "$_eff_refn" ]; then
+        export TURBO_MOE_CACHE_REFRESH_N="$_eff_refn"
       fi
-      if [ -n "${MOE_CACHE_REFRESH_BIAS:-}" ]; then
-        export TURBO_MOE_CACHE_REFRESH_BIAS="$MOE_CACHE_REFRESH_BIAS"
+      if [ -n "$_eff_refb" ]; then
+        export TURBO_MOE_CACHE_REFRESH_BIAS="$_eff_refb"
       fi
     fi
   fi
