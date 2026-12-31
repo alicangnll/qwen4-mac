@@ -4585,7 +4585,7 @@ try:
 except Exception:
     sys.exit(0)
 changed = False
-local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "bilge-9b", "qwen3-next-80b-a3b"}
+local_ids = {"qwen4-35b-a3b", "inkling-2-mini-uncensored", "bilge-9b", "qwen3-next-80b-a3b", "nemochonk-nano-95b"}
 for prov in (data.get("providers") or {}).values():
     for m in (prov.get("models") or []):
         if isinstance(m, dict) and m.get("id") in local_ids and m.get("contextWindow") != ctx:
