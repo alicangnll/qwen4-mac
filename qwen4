@@ -1182,6 +1182,72 @@ build_cmd() {
     [[ "$_kvk" == turbo* ]] && _kvk="q4_0"
     [[ "$_kvv" == turbo* ]] && _kvv="q4_0"
   fi
+
+  # Oversized MoE auto-cache: when a workstation/mega MoE GGUF exceeds available wired RAM
+  # (e.g. NemoChonk-95B 25.5 GiB on a 16 GB Mac), keep dense layers on GPU and stream experts
+  # via llama_moe_cache (-cmoe --moe-cache-mib ... -ub 32 + Direct I/O) instead of swap-thrashing.
+  local _use_moe_cache=0
+  local _moe_cache_mib="${MOE_CACHE_MIB:-}"
+  local _nemo_mtp_file=""
+  case "${MODEL:-qwen4}" in
+    nemotron|qwen3-next-80b|qwen38-flash|deepseek-v4.1|deepseek-v3.2|glm-5.3|glm-5.4|kimi-k3)
+      if [ -f "$MODEL_PATH" ] && llama_supports "--moe-cache-mib"; then
+        local _m_bytes=0 _m_mb=0 _ram_gb _safe_mb _wired_mb
+        _ram_gb=$(total_ram_gb)
+        if [ "$(uname -s)" = "Darwin" ]; then
+          _wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+          [ "${_wired_mb:-0}" -le 0 ] 2>/dev/null && _wired_mb=$(( _ram_gb * 1024 * 75 / 100 ))
+        else
+          _wired_mb=$(( _ram_gb * 1024 * 75 / 100 ))
+        fi
+        _safe_mb=$(( _wired_mb * 85 / 100 ))
+        if [ -d "$MODEL_DIR" ]; then
+          _m_bytes=$(find "$MODEL_DIR" -maxdepth 1 -type f -name "*.gguf" ! -name "mmproj-*" ! -name "dspark-*" ! -name "mtp-*" -exec stat -f%z {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')
+          [ "${_m_bytes:-0}" -le 0 ] 2>/dev/null && _m_bytes=$(find "$MODEL_DIR" -maxdepth 1 -type f -name "*.gguf" ! -name "mmproj-*" ! -name "dspark-*" ! -name "mtp-*" -exec stat -c%s {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')
+        fi
+        _m_mb=$(( ${_m_bytes:-0} / 1048576 ))
+        if [ "$_m_mb" -gt "$_safe_mb" ] && [ "$_wired_mb" -gt 4096 ]; then
+          _use_moe_cache=1
+        fi
+      fi
+      ;;
+  esac
+
+  if [ "$_use_moe_cache" -eq 1 ]; then
+    # Locate optional NemoChonk MTP sidecar GGUF if MTP=on
+    if [ "${MODEL:-}" = "nemotron" ] && [ "${MTP:-off}" = "on" ]; then
+      if [ -n "${MTP_FILE:-}" ] && [ -f "$MTP_FILE" ]; then
+        _nemo_mtp_file="$MTP_FILE"
+      elif [ -d "${MODEL_DIR}/mtp" ]; then
+        for _cand in "${MODEL_DIR}/mtp/"*Q4_K_S.gguf "${MODEL_DIR}/mtp/"*Q8_0.gguf "${MODEL_DIR}/mtp/"*Q2_K.gguf "${MODEL_DIR}/mtp/"*.gguf; do
+          if [ -f "$_cand" ]; then _nemo_mtp_file="$_cand"; break; fi
+        done
+      fi
+    fi
+    if [ -z "$_moe_cache_mib" ]; then
+      local _reserve_mb=4900
+      if [ -n "$_nemo_mtp_file" ]; then
+        local _mtp_bytes=0
+        _mtp_bytes=$(stat -f%z "$_nemo_mtp_file" 2>/dev/null || stat -c%s "$_nemo_mtp_file" 2>/dev/null || echo 2900000000)
+        # token_embd is offloaded to CPU (~450-800 MiB saved on GPU)
+        _reserve_mb=$(( _reserve_mb + (_mtp_bytes / 1048576) - 400 ))
+      fi
+      _moe_cache_mib=$(( _wired_mb - _reserve_mb ))
+      [ "$_moe_cache_mib" -lt 2048 ] && _moe_cache_mib=2048
+    fi
+    CMD+=(--load-mode mmap -cmoe --moe-cache-mib "$_moe_cache_mib")
+    if [ "${MODEL:-}" = "deepseek-v4.1" ]; then
+      CMD+=(-ot "per_layer_token_embd=CPU")
+    fi
+    export LLAMA_MOE_CACHE_DIRECT_IO="${LLAMA_MOE_CACHE_DIRECT_IO:-1}"
+    if [ -n "${MOE_CACHE_BIAS:-}" ] && [ "${MOE_CACHE_BIAS}" != "0" ] && [ "${MOE_CACHE_BIAS}" != "off" ]; then
+      export TURBO_MOE_CACHE_BIAS="$MOE_CACHE_BIAS"
+      if [ -n "${MOE_CACHE_WARM_MIN:-}" ]; then
+        export TURBO_MOE_CACHE_WARM_MIN="$MOE_CACHE_WARM_MIN"
+      fi
+    fi
+  fi
+
   CMD+=(
     -ngl "$NGL"
     -c "$CONTEXT"
@@ -1198,11 +1264,16 @@ build_cmd() {
   if { [ "${LLMTUNING:-off}" != "on" ] || [ "${NGL:-0}" -ge 99 ] 2>/dev/null; } && llama_supports "--no-turbo-async"; then
     CMD+=(--no-turbo-async)
   fi
-  if [ -n "${BATCH_SIZE:-}" ]; then
-    CMD+=(-b "$BATCH_SIZE")
-  fi
-  if [ -n "${UBATCH_SIZE:-}" ]; then
-    CMD+=(-ub "$UBATCH_SIZE")
+  if [ "$_use_moe_cache" -eq 1 ]; then
+    # Keep ubatch <= 32 so llama_moe_cache (max_batch=32) never falls back to full-model SSD reads on prompts > 32 tokens
+    CMD+=(-b 512 -ub 32)
+  else
+    if [ -n "${BATCH_SIZE:-}" ]; then
+      CMD+=(-b "$BATCH_SIZE")
+    fi
+    if [ -n "${UBATCH_SIZE:-}" ]; then
+      CMD+=(-ub "$UBATCH_SIZE")
+    fi
   fi
   # Thermal & memory hygiene flags (feature-detected for llama.cpp version safety)
   if [ "${NO_WARMUP:-on}" = "on" ] && llama_supports "--no-warmup"; then
@@ -1238,6 +1309,13 @@ build_cmd() {
     fi
     CMD+=(--spec-type "$spec_arg" --spec-draft-n-max "$MTP_MAX")
     # Match MTP draft KV type to target KV (saves ~284 MiB wired GPU RAM vs default F16 at 160K ctx)
+    if llama_supports "--cache-type-k-draft"; then
+      CMD+=(-ctkd "$_kvk" -ctvd "$_kvv")
+    fi
+  elif [ -n "$_nemo_mtp_file" ] && llama_supports "draft-mtp"; then
+    local _nm_max="${MTP_MAX:-3}"
+    [ "${_nm_max:-0}" -le 0 ] 2>/dev/null && _nm_max=3
+    CMD+=(--spec-type draft-mtp -md "$_nemo_mtp_file" -ngld 99 -otd "token_embd=CPU" --spec-draft-n-max "$_nm_max")
     if llama_supports "--cache-type-k-draft"; then
       CMD+=(-ctkd "$_kvk" -ctvd "$_kvv")
     fi
