@@ -56,6 +56,9 @@ TUNNEL_LOG_FILE="${HOME}/.config/qwen4-mac/tunnel.log"
 LAUNCH_DAEMON="/Library/LaunchDaemons/local.iogpu.wired_limit.plist"
 QWEN4_HF_REPO="unsloth/Qwen4-35B-A3B-GGUF"
 HERETIC_LORA_REL="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+NEMOTRON_HIEROPHANT_REPO="khimaros/unsloth-NemoChonk-Nano-95B-A7B-Preview-hierophant-LoRA-GGUF"
+NEMOTRON_FALLBACK_LORA_NAME="Mistral-5-Nano-95B-A7B-abliterated-LoRA.gguf"
+NEMOTRON_FALLBACK_LORA_REL="biscet/Mistral-5-Nano-95B-A7B-ABLITERATED-LoRA/resolve/main/${NEMOTRON_FALLBACK_LORA_NAME}"
 QWEN4_ATOMIC_HF_REPO="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
 QWEN4_REPAIR_LORA_NAME="Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
 QWEN4_REPAIR_LORA_REL="${QWEN4_ATOMIC_HF_REPO}/resolve/main/${QWEN4_REPAIR_LORA_NAME}"
@@ -271,7 +274,13 @@ refresh_model_vars() {
     if [ "$MODEL" = "qwen4-29b" ] && [ -z "${PLE_FILE:-}" ] && [ -d "${MODEL_DIR}/engram" ]; then
       PLE_FILE="$(find "${MODEL_DIR}/engram" -maxdepth 1 -type f \( -name "*engram*.gguf*" -o -name "*.gguf*" \) | sort | head -n 1 || true)"
     fi
-    DEFAULT_LORA=""
+    if [ "$MODEL" = "nemotron" ]; then
+      local _nl_fn
+      _nl_fn="$(nemotron_lora_info "$QUANT" | cut -d'|' -f1)"
+      DEFAULT_LORA="${MODEL_DIR}/lora/${_nl_fn}"
+    else
+      DEFAULT_LORA=""
+    fi
   else
     MODEL_DISPLAY="Qwen4-35B-A3B"
     if [ -z "${MODEL_DIR:-}" ]; then
@@ -299,7 +308,22 @@ is_bilge_model() {
 }
 
 is_single_file_baked_model() {
-  is_inkling_model
+  is_inkling_model || [ "${MODEL:-qwen4}" = "glm-5.4" ]
+}
+
+# Resolve quant-matched Hierophant LoRA (or generic OpenUncensored fallback) for NemoChonk-Nano-95B-A7B.
+# Prints: FILENAME|HF_REL_PATH|LABEL
+nemotron_lora_info() {
+  local q="${1:-${QUANT:-UD-IQ2_XXS}}"
+  case "$q" in
+    UD-IQ2_XXS|UD-Q2_K_XL|UD-IQ3_XXS|UD-Q3_K_XL|UD-Q4_K_XL|UD-Q8_K_XL)
+      local fn="NemoChonk-Nano-95B-A7B-Preview-hierophant-${q}.gguf"
+      echo "${fn}|${NEMOTRON_HIEROPHANT_REPO}/resolve/main/${fn}|Hierophant Uncensored LoRA (${q}, ~1.6 MB)"
+      ;;
+    *)
+      echo "${NEMOTRON_FALLBACK_LORA_NAME}|${NEMOTRON_FALLBACK_LORA_REL}|OpenUncensored Abliterated LoRA (~2.3 MB)"
+      ;;
+  esac
 }
 
 KV_TYPE_K="${KV_TYPE_K:-$KV_TYPE}"
@@ -611,6 +635,35 @@ ensure_heretic_lora() {
     echo "Downloading Heretic-v3 Uncensored LoRA (~190 MB) from ${hf_ep} to ${LORA_PATH} ..."
   fi
   download_resumable "${hf_ep}/${HERETIC_LORA_REL}" "$LORA_PATH" 0
+}
+
+ensure_nemotron_lora() {
+  local info fn rel label hf_ep
+  info="$(nemotron_lora_info "${QUANT:-UD-IQ2_XXS}")"
+  IFS='|' read -r fn rel label <<<"$info"
+  [ -n "${LORA_PATH:-}" ] || LORA_PATH="${MODEL_DIR}/lora/${fn}"
+  hf_ep="$(select_fastest_hf_endpoint "$rel")"
+  mkdir -p "$(dirname "$LORA_PATH")"
+  if [ ! -f "$LORA_PATH" ] || [ -f "${LORA_PATH}.aria2" ]; then
+    echo "Downloading ${label} from ${hf_ep} to ${LORA_PATH} ..."
+  fi
+  download_resumable "${hf_ep}/${rel}" "$LORA_PATH" 0
+}
+
+ensure_uncensored_lora() {
+  if [ "${MODEL:-qwen4}" = "nemotron" ]; then
+    ensure_nemotron_lora
+  else
+    ensure_heretic_lora
+  fi
+}
+
+active_uncensored_lora_label() {
+  if [ "${MODEL:-qwen4}" = "nemotron" ]; then
+    nemotron_lora_info "${QUANT:-UD-IQ2_XXS}" | cut -d'|' -f3
+  else
+    echo "Heretic-v3 LoRA"
+  fi
 }
 
 ensure_repair_lora() {
@@ -1369,6 +1422,9 @@ build_cmd() {
     fi
   elif [ "${MODEL:-qwen4}" = "qwen4" ] && [ "$UNCENSORED" = "on" ]; then
     ensure_heretic_lora
+    CMD+=(--lora "$LORA_PATH")
+  elif [ "${MODEL:-qwen4}" = "nemotron" ] && [ "$UNCENSORED" = "on" ]; then
+    ensure_nemotron_lora
     CMD+=(--lora "$LORA_PATH")
   fi
   if [ -n "$EXTRA_ARGS" ]; then
@@ -3645,8 +3701,12 @@ cmd_model() {
         echo "  Context:    ${CONTEXT} (designed for 512K TurboQuant+)"
       elif is_qwen4_atomic_model; then
         echo "  Uncensored: baked-in (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off})"
-      else
+      elif [ "${MODEL:-qwen4}" = "nemotron" ]; then
+        echo "  Uncensored: ${UNCENSORED} ($(active_uncensored_lora_label) — 5ms live toggle: qwen4 uncensored on | qwen4 censored)"
+      elif [ "${MODEL:-qwen4}" = "qwen4" ]; then
         echo "  Uncensored: ${UNCENSORED} (Heretic-v3 LoRA — 5ms live toggle: qwen4 uncensored on | qwen4 censored)"
+      else
+        echo "  Uncensored: off (base weights)"
       fi
       echo ""
       local _lst_ram _lst_vram _lst_eff _lst_disk
@@ -3674,7 +3734,7 @@ cmd_model() {
       echo "                     Quants: UD-IQ1_S, UD-IQ2_XXS, UD-IQ2_S, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q4_K_XL (default: $(default_quant_for_model qwen38))"
       echo ""
       echo "Category 2 — Workstation / Pro Models (32-128 GB RAM; LLMTuning-capable on smaller RAM):"
-      echo "  nemotron           NemoChonk-Nano-95B-A7B (unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF — 95B MoE / 7B active, ~27 GB) $(hw_fit_badge 36 16 "$_lst_eff")"
+      echo "  nemotron           NemoChonk-Nano-95B-A7B (unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF — 95B MoE / 7B active, ~27 GB + Hierophant LoRA) $(hw_fit_badge 36 16 "$_lst_eff")"
       echo "                     Quants: UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL (default: $(default_quant_for_model nemotron))"
       echo "  qwen38-flash       Qwen3.8-Flash-Next (unsloth/Qwen3.8-Flash-Next-GGUF — ~66-94 GB multi-shard MoE) $(hw_fit_badge 96 24 "$_lst_eff")"
       echo "                     Quants: UD-IQ1_S, UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ4_XS (default: $(default_quant_for_model qwen38-flash))"
@@ -4199,9 +4259,18 @@ cmd_uncensored() {
     return 0
   fi
 
+  if [ "${MODEL:-qwen4}" != "qwen4" ] && [ "${MODEL:-qwen4}" != "nemotron" ]; then
+    echo "Uncensored LoRA toggle is supported for 'qwen4' (Heretic-v3 LoRA) and 'nemotron' (Hierophant LoRA)."
+    echo "Active model '${MODEL}' (${MODEL_DISPLAY}) does not have an auto-configured uncensored LoRA."
+    return 0
+  fi
+
+  local _lora_lbl
+  _lora_lbl="$(active_uncensored_lora_label)"
+
   case "$mode" in
     on)
-      ensure_heretic_lora
+      ensure_uncensored_lora
       # Interactive safety notice when the security system prompt is active (or unset → security default)
       local _sp_name="${SYSTEM_PROMPT_NAME:-}"
       if [ -z "$_sp_name" ]; then
@@ -4230,7 +4299,7 @@ cmd_uncensored() {
       UNCENSORED="on"
       local _unc_mem_gb _ctx_clamped=0
       _unc_mem_gb=$(total_ram_gb)
-      if [ "${_unc_mem_gb:-0}" -gt 0 ] && [ "${_unc_mem_gb}" -lt 24 ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
+      if [ "${MODEL:-qwen4}" = "qwen4" ] && [ "${_unc_mem_gb:-0}" -gt 0 ] && [ "${_unc_mem_gb}" -lt 24 ] && [ "${CONTEXT:-81920}" -gt 163840 ] && [[ "${KV_TYPE_K:-$KV_TYPE}" == turbo* ]]; then
         set_config_kv "CONTEXT" "163840"
         CONTEXT="163840"
         _ctx_clamped=1
@@ -4243,15 +4312,15 @@ cmd_uncensored() {
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":1.0}]' >/dev/null
-          echo "Uncensored mode ENABLED live (Heretic-v3 LoRA scale=1.0, zero restart)."
+          echo "Uncensored mode ENABLED live (${_lora_lbl} scale=1.0, zero restart)."
           return 0
         fi
         if is_proxy_running && idle_unload_enabled; then
           signal_gateway USR1
-          echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Unloading warm backend so next prompt wakes with Heretic-v3 LoRA."
+          echo "Uncensored mode saved (UNCENSORED=on, -c ${CONTEXT}). Unloading warm backend so next prompt wakes with ${_lora_lbl}."
           return 0
         fi
-        echo "Restarting server to attach Heretic-v3 LoRA (-c ${CONTEXT})..."
+        echo "Restarting server to attach ${_lora_lbl} (-c ${CONTEXT})..."
         cmd_stop
         cmd_start -d
       elif is_proxy_running; then
@@ -4269,7 +4338,7 @@ cmd_uncensored() {
           api_curl -fsS -X POST "http://${hhost}:${PORT}/lora-adapters" \
             -H "Content-Type: application/json" \
             -d '[{"id":0,"scale":0.0}]' >/dev/null
-          echo "Censored mode ENABLED live (Heretic-v3 LoRA scale=0.0, zero restart)."
+          echo "Censored mode ENABLED live (${_lora_lbl} scale=0.0, zero restart)."
           return 0
         fi
       fi
@@ -4279,7 +4348,7 @@ cmd_uncensored() {
       if is_running && api_curl -fsS "http://${hhost}:${PORT}/health" >/dev/null 2>&1; then
         api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" && echo ""
       else
-        echo "Uncensored: ${UNCENSORED} (Heretic-v3 LoRA: ${LORA_PATH} — toggle: qwen4 uncensored on | qwen4 censored)"
+        echo "Uncensored: ${UNCENSORED} (${_lora_lbl}: ${LORA_PATH} — toggle: qwen4 uncensored on | qwen4 censored)"
       fi
       ;;
     *)

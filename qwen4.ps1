@@ -27,6 +27,9 @@ $ModelsRoot = Join-Path $env:USERPROFILE "models"
 
 $Qwen4Repo           = "unsloth/Qwen4-35B-A3B-GGUF"
 $HereticRel          = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/lora/Qwen4-35B-A3B-Uncensored-Heretic-v3-LoRA.gguf"
+$NemotronHierophantRepo = "khimaros/unsloth-NemoChonk-Nano-95B-A7B-Preview-hierophant-LoRA-GGUF"
+$NemotronFallbackLoraName = "Mistral-5-Nano-95B-A7B-abliterated-LoRA.gguf"
+$NemotronFallbackLoraRel  = "biscet/Mistral-5-Nano-95B-A7B-ABLITERATED-LoRA/resolve/main/$NemotronFallbackLoraName"
 $Qwen4AtomicRepo     = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
 $Qwen4RepairLoraName = "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf"
 $Qwen4RepairLoraRel  = "$Qwen4AtomicRepo/resolve/main/$Qwen4RepairLoraName"
@@ -87,6 +90,28 @@ function Get-DefaultQuantForModel([string]$ModelId, [int]$RamGb) {
     "kimi-k3"       { if ($RamGb -ge 640) { return "UD-TQ1_0" } else { return "UD-Q1_0" } }
     default         { return "UD-IQ2_XXS" }
   }
+}
+
+function Get-NemotronLoraSpec([string]$Quant) {
+  $q = if ($Quant) { $Quant } else { "UD-IQ2_XXS" }
+  $matched = @("UD-IQ2_XXS", "UD-Q2_K_XL", "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-Q4_K_XL", "UD-Q8_K_XL")
+  if ($q -in $matched) {
+    $fn = "NemoChonk-Nano-95B-A7B-Preview-hierophant-$q.gguf"
+    return @{ FileName = $fn; Rel = "$NemotronHierophantRepo/resolve/main/$fn"; Label = "Hierophant Uncensored LoRA ($q, ~1.6 MB)" }
+  }
+  return @{ FileName = $NemotronFallbackLoraName; Rel = $NemotronFallbackLoraRel; Label = "OpenUncensored Abliterated LoRA (~2.3 MB)" }
+}
+
+function Ensure-NemotronLora($cfg) {
+  $spec = Get-NemotronLoraSpec $cfg.QUANT
+  $loraPath = Join-Path $cfg.MODEL_DIR "lora\$($spec.FileName)"
+  if (-not (Test-Path $loraPath)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $loraPath) | Out-Null
+    $hf = Select-FastestHfEndpoint $spec.Rel
+    Write-Host "Downloading $($spec.Label)..."
+    Invoke-FastDownload "$hf/$($spec.Rel)" $loraPath
+  }
+  return $loraPath
 }
 
 function Test-Qwen4AtomicModel($cfg) {
@@ -481,6 +506,9 @@ function Build-LlamaArgs($cfg) {
       Write-Host "Downloading Heretic-v3 Uncensored LoRA (~190 MB)..."
       & curl.exe -fL -C - --retry 5 --retry-delay 2 --progress-bar -o $loraPath "$hf/$HereticRel"
     }
+    $argsList += @("--lora", $loraPath)
+  } elseif ($cfg.MODEL -eq "nemotron" -and $cfg.UNCENSORED -eq "on") {
+    $loraPath = Ensure-NemotronLora $cfg
     $argsList += @("--lora", $loraPath)
   }
   if ($cfg.EXTRA_ARGS) {
@@ -1540,7 +1568,7 @@ function Cmd-Censored($subArgs) {
 
 function Cmd-Uncensored($subArgs) {
   $cfg = Load-Config
-  if ($cfg.MODEL -eq "inkling") {
+  if ($cfg.MODEL -eq "inkling" -or $cfg.MODEL -eq "glm-5.4") {
     Write-Host "$($cfg.MODEL) already has refusal-direction ablation baked in."
     return
   }
@@ -1551,17 +1579,24 @@ function Cmd-Uncensored($subArgs) {
     else { Write-Host "UNCENSORED=ON (baked-in AtomicChat $($cfg.QUANT); switch to censored: qwen4 censored)" }
     return
   }
+  if ($cfg.MODEL -ne "qwen4" -and $cfg.MODEL -ne "nemotron") {
+    Write-Host "Uncensored LoRA toggle is supported for 'qwen4' (Heretic-v3 LoRA) and 'nemotron' (Hierophant LoRA)."
+    Write-Host "Active model '$($cfg.MODEL)' does not have an auto-configured uncensored LoRA."
+    return
+  }
+  $loraLbl = if ($cfg.MODEL -eq "nemotron") { (Get-NemotronLoraSpec $cfg.QUANT).Label } else { "Heretic-v3 LoRA" }
   switch ($mode) {
     "on"  {
+      if ($cfg.MODEL -eq "nemotron") { [void](Ensure-NemotronLora $cfg) }
       Set-ConfigKv "UNCENSORED" "on"
       $ramGb = Get-TotalRamGb
       $curCtx = 0; [void][int]::TryParse([string]$cfg.CONTEXT, [ref]$curCtx)
-      if ($ramGb -gt 0 -and $ramGb -lt 24 -and $curCtx -gt 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
+      if ($cfg.MODEL -eq "qwen4" -and $ramGb -gt 0 -and $ramGb -lt 24 -and $curCtx -gt 163840 -and ($cfg.KV_TYPE_K -like "turbo*")) {
         Set-ConfigKv "CONTEXT" "163840"
         Sync-PiModelsContext 163840
         Write-Host "Adjusted 16 GB TurboQuant+ context to 163840 (160K) for Heretic-v3 LoRA."
       }
-      Write-Host "UNCENSORED=on saved (Heretic-v3 LoRA)."
+      Write-Host "UNCENSORED=on saved ($loraLbl)."
       if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
     }
     "off" {
@@ -1569,7 +1604,7 @@ function Cmd-Uncensored($subArgs) {
       Write-Host "Censored mode saved (UNCENSORED=off, standard Unsloth weights)."
       if (Test-ServerRunning) { Cmd-Stop; Cmd-Start @("-d") }
     }
-    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) (Heretic-v3 LoRA -- toggle: qwen4 uncensored on | qwen4 censored)" }
+    default { Write-Host "UNCENSORED=$($cfg.UNCENSORED) ($loraLbl -- toggle: qwen4 uncensored on | qwen4 censored)" }
   }
 }
 

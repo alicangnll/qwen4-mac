@@ -87,7 +87,7 @@ $env:MODEL="both"; irm https://raw.githubusercontent.com/alicangnll/qwen4-mac/ma
 
 | Model (`qwen4 model <id>`) | Hugging Face Deposu | Boyut (Varsayılan Quant) | Önerilen RAM | Model ID (`ALIAS`) |
 |---|---|---|---|---|
-| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) | **36 GB+** (**16 GB M4: 200K bağlam, 0 swap, 20–25 tok/s** — Zero-Blit MoE Cache + MTP) | `nemochonk-nano-95b` |
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB** (`UD-IQ2_XXS`) – 53.4 GB (`UD-Q4_K_XL`) + 1.6 MB Hierophant LoRA (`qwen4 uncensored on`) | **36 GB+** (**16 GB M4: 200K bağlam, 0 swap, 20–25 tok/s** — Zero-Blit MoE Cache + MTP) | `nemochonk-nano-95b` |
 | `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB** (`UD-IQ1_S`) – 93.7 GB (`UD-IQ4_XS`) | **96–128 GB+** (24 GB+ LLMTuning) | `qwen3.8-flash-next` |
 
 #### Mega / Frontier Modeller (256–512 GB+ Mac Studio Ultra / Çoklu-GPU Sunucu)

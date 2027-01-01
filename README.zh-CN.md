@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/alicangnll/qwen4-mac/main/install.s
 
 | 模型（`qwen4 model <id>`） | Hugging Face 仓库 | 体积（默认量化） | 推荐内存 | Model ID（`ALIAS`） |
 |---|---|---|---|---|
-| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB**（`UD-IQ2_XXS`）– 53.4 GB | **36 GB+**（**16 GB M4 实测：200K 上下文、0 swap、20–25 tok/s**，Zero-Blit MoE 缓存 + MTP） | `nemochonk-nano-95b` |
+| `nemotron` | [`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | **26.8 GB**（`UD-IQ2_XXS`）– 53.4 GB + 1.6 MB Hierophant LoRA（`qwen4 uncensored on`） | **36 GB+**（**16 GB M4 实测：200K 上下文、0 swap、20–25 tok/s**，Zero-Blit MoE 缓存 + MTP） | `nemochonk-nano-95b` |
 | `qwen38-flash` | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) | **66.4 GB**（`UD-IQ1_S`）– 93.7 GB | **96–128 GB+**（24 GB+ 可用 LLMTuning） | `qwen3.8-flash-next` |
 
 #### 超大 / 前沿模型（256–512 GB+ Mac Studio Ultra / 多卡服务器）
