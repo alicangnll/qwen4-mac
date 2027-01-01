@@ -5705,21 +5705,23 @@ PY
       echo "Uncensored:  ON (baked-in ablation)"
     elif [ "${MODEL:-qwen4}" = "glm-5.4" ]; then
       echo "Uncensored:  ON (baked-in GLM-5.4-Uncensored)"
-    elif is_catalog_model "$MODEL"; then
+    elif is_catalog_model "$MODEL" && [ "${MODEL:-qwen4}" != "nemotron" ]; then
       echo "Uncensored:  N/A (standard weights — ${MODEL_DISPLAY})"
     elif is_qwen4_atomic_model; then
       echo "Uncensored:  ON (AtomicChat abliterated; Repair LoRA=${REPAIR_LORA:-off} — switch to censored: qwen4 censored)"
     elif [ -n "$pid" ]; then
+      local _st_lora
+      _st_lora="$(active_uncensored_lora_label)"
       lora_info=$(api_curl -fsS "http://${hhost}:${PORT}/lora-adapters" 2>/dev/null || echo "[]")
       if grep -q '"scale":1' <<<"$lora_info"; then
-        echo "Uncensored:  ON (Heretic-v3 LoRA active — 5ms switch: qwen4 censored)"
+        echo "Uncensored:  ON (${_st_lora} active — 5ms switch: qwen4 censored)"
       elif grep -q '"id":0' <<<"$lora_info"; then
-        echo "Uncensored:  OFF / CENSORED (Heretic-v3 LoRA loaded, scale=0.0 — 5ms switch: qwen4 uncensored on)"
+        echo "Uncensored:  OFF / CENSORED (${_st_lora} loaded, scale=0.0 — 5ms switch: qwen4 uncensored on)"
       else
-        echo "Uncensored:  OFF / CENSORED (enable Heretic-v3 LoRA: qwen4 uncensored on)"
+        echo "Uncensored:  OFF / CENSORED (enable ${_st_lora}: qwen4 uncensored on)"
       fi
     else
-      echo "Uncensored:  ${UNCENSORED} (Heretic-v3 LoRA — applies on wake)"
+      echo "Uncensored:  ${UNCENSORED} ($(active_uncensored_lora_label) — applies on wake)"
     fi
     if [ -n "${SYSTEM_PROMPT:-}" ]; then
       echo "SysPrompt:   ${SYSTEM_PROMPT_NAME} (${#SYSTEM_PROMPT} chars) — applied live"
