@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Qwen4Version = "1.2.12"
+$Qwen4Version = "1.2.13"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $AppRoot    = Join-Path $env:LOCALAPPDATA "qwen4-mac"
